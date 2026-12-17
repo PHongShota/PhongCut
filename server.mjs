@@ -605,6 +605,8 @@ function readRawBody(req, maxBytes = 1500 * 1024 * 1024) {
   });
 }
 
+const whisperJobs = new Map();
+
 async function handleApi(req, res, pathname, url) {
   try {
     // 1. System capabilities (faster-whisper + FFmpeg NVENC GPU + Server API Key)
@@ -626,7 +628,28 @@ async function handleApi(req, res, pathname, url) {
       });
     }
 
-    // 2. Local faster-whisper (CTranslate2 CPU int8 + Batched + word_timestamps=True) — supports live NDJSON streaming & NO timeout!
+    // 2a. Poll faster-whisper job (avoids proxy/stream timeouts on cloud hosts like Render)
+    if (pathname === '/api/whisper/job' && req.method === 'GET') {
+      const job = whisperJobs.get(url.searchParams.get('id') || '');
+      if (!job) return sendJson(res, 404, { error: 'Không tìm thấy tiến trình tạo phụ đề.' });
+      const cursor = Math.max(0, Math.min(job.subtitles.length, Math.floor(Number(url.searchParams.get('cursor')) || 0)));
+      const subtitles = job.subtitles.slice(cursor);
+      return sendJson(res, 200, {
+        ok: true,
+        status: job.status,
+        message: job.message || '',
+        percent: job.percent,
+        timeSec: job.timeSec,
+        duration: job.duration,
+        subtitles,
+        cursor: cursor + subtitles.length,
+        note: job.note || '',
+        error: job.error || '',
+        result: job.status === 'done' ? job.result : null
+      });
+    }
+
+    // 2. Local faster-whisper (CTranslate2 CPU int8 + Batched + word_timestamps=True) — supports NDJSON stream & polling job mode!
     if (pathname === '/api/whisper/transcribe' && req.method === 'POST') {
       if (!isFasterWhisperAvailable()) {
         return sendJson(res, 503, { error: 'Môi trường faster-whisper (.venv) chưa sẵn sàng.' });
@@ -637,6 +660,7 @@ async function handleApi(req, res, pathname, url) {
 
       const isBinary = (req.headers['content-type'] || '').includes('application/octet-stream') || (req.headers['content-type'] || '').includes('audio/');
       const wantsStream = url.searchParams.get('stream') === '1';
+      const wantsJob = url.searchParams.get('job') === '1';
       let wavBuffer;
       let model = 'small.en';
       let language = 'en';
@@ -661,6 +685,69 @@ async function handleApi(req, res, pathname, url) {
 
       const wavPath = path.join(getTempDir(), `fw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.wav`);
       await fs.writeFile(wavPath, wavBuffer);
+
+      if (wantsJob) {
+        const jobId = `wj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const job = {
+          id: jobId,
+          status: 'running',
+          message: 'Đang khởi động faster-whisper...',
+          percent: 0,
+          timeSec: 0,
+          duration: 0,
+          subtitles: [],
+          note: '',
+          error: '',
+          result: null,
+          startedAt: Date.now()
+        };
+        for (const [k, v] of whisperJobs) {
+          if (Date.now() - v.startedAt > 30 * 60 * 1000 || whisperJobs.size >= 20) whisperJobs.delete(k);
+        }
+        whisperJobs.set(jobId, job);
+        sendJson(res, 200, { ok: true, jobId });
+
+        (async () => {
+          try {
+            const result = await transcribeWithFasterWhisper({
+              audioPath: wavPath,
+              model,
+              language,
+              device: 'cpu',
+              computeType: 'int8',
+              maxWords,
+              maxChars,
+              stream: true,
+              onProgress: (ev) => {
+                if (!ev) return;
+                if (ev.event === 'status') {
+                  job.message = ev.message || job.message;
+                } else if (ev.event === 'progress') {
+                  job.percent = Number(ev.percent) || job.percent;
+                  job.timeSec = Number(ev.timeSec) || job.timeSec;
+                  job.duration = Number(ev.duration) || job.duration;
+                  if (Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
+                    job.subtitles.push(...ev.subtitles);
+                  }
+                }
+              }
+            });
+            if (Array.isArray(result.subtitles) && result.subtitles.length >= job.subtitles.length) {
+              job.subtitles = result.subtitles;
+            }
+            job.percent = 100;
+            job.note = result.note || '';
+            job.result = result;
+            job.status = 'done';
+          } catch (err) {
+            job.status = 'error';
+            job.error = err?.message || 'Lỗi faster-whisper.';
+          } finally {
+            fs.unlink(wavPath).catch(() => {});
+          }
+        })();
+        return;
+      }
 
       const abortController = new AbortController();
       req.on('close', () => {

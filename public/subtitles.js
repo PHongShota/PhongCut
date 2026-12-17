@@ -372,16 +372,20 @@ export async function autoGenerateSubtitles({
       language,
       maxWords: '6',
       maxChars: '36',
-      stream: '1'
+      job: '1'
     });
     const res = await fetch(`/api/whisper/transcribe?${qs.toString()}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: wavBytes
     });
+    const startData = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `Lỗi faster-whisper (${res.status})`);
+      throw new Error(startData.error || `Lỗi faster-whisper (${res.status})`);
+    }
+    const jobId = startData.jobId;
+    if (!jobId) {
+      throw new Error(startData.error || 'Không khởi động được tiến trình faster-whisper.');
     }
 
     store.pushUndo();
@@ -422,65 +426,45 @@ export async function autoGenerateSubtitles({
       return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
     };
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buf = '';
-    let sawDone = false;
+    let cursor = 0;
+    let completed = false;
+    const deadline = Date.now() + 35 * 60 * 1000;
 
-    const handleEvent = (ev) => {
-      if (!ev || typeof ev !== 'object') return;
-      if (ev.event === 'status') {
-        if (onProgress && ev.message) onProgress(ev.message);
-      } else if (ev.event === 'progress') {
-        if (Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
-          pushBatch(ev.subtitles);
-        }
-        if (onProgress) {
-          onProgress(`⚡ Sub ${ev.percent ?? 0}% • ${fmtSec(ev.timeSec)}/${fmtSec(ev.duration)} (${totalAdded} câu)...`);
-        }
-      } else if (ev.event === 'error') {
-        throw new Error(ev.error || 'Lỗi faster-whisper.');
-      } else if (ev.event === 'done') {
-        sawDone = true;
-        finalNote = ev.note || '';
-        if (totalAdded === 0 && Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
-          pushBatch(ev.subtitles);
-        }
-      } else if (Array.isArray(ev.subtitles)) {
-        // Fallback when a proxy/server returns the final result as plain JSON (no NDJSON event wrapper)
-        sawDone = true;
-        finalNote = ev.note || '';
-        if (totalAdded === 0 && ev.subtitles.length > 0) {
-          pushBatch(ev.subtitles);
-        }
+    while (Date.now() < deadline) {
+      const pollRes = await fetch(`/api/whisper/job?id=${encodeURIComponent(jobId)}&cursor=${cursor}`, { cache: 'no-store' });
+      const data = await pollRes.json().catch(() => ({}));
+      if (!pollRes.ok) {
+        throw new Error(data.error || `Mất kết nối tiến trình faster-whisper (${pollRes.status}).`);
       }
-    };
-
-    const handleLine = (rawLine) => {
-      const line = rawLine.trim();
-      if (!line) return;
-      let ev;
-      try { ev = JSON.parse(line); } catch { return; }
-      handleEvent(ev);
-    };
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        buf += decoder.decode();
+      if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
+        cursor = Number.isFinite(Number(data.cursor)) ? Number(data.cursor) : cursor + data.subtitles.length;
+        pushBatch(data.subtitles);
+      } else if (Number.isFinite(Number(data.cursor))) {
+        cursor = Number(data.cursor);
+      }
+      if (data.status === 'done') {
+        completed = true;
+        finalNote = data.note || '';
+        if (totalAdded === 0 && Array.isArray(data.result?.subtitles) && data.result.subtitles.length > 0) {
+          pushBatch(data.result.subtitles);
+        }
         break;
       }
-      buf += decoder.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf('\n')) !== -1) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        handleLine(line);
+      if (data.status === 'error') {
+        throw new Error(data.error || 'Lỗi faster-whisper.');
       }
+      if (onProgress) {
+        if (data.percent > 0 && data.duration > 0) {
+          onProgress(`⚡ Sub ${data.percent}% • ${fmtSec(data.timeSec)}/${fmtSec(data.duration)} (${totalAdded} câu)...`);
+        } else if (data.message) {
+          onProgress(data.message);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 1000));
     }
-    if (buf.trim()) handleLine(buf);
-    if (!sawDone) {
-      throw new Error('Kết nối tới faster-whisper bị ngắt trước khi trả kết quả. Hãy thử lại (nếu đang dùng Render Free hãy chọn model tiny.en hoặc base.en).');
+
+    if (!completed) {
+      throw new Error('Tiến trình faster-whisper chạy quá lâu. Hãy thử video ngắn hơn hoặc chọn model nhẹ hơn (tiny.en).');
     }
 
     return {

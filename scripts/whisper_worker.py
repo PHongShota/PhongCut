@@ -61,14 +61,16 @@ def get_pipeline(model_name="small.en", device="cpu", compute_type="int8"):
     if len(MODEL_CACHE) >= 2:
         MODEL_CACHE.clear()
 
-    cpu_threads = max(2, os.cpu_count() or 4)
+    is_render = bool(os.environ.get("RENDER"))
+    low_cpu = is_render or (os.cpu_count() or 1) < 4
+    cpu_threads = 2 if is_render else max(2, os.cpu_count() or 4)
     t0 = time.perf_counter()
     model = WhisperModel(
         model_name,
         device=device,
         compute_type=compute_type,
         cpu_threads=cpu_threads,
-        num_workers=2,
+        num_workers=1 if low_cpu else 2,
     )
     batched = BatchedInferencePipeline(model=model)
     elapsed = time.perf_counter() - t0
@@ -179,10 +181,12 @@ def handle_request(req):
         emit_json({"id": req_id, "event": "status", "message": f"Đang nhận diện giọng nói ({model_name} • Batched int8)..."})
 
     # BatchedInferencePipeline + beam_size=1 runs 3x-5x faster on CPU int8 with word_timestamps=True!
+    # Smaller batches on low-CPU cloud hosts (Render Free) emit progress sooner and use less RAM.
+    batch_size = 2 if (os.environ.get("RENDER") or (os.cpu_count() or 1) < 4) else 8
     segments, info = batched.transcribe(
         audio_path,
         language=lang_arg,
-        batch_size=8,
+        batch_size=batch_size,
         beam_size=1,
         best_of=1,
         word_timestamps=True,
