@@ -359,6 +359,30 @@ function fmtShortMmSs(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+// Parses compact Part specs like "Part 1: 00:06:00 -> 00:07:23/BOTTOM TITLE HERE"
+// -> { start, end, startText, endText, titleBottom } (titleTop is never touched)
+function parsePartPromptSpec(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const m = text.match(/^(?:part\s*\d+\s*[:：.\-]?\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:->|→|=>|–|—|-|to|đến|den)\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[\/|]\s*(.+?)\s*$/i);
+  if (!m) return null;
+  let s = parseFlexibleTimeSec(m[1]);
+  let e = parseFlexibleTimeSec(m[2]);
+  const titleBottom = m[3].replace(/\s+/g, ' ').trim();
+  if (s === null || e === null || !titleBottom) return null;
+  s = Math.max(0, s);
+  const total = store.getVideoDuration();
+  if (total > 0.5 && s < total && e > total) e = total;
+  if (e <= s + 0.2) return null;
+  return {
+    start: s,
+    end: e,
+    startText: fmtShortMmSs(s),
+    endText: fmtShortMmSs(e),
+    titleBottom
+  };
+}
+
 function renderMultiPartAiList() {
   const listEl = $('multiPartAiList');
   if (!listEl) return;
@@ -379,13 +403,40 @@ function renderMultiPartAiList() {
         <input type="text" class="mp-end" value="${escapeHtml(row.end)}" placeholder="Đến (1:00)" title="Thời gian kết thúc (mm:ss hoặc giây)">
         <input type="number" class="mp-speed" min="0.25" max="4" step="0.05" value="${row.speed ?? 1}" title="Tốc độ riêng (x)">
       </div>
-      <input type="text" class="mp-prompt-input" value="${escapeHtml(row.prompt || '')}" placeholder="Lệnh AI / Tiêu đề riêng cho Part ${idx + 1} (tùy chọn)...">
+      <input type="text" class="mp-prompt-input" value="${escapeHtml(row.prompt || '')}" placeholder="VD: Part 1: 00:06:00 -> 00:07:23/TIÊU ĐỀ DƯỚI hoặc lệnh AI riêng...">
+      <div class="mp-title-hint" style="display:none"></div>
     `;
 
-    card.querySelector('.mp-start').addEventListener('input', (e) => { row.start = e.target.value; });
-    card.querySelector('.mp-end').addEventListener('input', (e) => { row.end = e.target.value; });
+    const startInput = card.querySelector('.mp-start');
+    const endInput = card.querySelector('.mp-end');
+    const promptInput = card.querySelector('.mp-prompt-input');
+    const hintEl = card.querySelector('.mp-title-hint');
+
+    const applyParsedSpec = () => {
+      const spec = parsePartPromptSpec(row.prompt);
+      if (spec) {
+        row.titleBottom = spec.titleBottom;
+        row.start = spec.startText;
+        row.end = spec.endText;
+        startInput.value = spec.startText;
+        endInput.value = spec.endText;
+        hintEl.textContent = `↳ Tiêu đề dưới: ${spec.titleBottom} (tiêu đề trên giữ nguyên)`;
+        hintEl.style.display = 'block';
+        promptInput.title = 'Đã nhận thời gian cắt & tiêu đề dưới cho Part này';
+      } else {
+        row.titleBottom = '';
+        hintEl.textContent = '';
+        hintEl.style.display = 'none';
+        promptInput.title = '';
+      }
+    };
+
+    startInput.addEventListener('input', (e) => { row.start = e.target.value; });
+    endInput.addEventListener('input', (e) => { row.end = e.target.value; });
     card.querySelector('.mp-speed').addEventListener('input', (e) => { row.speed = Math.max(0.25, Math.min(4, Number(e.target.value) || 1)); });
-    card.querySelector('.mp-prompt-input').addEventListener('input', (e) => { row.prompt = e.target.value; });
+    promptInput.addEventListener('input', (e) => { row.prompt = e.target.value; applyParsedSpec(); });
+    promptInput.addEventListener('change', applyParsedSpec);
+    applyParsedSpec();
 
     card.querySelector('.mp-del-one').addEventListener('click', () => {
       if (multiPartRows.length <= 1) return showToast('Cần giữ lại ít nhất 1 ô Part.', 'error');
@@ -394,19 +445,21 @@ function renderMultiPartAiList() {
     });
 
     card.querySelector('.mp-run-one').addEventListener('click', async () => {
-      if (row.prompt && row.prompt.trim()) {
+      const spec = parsePartPromptSpec(row.prompt);
+      if (row.prompt && row.prompt.trim() && !spec) {
         await runPromptText(row.prompt.trim());
         return;
       }
-      const s = parseFlexibleTimeSec(row.start);
-      const e = parseFlexibleTimeSec(row.end);
+      const s = spec ? spec.start : parseFlexibleTimeSec(row.start);
+      const e = spec ? spec.end : parseFlexibleTimeSec(row.end);
+      const bottomTitle = spec?.titleBottom || row.titleBottom || '';
       if (s === null || e === null || e <= s + 0.1) {
         return showToast(`Part ${idx + 1}: mốc thời gian Từ → Đến chưa hợp lệ.`, 'error');
       }
       const { appliedCount } = executeAiOperations([
         { op: 'keep_ranges', ranges: [[s, e]] },
         ...(Math.abs((row.speed || 1) - 1) > 0.01 ? [{ op: 'set_speed', target: 'all', speed: row.speed }] : []),
-        { op: 'set_template', partText: `PART ${idx + 1}` }
+        { op: 'set_template', partText: `PART ${idx + 1}`, ...(bottomTitle ? { titleBottom: bottomTitle } : {}) }
       ]);
       if (appliedCount > 0) {
         showToast(`Đã cắt Part ${idx + 1} (${row.start} → ${row.end} • ${row.speed || 1}x)!`, 'success');
@@ -491,14 +544,16 @@ function bindMultiPartAiCutter() {
     const validParts = [];
     for (let i = 0; i < multiPartRows.length; i++) {
       const r = multiPartRows[i];
-      const s = parseFlexibleTimeSec(r.start);
-      const e = parseFlexibleTimeSec(r.end);
+      const spec = parsePartPromptSpec(r.prompt);
+      const s = spec ? spec.start : parseFlexibleTimeSec(r.start);
+      const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
       if (s !== null && e !== null && e > s + 0.2 && s < total - 0.1) {
         validParts.push({
           idx: i + 1,
           start: Math.max(0, s),
           end: Math.min(total, e),
-          speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1))
+          speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1)),
+          titleBottom: spec?.titleBottom || r.titleBottom || ''
         });
       }
     }
@@ -1445,8 +1500,9 @@ function renderExportPartsUI() {
   if (mpListEl) {
     const validRows = [];
     multiPartRows.forEach((r, idx) => {
-      const s = parseFlexibleTimeSec(r.start);
-      const e = parseFlexibleTimeSec(r.end);
+      const spec = parsePartPromptSpec(r.prompt);
+      const s = spec ? spec.start : parseFlexibleTimeSec(r.start);
+      const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
       if (s !== null && e !== null && e > s + 0.2 && s < dur - 0.1) {
         const clampedS = Math.max(0, s);
         const clampedE = Math.min(dur, e);
@@ -1456,7 +1512,8 @@ function renderExportPartsUI() {
           idx: idx + 1,
           start: clampedS,
           end: clampedE,
-          speed: effSpd
+          speed: effSpd,
+          titleBottom: spec?.titleBottom || r.titleBottom || ''
         });
       }
     });
@@ -1469,6 +1526,7 @@ function renderExportPartsUI() {
           <span class="part-check-meta">
             <strong>Part ${p.idx}</strong>
             <span>${formatMmSs(p.start)}→${formatMmSs(p.end)} (${Math.round(p.end - p.start)}s)</span>
+            ${p.titleBottom ? `<span class="part-title-bottom">Tiêu đề dưới: ${escapeHtml(p.titleBottom)}</span>` : ''}
           </span>
           <span class="part-speed-wrap" title="Tốc độ riêng cho Part ${p.idx}">
             <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${p.speed}">x
@@ -1694,12 +1752,15 @@ $('btnStartExport').addEventListener('click', async () => {
     for (const cb of checked) {
       const idx = Number(cb.value);
       const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
+      const srcRow = multiPartRows[idx - 1];
+      const bottomTitle = parsePartPromptSpec(srcRow?.prompt)?.titleBottom || srcRow?.titleBottom || '';
       tasks.push({
         start: Number(cb.dataset.start),
         end: Number(cb.dataset.end),
         speed: Math.max(0.25, Math.min(4, cardSpd)),
         partLabel: `Part${idx}`,
-        overridePartText: autoPartText ? `PART ${idx}` : ''
+        overridePartText: autoPartText ? `PART ${idx}` : '',
+        overrideTitleBottom: bottomTitle
       });
     }
   } else if (scope === 'parts') {
@@ -1770,6 +1831,7 @@ $('btnStartExport').addEventListener('click', async () => {
         exportSpeed: tk.speed,
         partLabel: tk.partLabel,
         overridePartText: tk.overridePartText,
+        overrideTitleBottom: tk.overrideTitleBottom || '',
         onProgress: (pct, elapsed, total, statusText) => {
           const overallPct = (i + pct) / tasks.length;
           const p = Math.round(overallPct * 100);

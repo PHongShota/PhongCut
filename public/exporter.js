@@ -351,6 +351,7 @@ export class VideoExporter {
     exportSpeed = 1,
     partLabel = '',
     overridePartText = '',
+    overrideTitleBottom = '',
     onProgress
   }) {
     store.syncBgmDurations();
@@ -378,10 +379,14 @@ export class VideoExporter {
     const height = (hd ? spec.hdHeight : spec.height) & ~1;
     const safeFps = clamp(Number(fps) || 30, 15, 60);
 
-    // Temporarily override PART X text while exporting a specific Part, always restoring cleanly in finally
+    // Temporarily override PART X / bottom title while exporting a specific Part, always restoring cleanly in finally
     const prevPartText = store.project.template?.partText;
+    const prevTitleBottom = store.project.template?.titleBottom;
     if (overridePartText && store.project.template) {
       store.project.template.partText = overridePartText;
+    }
+    if (overrideTitleBottom && store.project.template) {
+      store.project.template.titleBottom = overrideTitleBottom;
     }
 
     try {
@@ -424,6 +429,9 @@ export class VideoExporter {
     } finally {
       if (overridePartText && store.project.template) {
         store.project.template.partText = prevPartText;
+      }
+      if (overrideTitleBottom && store.project.template) {
+        store.project.template.titleBottom = prevTitleBottom;
       }
       this.activeServerJobId = null;
       this.activeUploadXhr = null;

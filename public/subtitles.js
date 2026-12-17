@@ -374,18 +374,25 @@ export async function autoGenerateSubtitles({
       maxChars: '36',
       job: '1'
     });
-    const res = await fetch(`/api/whisper/transcribe?${qs.toString()}`, {
+    const res0 = await fetch(`/api/whisper/transcribe?${qs.toString()}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: wavBytes
-    });
-    const startData = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(startData.error || `Lỗi faster-whisper (${res.status})`);
-    }
-    const jobId = startData.jobId;
-    if (!jobId) {
-      throw new Error(startData.error || 'Không khởi động được tiến trình faster-whisper.');
+    }).catch(() => null);
+    const startRes = res0;
+    let initialData = {};
+    if (startRes) initialData = await startRes.json().catch(() => ({}));
+    if (!startRes || !startRes.ok || !initialData.jobId) {
+      const errStatus = startRes?.status || 0;
+      if (errStatus === 502 || errStatus === 503 || errStatus === 504) {
+        // Transient cloud restart — fall through to retry loop below
+      } else if (startRes && !startRes.ok) {
+        throw new Error(initialData.error || `Lỗi faster-whisper (${startRes.status})`);
+      } else if (!startRes) {
+        // network error — retry loop below
+      } else {
+        throw new Error(initialData.error || 'Không khởi động được tiến trình faster-whisper.');
+      }
     }
 
     store.pushUndo();
@@ -426,16 +433,76 @@ export async function autoGenerateSubtitles({
       return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
     };
 
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const startJob = async () => {
+      let lastErr = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+          const res = await fetch(`/api/whisper/transcribe?${qs.toString()}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: wavBytes
+          });
+          const startData = await res.json().catch(() => ({}));
+          if (res.ok && startData.jobId) return startData.jobId;
+          lastErr = new Error(startData.error || `Lỗi faster-whisper (${res.status})`);
+          if (![502, 503, 504].includes(res.status)) throw lastErr;
+        } catch (err) {
+          lastErr = err;
+          if (err?.message && !/fetch|network|failed|load/i.test(err.message)) throw err;
+        }
+        if (onProgress) onProgress(`Máy chủ đang khởi động lại, thử lại (${attempt + 1}/6)...`);
+        await sleep(3000);
+      }
+      throw lastErr || new Error('Không khởi động được tiến trình faster-whisper.');
+    };
+
     let cursor = 0;
     let completed = false;
+    let jobId = initialData.jobId || null;
+    let restarts = 0;
+    let pollFails = 0;
     const deadline = Date.now() + 35 * 60 * 1000;
 
     while (Date.now() < deadline) {
-      const pollRes = await fetch(`/api/whisper/job?id=${encodeURIComponent(jobId)}&cursor=${cursor}`, { cache: 'no-store' });
-      const data = await pollRes.json().catch(() => ({}));
-      if (!pollRes.ok) {
-        throw new Error(data.error || `Mất kết nối tiến trình faster-whisper (${pollRes.status}).`);
+      if (!jobId) {
+        jobId = await startJob();
+        cursor = 0;
+        pollFails = 0;
       }
+      let pollRes = null;
+      let data = null;
+      try {
+        pollRes = await fetch(`/api/whisper/job?id=${encodeURIComponent(jobId)}&cursor=${cursor}`, { cache: 'no-store' });
+        data = await pollRes.json().catch(() => ({}));
+      } catch (err) {
+        pollRes = null;
+        data = null;
+      }
+
+      if (!pollRes || !pollRes.ok) {
+        const status = pollRes?.status || 0;
+        if (status === 404 && restarts < 2 && totalAdded === 0) {
+          restarts += 1;
+          jobId = null;
+          if (onProgress) onProgress('Máy chủ vừa khởi động lại, tự động chạy lại tiến trình phụ đề...');
+          await sleep(2000);
+          continue;
+        }
+        const retryable = status === 0 || status === 502 || status === 503 || status === 504;
+        if (retryable && pollFails < 60) {
+          pollFails += 1;
+          if (onProgress) onProgress(`Máy chủ đang bận/khởi động lại, thử kết nối lại (${pollFails}/60)...`);
+          await sleep(1500);
+          continue;
+        }
+        if (status === 404) {
+          throw new Error('Máy chủ đã khởi động lại giữa chừng. Hãy bấm tạo phụ đề lại.');
+        }
+        throw new Error(data?.error || `Mất kết nối tiến trình faster-whisper (${status || 'lỗi mạng'}).`);
+      }
+      pollFails = 0;
+
       if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
         cursor = Number.isFinite(Number(data.cursor)) ? Number(data.cursor) : cursor + data.subtitles.length;
         pushBatch(data.subtitles);
@@ -460,7 +527,7 @@ export async function autoGenerateSubtitles({
           onProgress(data.message);
         }
       }
-      await new Promise((r) => setTimeout(r, 1000));
+      await sleep(1000);
     }
 
     if (!completed) {
