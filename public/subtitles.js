@@ -698,19 +698,31 @@ export function shiftAllSubtitles(deltaSec) {
   return targets.length;
 }
 
-export function applyStyleToAllSubtitles({ style, position, color, animation }) {
+export function applyStyleToAllSubtitles({ style, position, color, animation, posX, posY }) {
   const subs = store.project.textClips.filter((t) => t.isSubtitle);
   const targets = subs.length ? subs : store.project.textClips;
   if (targets.length === 0) return 0;
 
   store.pushUndo();
   for (const tc of targets) {
-    if (style) tc.style = style;
-    if (position) tc.position = position;
+    if (style) {
+      tc.style = style;
+      if (style === 'capcut_yellow') tc.color = '#ffe600';
+      else if (style === 'neon') tc.color = '#ffffff';
+      else if (style === 'minimal' || style === 'capcut_box') tc.color = '#ffffff';
+      else if (tc.color === '#ffe600' || tc.color === '#00e5ff') tc.color = '#ffffff';
+    }
+    if (position) {
+      tc.position = position;
+      tc.posX = null;
+      tc.posY = null;
+    }
+    if (Number.isFinite(Number(posX)) && Number.isFinite(Number(posY))) {
+      tc.posX = Math.max(0, Math.min(1, Number(posX)));
+      tc.posY = Math.max(0, Math.min(1, Number(posY)));
+    }
     if (animation) tc.animation = animation;
     if (color) tc.color = color;
-    else if (style === 'capcut_yellow') tc.color = '#ffe600';
-    else if (style && tc.color === '#ffe600') tc.color = '#ffffff';
   }
   store.emit('subtitles');
   return targets.length;

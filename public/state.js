@@ -141,6 +141,8 @@ export function createTextClip(opts = {}) {
     start: Math.max(0, Number(opts.start) || 0),
     duration: Math.max(0.25, Number(opts.duration) || 3),
     position: opts.position || (opts.isSubtitle ? 'bottom' : 'center'),
+    posX: (opts.posX === null || opts.posX === undefined || !Number.isFinite(Number(opts.posX))) ? null : clamp(Number(opts.posX), 0, 1),
+    posY: (opts.posY === null || opts.posY === undefined || !Number.isFinite(Number(opts.posY))) ? null : clamp(Number(opts.posY), 0, 1),
     style,
     animation: opts.animation || 'pop',
     color: opts.color || defaultColor,
@@ -216,6 +218,16 @@ export function createDefaultTemplate() {
     showPartUnderline: true
   };
 }
+
+export const SUBTITLE_STYLE_PRESETS = [
+  { id: 'viral_red', name: '🔥 Viral Trắng Đỏ', desc: 'Chữ trắng viền đen, từ đang nói đỏ' },
+  { id: 'capcut_karaoke', name: '🎤 Karaoke Từng Từ', desc: 'Từ đang đọc có hộp màu nổi bật' },
+  { id: 'capcut_yellow', name: '💛 TikTok Vàng', desc: 'Chữ vàng viền đen kiểu CapCut' },
+  { id: 'capcut_box', name: '⬛ CapCut Box', desc: 'Hộp đen mờ sau chữ trắng' },
+  { id: 'minimal', name: '✨ Minimal Trắng', desc: 'Chữ trắng mảnh bóng mờ tinh tế' },
+  { id: 'neon', name: '💡 Neon Cyan', desc: 'Chữ trắng phát sáng neon' },
+  { id: 'capcut_bold', name: '🔠 Bold Viền Đen', desc: 'Chữ in đậm viền đen cổ điển' }
+];
 
 export const TITLE_FONTS = [
   { id: 'Anton', label: 'Anton (Cao hẹp • Mẫu Boruto/STEALING)', css: '"Anton", Impact, "Arial Black", sans-serif' },

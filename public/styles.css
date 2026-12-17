@@ -2258,6 +2258,17 @@ input[type="range"] {
   color: #34d399;
   word-break: break-word;
 }
+.part-out-range {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #fbbf24;
+  word-break: break-word;
+}
+.sub-pos-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.sub-pos-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-dim, #9ca3af); }
+.sub-pos-grid input[type="range"] { width: 100%; }
+#subStylePills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#subStylePills .speed-pill.active { background: var(--accent, #00e0d0); color: #061014; font-weight: 700; }
 .qa-chip-accent {
   border-color: rgba(139, 92, 246, 0.65) !important;
   background: rgba(139, 92, 246, 0.2) !important;

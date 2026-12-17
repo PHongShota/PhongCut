@@ -757,6 +757,15 @@ export class VideoEngine {
     }
   }
 
+  hitTestTextAt(canvasX, canvasY) {
+    const boxes = this.textHitBoxes || [];
+    for (let i = boxes.length - 1; i >= 0; i--) {
+      const b = boxes[i];
+      if (Math.abs(canvasX - b.cx) <= b.halfW && Math.abs(canvasY - b.cy) <= b.halfH) return b;
+    }
+    return null;
+  }
+
   // Export transparent PNG containing ONLY the 4:3 viral template header/footer for pixel-identical FFmpeg GPU overlay
   renderTemplateOverlayPng(width, height) {
     const viewport = this.getTemplateViewport(width, height);
@@ -771,6 +780,7 @@ export class VideoEngine {
   }
 
   drawTextOverlays(ctx, width, height, t, viewport = null) {
+    this.textHitBoxes = [];
     for (const tc of store.project.textClips) {
       if (t < tc.start || t > tc.start + tc.duration) continue;
       const local = t - tc.start;
@@ -875,9 +885,21 @@ export class VideoEngine {
       const boxPadY = (style === 'capcut_box' || style === 'subtitle') ? Math.round(fontSize * 0.34) : strokePad;
       const halfBlockH = halfSpan + fontSize * 0.56 + boxPadY;
 
-      // Anchor bottom subtitles strictly INSIDE the 4:3 video frame (growing upward for 2 lines)
+      // Free positioning: tc.posX / tc.posY (0..1 inside the video frame) can place subtitles/text anywhere.
+      const hasFreePos = Number.isFinite(Number(tc.posX)) && Number.isFinite(Number(tc.posY)) &&
+        tc.posX !== null && tc.posY !== null;
+      let centerX = boxX + boxW / 2;
       let yPos;
-      if (inTemplateBox) {
+      if (hasFreePos) {
+        const fx = clamp(Number(tc.posX), 0, 1);
+        const fy = clamp(Number(tc.posY), 0, 1);
+        centerX = boxX + boxW * fx;
+        yPos = boxY + boxH * fy;
+        const padX = Math.min(boxW * 0.03, 14);
+        const padY = Math.min(boxH * 0.025, 16);
+        centerX = clamp(centerX, boxX + padX, boxX + boxW - padX);
+        yPos = clamp(yPos, boxY + Math.min(halfBlockH, boxH * 0.5) + padY * 0.25, boxY + boxH - Math.min(halfBlockH, boxH * 0.5) - padY * 0.25);
+      } else if (inTemplateBox) {
         const edgeMargin = Math.max(8, Math.round(boxH * 0.032));
         if (tc.position === 'top') {
           yPos = boxY + edgeMargin + halfBlockH;
@@ -892,8 +914,21 @@ export class VideoEngine {
         else yPos = height * 0.88 - halfBlockH;
       }
 
+      // Store approximate hit-box so the preview canvas can drag subtitles/text anywhere with the mouse
+      try {
+        const widestLine = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
+        this.textHitBoxes.push({
+          id: tc.id,
+          cx: centerX,
+          cy: yPos,
+          halfW: widestLine / 2 + Math.max(10, fontSize * 0.25),
+          halfH: halfBlockH + Math.max(6, lineHeight * 0.18),
+          fontSize
+        });
+      } catch { /* ignore */ }
+
       ctx.globalAlpha = clamp(alpha, 0, 1);
-      ctx.translate(boxX + boxW / 2, yPos + offsetY);
+      ctx.translate(centerX, yPos + offsetY);
       ctx.scale(scale, scale);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';

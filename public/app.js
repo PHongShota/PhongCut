@@ -11,6 +11,7 @@ import {
   createTextClip,
   createDefaultTemplate,
   BUILTIN_TEMPLATES,
+  SUBTITLE_STYLE_PRESETS,
   saveApiConfig
 } from './state.js';
 import { importFiles, addMediaToTimeline, generateDemoVideo, importBgmFiles } from './media.js';
@@ -42,6 +43,86 @@ function showToast(msg, type = 'info') {
 
 function escapeHtml(str) {
   return String(str || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ---- Subtitle free-position helpers + local subtitle cache (restyle anytime without re-running Whisper) ----
+const SAVED_SUBS_KEY = 'promptcut_saved_subtitles_v1';
+
+function getSubtitleTargets() {
+  const subs = store.project.textClips.filter((t) => t.isSubtitle);
+  return subs.length ? subs : store.project.textClips;
+}
+
+function getClipFreeAnchor(tc) {
+  if (!tc) return null;
+  const hasFree = tc.posX !== null && tc.posX !== undefined && tc.posY !== null && tc.posY !== undefined &&
+    Number.isFinite(Number(tc.posX)) && Number.isFinite(Number(tc.posY));
+  if (hasFree) return { x: Math.max(0, Math.min(1, Number(tc.posX))), y: Math.max(0, Math.min(1, Number(tc.posY))) };
+  if (tc.position === 'top') return { x: 0.5, y: 0.14 };
+  if (tc.position === 'center') return { x: 0.5, y: 0.5 };
+  return { x: 0.5, y: 0.9 };
+}
+
+function syncSubtitlePosSliders() {
+  const xEl = $('subPosX');
+  const yEl = $('subPosY');
+  const lbl = $('subPosValue');
+  if (!xEl || !yEl) return;
+  const targets = getSubtitleTargets();
+  const first = targets[0];
+  const anchor = getClipFreeAnchor(first) || { x: 0.5, y: 0.9 };
+  const xPct = Math.round(anchor.x * 100);
+  const yPct = Math.round(anchor.y * 100);
+  xEl.value = String(xPct);
+  yEl.value = String(yPct);
+  if (lbl) lbl.textContent = `X ${xPct}% • Y ${yPct}%`;
+}
+
+function saveSubtitleCache() {
+  try {
+    const subs = store.project.textClips.filter((t) => t.isSubtitle).map((t) => ({
+      text: t.text,
+      start: t.start,
+      duration: t.duration,
+      style: t.style,
+      position: t.position,
+      posX: t.posX ?? null,
+      posY: t.posY ?? null,
+      animation: t.animation,
+      color: t.color,
+      words: t.words || null
+    }));
+    if (subs.length > 0) localStorage.setItem(SAVED_SUBS_KEY, JSON.stringify({ savedAt: Date.now(), subs }));
+  } catch { /* ignore */ }
+}
+
+function loadSavedSubtitleCache() {
+  try {
+    const raw = localStorage.getItem(SAVED_SUBS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.subs) && parsed.subs.length > 0 ? parsed.subs : null;
+  } catch { return null; }
+}
+
+function restoreSubtitleCache(subs) {
+  const savedStyle = $('subDefaultStyle')?.value || 'viral_red';
+  for (const item of subs) {
+    store.project.textClips.push(createTextClip({
+      text: item.text,
+      start: item.start,
+      duration: item.duration,
+      style: item.style || savedStyle,
+      position: item.position || 'bottom',
+      posX: item.posX ?? null,
+      posY: item.posY ?? null,
+      animation: item.animation || 'pop',
+      color: item.color || undefined,
+      isSubtitle: true,
+      words: item.words || null
+    }));
+  }
+  store.project.textClips.sort((a, b) => a.start - b.start);
 }
 
 // Initialize Core Engines
@@ -106,6 +187,8 @@ function renderAll(reason = 'change') {
     renderSubtitleList();
     renderTemplateControls();
     renderInspector();
+    syncSubtitlePosSliders();
+    if (reason === 'subtitles') saveSubtitleCache();
     highlightActivePresets();
   }
 
@@ -999,6 +1082,19 @@ function bindSubtitleControls() {
       lbl.textContent = isLocal ? '⚡ Tạo Sub Karaoke (faster-whisper)' : '☁️ Tạo Sub bằng Cloud AI';
     }
   };
+
+  const syncStylePills = (activeStyle) => {
+    $('subStylePills')?.querySelectorAll('[data-substyle]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.substyle === activeStyle);
+    });
+  };
+  const pillsEl = $('subStylePills');
+  if (pillsEl && pillsEl.children.length === 0) {
+    pillsEl.innerHTML = SUBTITLE_STYLE_PRESETS.map((s) =>
+      `<button type="button" class="speed-pill" data-substyle="${s.id}" title="${escapeHtml(s.desc)}">${escapeHtml(s.name)}</button>`
+    ).join('');
+  }
+  syncStylePills($('subDefaultStyle')?.value || 'viral_red');
   $('subEngine')?.addEventListener('change', syncWhisperUi);
   $('subLanguage')?.addEventListener('change', (e) => {
     // Auto-switch small.en <-> small when switching English <-> Vietnamese
@@ -1062,9 +1158,74 @@ function bindSubtitleControls() {
     if (!btn) return;
     const style = btn.dataset.substyle;
     $('subDefaultStyle').value = style;
+    syncStylePills(style);
     const n = applyStyleToAllSubtitles({ style });
-    if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng!`, 'success');
+    if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng (không cần tạo sub lại)!`, 'success');
     else showToast('Đã chọn kiểu mặc định cho phụ đề sắp tạo.');
+  });
+
+  $('subDefaultStyle')?.addEventListener('change', (e) => {
+    const style = e.target.value;
+    syncStylePills(style);
+    const n = applyStyleToAllSubtitles({ style });
+    if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng (không cần tạo sub lại)!`, 'success');
+  });
+
+  // Free subtitle position: drag on preview canvas, use X/Y sliders, or quick presets
+  let subPosUndo = false;
+  const applySubPosition = (xPct, yPct, withUndo = true) => {
+    const targets = getSubtitleTargets();
+    if (targets.length === 0) return 0;
+    if (withUndo && !subPosUndo) { store.pushUndo(); subPosUndo = true; }
+    const x = Math.max(0, Math.min(1, xPct / 100));
+    const y = Math.max(0, Math.min(1, yPct / 100));
+    for (const tc of targets) {
+      tc.posX = Number(x.toFixed(4));
+      tc.posY = Number(y.toFixed(4));
+    }
+    if ($('subPosX')) $('subPosX').value = String(Math.round(xPct));
+    if ($('subPosY')) $('subPosY').value = String(Math.round(yPct));
+    if ($('subPosValue')) $('subPosValue').textContent = `X ${Math.round(xPct)}% • Y ${Math.round(yPct)}%`;
+    engine.renderCurrentFrame();
+    return targets.length;
+  };
+  $('subPosX')?.addEventListener('input', (e) => {
+    applySubPosition(Number(e.target.value), Number($('subPosY')?.value ?? 90));
+  });
+  $('subPosY')?.addEventListener('input', (e) => {
+    applySubPosition(Number($('subPosX')?.value ?? 50), Number(e.target.value));
+  });
+  for (const id of ['subPosX', 'subPosY']) {
+    $(id)?.addEventListener('change', () => { subPosUndo = false; store.emit('subtitles'); });
+  }
+  const setSubAnchorPreset = (position) => {
+    const n = applyStyleToAllSubtitles({ position });
+    if (n > 0) {
+      syncSubtitlePosSliders();
+      showToast(`Đã chuyển vị trí ${n} dòng sub!`, 'success');
+    }
+  };
+  $('btnSubPosTop')?.addEventListener('click', () => setSubAnchorPreset('top'));
+  $('btnSubPosCenter')?.addEventListener('click', () => setSubAnchorPreset('center'));
+  $('btnSubPosBottom')?.addEventListener('click', () => setSubAnchorPreset('bottom'));
+  $('btnSubPosReset')?.addEventListener('click', () => {
+    const targets = getSubtitleTargets();
+    if (targets.length === 0) return showToast('Chưa có phụ đề nào.', 'error');
+    store.pushUndo();
+    for (const tc of targets) { tc.position = 'bottom'; tc.posX = null; tc.posY = null; }
+    store.emit('subtitles');
+    syncSubtitlePosSliders();
+    showToast('Đã đưa phụ đề về vị trí mặc định!', 'success');
+  });
+
+  $('btnRestoreSubCache')?.addEventListener('click', () => {
+    const cached = loadSavedSubtitleCache();
+    if (!cached) return showToast('Chưa có bản lưu phụ đề nào trong máy.', 'error');
+    store.pushUndo();
+    store.project.textClips = store.project.textClips.filter((t) => !t.isSubtitle);
+    restoreSubtitleCache(cached);
+    store.emit('subtitles');
+    showToast(`Đã khôi phục ${cached.length} dòng phụ đề đã lưu (không cần chạy lại sub)!`, 'success');
   });
 
   document.querySelectorAll('[data-subpos]').forEach((btn) => {
@@ -1240,6 +1401,13 @@ function renderInspector() {
     $('insTextContent').value = clip.text;
     $('insTextStyle').value = clip.style === 'subtitle' ? 'capcut_box' : clip.style;
     $('insTextPos').value = clip.position;
+    const anchor = getClipFreeAnchor(clip) || { x: 0.5, y: 0.5 };
+    const anchorXPct = Math.round(anchor.x * 100);
+    const anchorYPct = Math.round(anchor.y * 100);
+    if ($('insTextX')) $('insTextX').value = String(anchorXPct);
+    if ($('insTextY')) $('insTextY').value = String(anchorYPct);
+    if ($('valInsTextX')) $('valInsTextX').textContent = `${anchorXPct}%`;
+    if ($('valInsTextY')) $('valInsTextY').textContent = `${anchorYPct}%`;
     $('insTextAnim').value = clip.animation;
     $('insTextColor').value = clip.color || '#ffffff';
     $('insTextStart').value = clip.start.toFixed(2);
@@ -1309,8 +1477,33 @@ function bindVideoInspector() {
     store.emit('inspector');
   };
   $('insTextContent').addEventListener('input', (e) => updateText((t) => { t.text = e.target.value; }));
-  $('insTextStyle').addEventListener('change', (e) => updateText((t) => { t.style = e.target.value; }));
-  $('insTextPos').addEventListener('change', (e) => updateText((t) => { t.position = e.target.value; }));
+  $('insTextStyle')?.addEventListener('change', (e) => updateText((t) => { t.style = e.target.value; }));
+  $('insTextPos').addEventListener('change', (e) => updateText((t) => { t.position = e.target.value; t.posX = null; t.posY = null; }));
+  let insPosUndo = false;
+  const applyInsTextFreePos = (xPct, yPct, withUndo) => {
+    if (store.selected?.track !== 'text') return;
+    const tc = store.getSelectedClip();
+    if (!tc) return;
+    if (withUndo && !insPosUndo) { store.pushUndo(); insPosUndo = true; }
+    tc.posX = Math.max(0, Math.min(1, xPct / 100));
+    tc.posY = Math.max(0, Math.min(1, yPct / 100));
+    if ($('valInsTextX')) $('valInsTextX').textContent = `${Math.round(xPct)}%`;
+    if ($('valInsTextY')) $('valInsTextY').textContent = `${Math.round(yPct)}%`;
+    engine.renderCurrentFrame();
+  };
+  $('insTextX')?.addEventListener('input', (e) => {
+    const yPct = Number($('insTextY')?.value ?? 50);
+    applyInsTextFreePos(Number(e.target.value), yPct, true);
+    syncSubtitlePosSliders();
+  });
+  $('insTextY')?.addEventListener('input', (e) => {
+    const xPct = Number($('insTextX')?.value ?? 50);
+    applyInsTextFreePos(xPct, Number(e.target.value), true);
+    syncSubtitlePosSliders();
+  });
+  for (const id of ['insTextX', 'insTextY']) {
+    $(id)?.addEventListener('change', () => { insPosUndo = false; store.emit('subtitles'); });
+  }
   $('insTextAnim').addEventListener('change', (e) => updateText((t) => { t.animation = e.target.value; }));
   $('insTextColor').addEventListener('input', (e) => updateText((t) => { t.color = e.target.value; }));
   $('insTextStart').addEventListener('change', (e) => updateText((t) => { t.start = Math.max(0, Number(e.target.value) || 0); }));
@@ -1503,9 +1696,10 @@ function renderExportPartsUI() {
       const spec = parsePartPromptSpec(r.prompt);
       const s = spec ? spec.start : parseFlexibleTimeSec(r.start);
       const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
-      if (s !== null && e !== null && e > s + 0.2 && s < dur - 0.1) {
-        const clampedS = Math.max(0, s);
-        const clampedE = Math.min(dur, e);
+      if (s !== null && e !== null && e > s + 0.2) {
+        const outOfRange = s >= dur - 0.05 || e > dur + 0.05;
+        const clampedS = Math.max(0, Math.min(s, Math.max(0, dur - 0.5)));
+        const clampedE = Math.min(Math.max(e, clampedS + 0.2), Math.max(clampedS + 0.2, dur));
         const rawSpd = Math.max(0.25, Math.min(4, Number(r.speed) || 1));
         const effSpd = Math.abs(rawSpd - 1) > 0.005 ? rawSpd : defaultSpd;
         validRows.push({
@@ -1513,7 +1707,10 @@ function renderExportPartsUI() {
           start: clampedS,
           end: clampedE,
           speed: effSpd,
-          titleBottom: spec?.titleBottom || r.titleBottom || ''
+          titleBottom: spec?.titleBottom || r.titleBottom || '',
+          outOfRange,
+          rawStart: s,
+          rawEnd: e
         });
       }
     });
@@ -1525,8 +1722,9 @@ function renderExportPartsUI() {
           <input type="checkbox" value="${p.idx}" data-start="${p.start.toFixed(2)}" data-end="${p.end.toFixed(2)}" checked>
           <span class="part-check-meta">
             <strong>Part ${p.idx}</strong>
-            <span>${formatMmSs(p.start)}→${formatMmSs(p.end)} (${Math.round(p.end - p.start)}s)</span>
+            <span>${formatMmSs(p.rawStart)}→${formatMmSs(p.rawEnd)} (${Math.round(p.end - p.start)}s)</span>
             ${p.titleBottom ? `<span class="part-title-bottom">Tiêu đề dưới: ${escapeHtml(p.titleBottom)}</span>` : ''}
+            ${p.outOfRange ? `<span class="part-out-range">⚠ Ngoài độ dài video (${formatMmSs(dur)}) — sẽ cắt phần còn lại</span>` : ''}
           </span>
           <span class="part-speed-wrap" title="Tốc độ riêng cho Part ${p.idx}">
             <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${p.speed}">x
@@ -2312,6 +2510,70 @@ function setPreviewZoom(nextMode) {
   updatePreviewViewportSize();
 }
 
+function bindPreviewTextDrag() {
+  const cvs = $('previewCanvas');
+  if (!cvs) return;
+
+  const canvasPoint = (e) => {
+    const rect = cvs.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (cvs.width / Math.max(1, rect.width)),
+      y: (e.clientY - rect.top) * (cvs.height / Math.max(1, rect.height))
+    };
+  };
+  const contentBox = () => {
+    const vp = engine.getTemplateViewport(cvs.width, cvs.height);
+    return { x: vp.x, y: vp.y, w: vp.w, h: vp.h };
+  };
+
+  let drag = null;
+
+  cvs.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const pt = canvasPoint(e);
+    const hit = engine.hitTestTextAt?.(pt.x, pt.y);
+    if (!hit) return;
+    const tc = store.project.textClips.find((t) => t.id === hit.id);
+    if (!tc) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (store.isPlaying) engine.pause();
+    store.pushUndo();
+    store.selected = { track: 'text', id: tc.id };
+    drag = { tc, offX: hit.cx - pt.x, offY: hit.cy - pt.y };
+    try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    store.emit('select');
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const pt = canvasPoint(e);
+    const box = contentBox();
+    const nx = Math.max(0, Math.min(1, (pt.x + drag.offX - box.x) / Math.max(1, box.w)));
+    const ny = Math.max(0, Math.min(1, (pt.y + drag.offY - box.y) / Math.max(1, box.h)));
+    drag.tc.posX = Number(nx.toFixed(4));
+    drag.tc.posY = Number(ny.toFixed(4));
+    engine.renderCurrentFrame();
+    const xPct = Math.round(nx * 100);
+    const yPct = Math.round(ny * 100);
+    if ($('subPosX')) $('subPosX').value = String(xPct);
+    if ($('subPosY')) $('subPosY').value = String(yPct);
+    if ($('subPosValue')) $('subPosValue').textContent = `X ${xPct}% • Y ${yPct}%`;
+    if ($('insTextX')) $('insTextX').value = String(xPct);
+    if ($('insTextY')) $('insTextY').value = String(yPct);
+    if ($('valInsTextX')) $('valInsTextX').textContent = `${xPct}%`;
+    if ($('valInsTextY')) $('valInsTextY').textContent = `${yPct}%`;
+  });
+
+  const finish = () => {
+    if (!drag) return;
+    drag = null;
+    store.emit('subtitles');
+  };
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+}
+
 function bindPreviewControls() {
   const stage = $('previewStage');
   if (stage && typeof ResizeObserver !== 'undefined') {
@@ -2394,6 +2656,7 @@ function bindPreviewControls() {
 // Boot
 initPresetGrids();
 bindPreviewControls();
+bindPreviewTextDrag();
 bindMultiPartAiCutter();
 bindBgmControls();
 bindVideoInspector();

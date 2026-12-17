@@ -256,8 +256,21 @@
               </div>
               <button id="btnAutoSub" class="btn-primary"><span class="btn-ai-label">⚡ Tạo Sub Karaoke (faster-whisper)</span><span class="spinner hidden"></span></button>
               <div class="field-group"><label>Ngôn ngữ</label><select id="subLanguage" class="dark-select"><option value="en" selected>English (small.en)</option><option value="vi">Tiếng Việt (small)</option><option value="auto">Tự nhận diện</option></select></div>
-              <div class="field-group"><label>Kiểu phụ đề (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>Viral Trắng Đỏ (4:3 Karaoke)</option><option value="capcut_karaoke">Karaoke Từng Từ</option><option value="capcut_yellow">TikTok Vàng</option><option value="capcut_box">CapCut Box</option></select></div>
+              <div class="field-group"><label>Kiểu phụ đề (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>Viral Trắng Đỏ (4:3 Karaoke)</option><option value="capcut_karaoke">Karaoke Từng Từ</option><option value="capcut_yellow">TikTok Vàng</option><option value="capcut_box">CapCut Box</option><option value="minimal">Minimal Trắng</option><option value="neon">Neon Cyan</option><option value="capcut_bold">Bold Viền Đen</option></select></div>
               <div id="subStylePills" class="speed-pills"></div>
+              <div class="field-group sub-pos-box">
+                <div class="field-row"><label>📍 Vị trí phụ đề (kéo trực tiếp trên video hoặc chỉnh)</label><span id="subPosValue">X 50% • Y 90%</span></div>
+                <div class="sub-pos-grid">
+                  <label>Ngang (X)<input id="subPosX" type="range" min="0" max="100" step="1" value="50"></label>
+                  <label>Dọc (Y)<input id="subPosY" type="range" min="0" max="100" step="1" value="90"></label>
+                </div>
+                <div class="row-buttons">
+                  <button id="btnSubPosTop" class="btn-secondary" type="button">Trên</button>
+                  <button id="btnSubPosCenter" class="btn-secondary" type="button">Giữa</button>
+                  <button id="btnSubPosBottom" class="btn-secondary" type="button">Dưới</button>
+                  <button id="btnSubPosReset" class="btn-secondary" type="button">Mặc định</button>
+                </div>
+              </div>
               <div class="sub-sync-box">
                 <div class="field-row"><label>Đồng bộ Sub với giọng nói</label><span id="subOffsetHint">Dịch sớm/trễ</span></div>
                 <div class="sub-sync-row">
@@ -271,6 +284,7 @@
                 <button id="btnImportSrt" class="btn-secondary">Import SRT</button>
                 <button id="btnExportSrt" class="btn-secondary">Export SRT</button>
                 <button id="btnExportAss" class="btn-secondary">Export ASS</button>
+                <button id="btnRestoreSubCache" class="btn-secondary" title="Lấy lại phụ đề đã tạo trước đó mà không cần chạy Whisper lại">Khôi phục sub đã lưu</button>
               </div>
               <input id="srtFileInput" type="file" accept=".srt" hidden>
               <span id="subCount"></span>
@@ -390,6 +404,8 @@
               <div class="field-group"><label>Nội dung</label><input id="insTextContent" class="dark-input"></div>
               <div class="field-group"><label>Kiểu chữ</label><select id="insTextStyle" class="dark-select"><option value="capcut_bold">Bold</option></select></div>
               <div class="field-group"><label>Vị trí</label><select id="insTextPos" class="dark-select"><option value="center">Giữa</option><option value="top">Trên</option><option value="bottom">Dưới</option></select></div>
+              <div class="field-group"><div class="field-row"><label>Vị trí tự do X (%)</label><span id="valInsTextX">50%</span></div><input id="insTextX" type="range" min="0" max="100" step="1" value="50"></div>
+              <div class="field-group"><div class="field-row"><label>Vị trí tự do Y (%)</label><span id="valInsTextY">90%</span></div><input id="insTextY" type="range" min="0" max="100" step="1" value="90"></div>
               <div class="field-group"><label>Animation</label><select id="insTextAnim" class="dark-select"><option value="pop">Pop</option><option value="fade">Fade</option><option value="slide_up">Slide up</option><option value="none">None</option></select></div>
               <div class="field-group"><label>Màu</label><input id="insTextColor" class="color-input" type="color"></div>
               <div class="trim-inputs"><label>Bắt đầu<input id="insTextStart" class="dark-input" type="number"></label><label>Thời lượng<input id="insTextDur" class="dark-input" type="number"></label></div>
