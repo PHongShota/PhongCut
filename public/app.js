@@ -1450,11 +1450,13 @@ function renderExportPartsUI() {
       if (s !== null && e !== null && e > s + 0.2 && s < dur - 0.1) {
         const clampedS = Math.max(0, s);
         const clampedE = Math.min(dur, e);
+        const rawSpd = Math.max(0.25, Math.min(4, Number(r.speed) || 1));
+        const effSpd = Math.abs(rawSpd - 1) > 0.005 ? rawSpd : defaultSpd;
         validRows.push({
           idx: idx + 1,
           start: clampedS,
           end: clampedE,
-          speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1))
+          speed: effSpd
         });
       }
     });
@@ -1608,8 +1610,35 @@ $('btnSelectFirstPart')?.addEventListener('click', () => {
   });
 });
 
-$('exportMode')?.addEventListener('change', (e) => {
-  $('exportGpuWorkersGroup')?.classList.toggle('hidden', e.target.value !== 'gpu_ffmpeg');
+function updateExportSummary(caps) {
+  const dur = store.getTotalDuration();
+  const mode = $('exportMode')?.value || 'webcodecs';
+  const fmt = detectBestExportFormat();
+  let engineLabel = fmt.label;
+  if (mode === 'webcodecs') {
+    engineLabel = '⚡ WebCodecs GPU trình duyệt (Chạy trực tiếp trên máy bạn • Không cần upload)';
+  } else if (caps?.nvenc) {
+    engineLabel = `🚀 FFmpeg NVIDIA NVENC (${caps.gpuName || 'GPU'}) + ASS Karaoke`;
+  } else if (caps?.isRender) {
+    engineLabel = '⚠️ FFmpeg CPU trên Render Free (File > 50MB sẽ tự chuyển sang WebCodecs GPU)';
+  } else if (caps?.ffmpeg) {
+    engineLabel = 'FFmpeg CPU libx264 + ASS Karaoke';
+  }
+
+  if ($('exportSummary')) {
+    $('exportSummary').innerHTML = `
+      <strong>Tỷ lệ khung hình:</strong> ${store.project.aspectRatio} &nbsp;|&nbsp;
+      <strong>Tổng thời lượng:</strong> ${formatMmSs(dur)} (${dur.toFixed(1)}s) &nbsp;|&nbsp;
+      <strong>Clip:</strong> ${store.project.videoClips.length}<br/>
+      <strong>Động cơ xuất:</strong> ${engineLabel}
+    `;
+  }
+}
+
+$('exportMode')?.addEventListener('change', async (e) => {
+  const caps = await getSystemCapabilities();
+  $('exportGpuWorkersGroup')?.classList.toggle('hidden', e.target.value !== 'gpu_ffmpeg' || !caps.nvenc);
+  updateExportSummary(caps);
 });
 
 async function openExportModal(forcedScope = null) {
@@ -1618,19 +1647,17 @@ async function openExportModal(forcedScope = null) {
     return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
   }
   const caps = await getSystemCapabilities();
-  const fmt = detectBestExportFormat();
-  const gpuLabel = caps.nvenc
-    ? `FFmpeg NVIDIA NVENC (${caps.gpuName || 'GPU'}) + ASS Karaoke`
-    : caps.ffmpeg
-      ? 'FFmpeg CPU libx264 + ASS Karaoke'
-      : fmt.label;
 
-  $('exportSummary').innerHTML = `
-    <strong>Tỷ lệ khung hình:</strong> ${store.project.aspectRatio} &nbsp;|&nbsp;
-    <strong>Tổng thời lượng:</strong> ${formatMmSs(dur)} (${dur.toFixed(1)}s) &nbsp;|&nbsp;
-    <strong>Clip:</strong> ${store.project.videoClips.length}<br/>
-    <strong>Động cơ xuất:</strong> ${gpuLabel}
-  `;
+  if ($('exportMode')) {
+    // On Render or any server without NVIDIA NVENC, default to browser GPU WebCodecs (zero upload, never hangs at 1%!)
+    if (caps.isRender || !caps.nvenc) {
+      $('exportMode').value = 'webcodecs';
+      $('exportGpuWorkersGroup')?.classList.add('hidden');
+    } else {
+      $('exportGpuWorkersGroup')?.classList.toggle('hidden', $('exportMode').value !== 'gpu_ffmpeg');
+    }
+  }
+  updateExportSummary(caps);
 
   if ($('exportRangeStart')) $('exportRangeStart').value = '0';
   if ($('exportRangeEnd')) $('exportRangeEnd').value = String(Math.min(60, Number(dur.toFixed(1))));
@@ -1639,10 +1666,6 @@ async function openExportModal(forcedScope = null) {
   }
   renderExportPartsUI();
 
-  if ($('exportMode') && !caps.ffmpeg) {
-    $('exportMode').value = 'webcodecs';
-    $('exportGpuWorkersGroup')?.classList.add('hidden');
-  }
   $('exportProgressBox').classList.add('hidden');
   $('btnStartExport').disabled = false;
   $('modalExport').classList.remove('hidden');
@@ -1733,7 +1756,9 @@ $('btnStartExport').addEventListener('click', async () => {
       const tk = tasks[i];
       const spdTag = Math.abs(tk.speed - 1) > 0.005 ? ` ${tk.speed}x` : '';
       const prefix = tasks.length > 1 ? `[${tk.partLabel}${spdTag} (${i + 1}/${tasks.length})] ` : (tk.partLabel ? `[${tk.partLabel}${spdTag}] ` : '');
-      $('exportProgressLabel').textContent = `${prefix}Đang khởi động FFmpeg GPU (${gpuWorkers} luồng NVENC + ASS)...`;
+      $('exportProgressLabel').textContent = mode === 'webcodecs'
+        ? `${prefix}Đang khởi động GPU trình duyệt (WebCodecs • không cần upload)...`
+        : `${prefix}Đang khởi động FFmpeg GPU (${gpuWorkers} luồng NVENC + ASS)...`;
 
       lastResult = await exporter.exportVideo({
         quality,
@@ -2326,7 +2351,7 @@ getSystemCapabilities().then((caps) => {
     $('subEngine').value = 'cloud';
     $('subEngine').dispatchEvent(new Event('change'));
   }
-  if (!caps.ffmpeg && $('exportMode')) {
+  if ((caps.isRender || !caps.nvenc) && $('exportMode')) {
     $('exportMode').value = 'webcodecs';
     $('exportGpuWorkersGroup')?.classList.add('hidden');
   }

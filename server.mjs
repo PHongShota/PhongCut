@@ -738,14 +738,52 @@ async function handleApi(req, res, pathname, url) {
       return sendJson(res, 200, { ok: true, present });
     }
 
-    // 4b. Upload local media file (binary stream) for FFmpeg GPU render
+    // 4b. Stream local media file directly to disk (zero RAM bloat even for 1GB+ videos!)
     if (pathname === '/api/media/upload' && req.method === 'POST') {
+      req.setTimeout(0);
+      res.setTimeout(0);
       const mediaId = String(req.headers['x-media-id'] || url.searchParams.get('mediaId') || '');
       const filename = decodeURIComponent(String(req.headers['x-media-name'] || url.searchParams.get('name') || 'media.mp4'));
       const kind = String(req.headers['x-media-kind'] || url.searchParams.get('kind') || 'video');
       if (!mediaId) return sendJson(res, 400, { error: 'Thiếu mediaId.' });
-      const buffer = await readRawBody(req, 1500 * 1024 * 1024);
-      const saved = await saveUploadedMedia({ mediaId, filename, kind, buffer });
+
+      const contentLen = Number(req.headers['content-length'] || 0);
+      if (IS_RENDER && contentLen > 95 * 1024 * 1024) {
+        return sendJson(res, 413, {
+          error: 'File lớn hơn 95MB trên Render Free — hãy chọn chế độ "⚡ Trình duyệt (WebCodecs)" để render ngay bằng GPU máy bạn không cần upload!'
+        });
+      }
+
+      const maxBytes = IS_RENDER ? 95 * 1024 * 1024 : 2500 * 1024 * 1024;
+      await fs.mkdir(getTempDir(), { recursive: true });
+      const tmpPath = path.join(getTempDir(), `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.part`);
+      await new Promise((resolve, reject) => {
+        const ws = fsSync.createWriteStream(tmpPath);
+        let written = 0;
+        let failed = false;
+        const fail = (err) => {
+          if (failed) return;
+          failed = true;
+          ws.destroy();
+          fs.unlink(tmpPath).catch(() => {});
+          reject(err);
+        };
+        req.on('data', (chunk) => {
+          written += chunk.length;
+          if (written > maxBytes) {
+            req.destroy();
+            fail(new Error(IS_RENDER
+              ? 'File quá lớn cho Render Free — hãy chuyển sang chế độ "⚡ Trình duyệt (WebCodecs)" để render trực tiếp không cần upload!'
+              : 'File tải lên vượt giới hạn dung lượng.'));
+          }
+        });
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+
+      const saved = await saveUploadedMedia({ mediaId, filename, kind, tempFilePath: tmpPath });
       return sendJson(res, 200, { ok: true, mediaId: saved.mediaId, hasAudio: saved.hasAudio });
     }
 

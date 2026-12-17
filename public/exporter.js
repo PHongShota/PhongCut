@@ -9,6 +9,7 @@ function loadMediabunny() {
 }
 
 const uploadedMediaIds = new Set();
+const decodedAudioCache = new Map(); // mediaId -> AudioBuffer (for small audio/BGM or fallback)
 let cachedSystemCaps = null;
 
 export async function getSystemCapabilities() {
@@ -21,7 +22,7 @@ export async function getSystemCapabilities() {
       return data;
     }
   } catch { /* ignore */ }
-  return { fasterWhisper: false, ffmpeg: false, nvenc: false, gpuName: '' };
+  return { isRender: false, fasterWhisper: false, ffmpeg: false, nvenc: false, gpuName: '' };
 }
 
 export function supportsFastWebCodecsExport() {
@@ -81,24 +82,89 @@ function seekVideoElement(video, targetTime) {
   });
 }
 
-async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1) {
+async function decodeAudioSliceWithMediabunny(media, srcStart, srcEnd) {
+  if (!media || srcEnd <= srcStart + 0.01) return null;
+  let input = null;
+  try {
+    const mb = await loadMediabunny();
+    const { Input, BlobSource, ALL_FORMATS, AudioBufferSink } = mb;
+    if (!AudioBufferSink) return null;
+    const blob = media.blob || await (await fetch(media.url)).blob();
+    input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
+    const aTrack = await input.getPrimaryAudioTrack();
+    if (!aTrack || !(await aTrack.canDecode())) return null;
+
+    const sink = new AudioBufferSink(aTrack);
+    const sliceDur = Math.max(0.05, srcEnd - srcStart);
+    let outBuf = null;
+    let outSr = 48000;
+    let outCh = 2;
+    let totalFrames = 0;
+    let copiedAny = false;
+
+    const queryStart = Math.max(0, srcStart - 0.12);
+    const queryEnd = srcEnd + 0.12;
+    for await (const wrapped of sink.buffers(queryStart, queryEnd)) {
+      const chunk = wrapped?.buffer;
+      if (!chunk || chunk.length === 0) continue;
+      if (!outBuf) {
+        outSr = chunk.sampleRate || 48000;
+        outCh = Math.min(2, Math.max(1, chunk.numberOfChannels || 2));
+        totalFrames = Math.max(1, Math.ceil(sliceDur * outSr));
+        outBuf = new AudioBuffer({ length: totalFrames, numberOfChannels: outCh, sampleRate: outSr });
+      }
+      const chunkStart = Number(wrapped.timestamp) || 0;
+      const chunkEnd = chunkStart + chunk.duration;
+      const ovStart = Math.max(srcStart, chunkStart);
+      const ovEnd = Math.min(srcEnd, chunkEnd);
+      if (ovEnd <= ovStart + 0.0002) continue;
+
+      const srcSampleStart = Math.max(0, Math.floor((ovStart - chunkStart) * outSr));
+      const dstSampleStart = Math.max(0, Math.floor((ovStart - srcStart) * outSr));
+      const copyCount = Math.min(
+        chunk.length - srcSampleStart,
+        totalFrames - dstSampleStart,
+        Math.ceil((ovEnd - ovStart) * outSr)
+      );
+      if (copyCount <= 0) continue;
+
+      for (let ch = 0; ch < outCh; ch++) {
+        const srcCh = Math.min(ch, chunk.numberOfChannels - 1);
+        const srcData = chunk.getChannelData(srcCh).subarray(srcSampleStart, srcSampleStart + copyCount);
+        outBuf.getChannelData(ch).set(srcData, dstSampleStart);
+      }
+      copiedAny = true;
+    }
+
+    return copiedAny ? outBuf : null;
+  } catch {
+    return null;
+  } finally {
+    if (input) {
+      try { input.dispose(); } catch { /* ignore */ }
+    }
+  }
+}
+
+async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1, onStage = null) {
   const spd = clamp(Number(exportSpeed) || 1, 0.25, 4);
   const outDuration = Math.max(0.05, (winEnd - winStart) / spd);
   const sampleRate = 48000;
   const frameCount = Math.max(1, Math.ceil(outDuration * sampleRate));
   const offlineCtx = new OfflineAudioContext(2, frameCount, sampleRate);
-  const decodedCache = new Map();
 
-  async function decodeMedia(media) {
+  async function decodeFullMediaCached(media) {
     if (!media) return null;
-    if (decodedCache.has(media.id)) return decodedCache.get(media.id);
+    if (decodedAudioCache.has(media.id)) return decodedAudioCache.get(media.id);
     try {
       const ab = media.blob ? await media.blob.arrayBuffer() : await (await fetch(media.url)).arrayBuffer();
-      const buf = await offlineCtx.decodeAudioData(ab.slice(0));
-      decodedCache.set(media.id, buf);
+      const buf = await offlineCtx.decodeAudioData(ab);
+      // Only keep reasonable audio buffers (< ~200s) in long-lived cache to avoid memory bloat
+      if (buf && buf.duration <= 600) {
+        decodedAudioCache.set(media.id, buf);
+      }
       return buf;
     } catch {
-      decodedCache.set(media.id, null);
       return null;
     }
   }
@@ -113,15 +179,30 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1) {
 
     const media = store.getMediaById(clip.mediaId);
     if (!media || media.kind !== 'video') continue;
-    const buf = await decodeMedia(media);
-    if (!buf) continue;
+
+    if (onStage) onStage(`Đang tách âm thanh (${Math.round(e - s)}s)...`);
 
     const clipSpd = clamp(clip.speed || 1, 0.25, 4);
     const effSpeed = clamp(clipSpd * spd, 0.25, 4);
     const localStart = s - start;
-    const srcOffset = clamp((clip.trimStart || 0) + localStart * clipSpd, 0, Math.max(0, buf.duration - 0.05));
-    const maxPlayOut = Math.max(0.05, (buf.duration - srcOffset) / effSpeed);
-    const playOutDur = Math.min((e - s) / spd, maxPlayOut);
+    const srcOffset = Math.max(0, (clip.trimStart || 0) + localStart * clipSpd);
+    const srcDurNeeded = Math.max(0.05, (e - s) * clipSpd);
+    const srcEnd = srcOffset + srcDurNeeded;
+
+    // Prefer range-only Mediabunny AudioBufferSink so 500MB / 20-min MP4s never load fully into RAM!
+    let slicedBuf = await decodeAudioSliceWithMediabunny(media, srcOffset, srcEnd);
+    let buf = slicedBuf;
+    let useSliced = Boolean(slicedBuf);
+
+    if (!buf) {
+      buf = await decodeFullMediaCached(media);
+      useSliced = false;
+    }
+    if (!buf) continue;
+
+    const safeSrcOffset = useSliced ? 0 : clamp(srcOffset, 0, Math.max(0, buf.duration - 0.05));
+    const availSrcDur = useSliced ? buf.duration : Math.max(0.05, buf.duration - safeSrcOffset);
+    const playOutDur = Math.min((e - s) / spd, availSrcDur / effSpeed);
     if (playOutDur <= 0.02) continue;
 
     const outStart = Math.max(0, (s - winStart) / spd);
@@ -145,7 +226,12 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1) {
     }
 
     src.connect(gain).connect(offlineCtx.destination);
-    src.start(outStart, srcOffset, playOutDur);
+    if (useSliced) {
+      // Exact slice length -> plays exactly availSrcDur / effSpeed without duration unit ambiguity
+      src.start(outStart, 0);
+    } else {
+      src.start(outStart, safeSrcOffset, playOutDur);
+    }
     scheduled += 1;
   }
 
@@ -160,7 +246,8 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1) {
 
     const media = store.getMediaById(aClip.mediaId);
     if (!media) continue;
-    const buf = await decodeMedia(media);
+    if (onStage) onStage('Đang trộn nhạc nền & âm thanh...');
+    const buf = await decodeFullMediaCached(media);
     if (!buf) continue;
 
     const rawTrim = clamp(aClip.trimStart || 0, 0, Math.max(0, buf.duration - 0.05));
@@ -183,6 +270,7 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1) {
   }
 
   if (scheduled === 0) return null;
+  if (onStage) onStage('Đang kết xuất bản trộn âm thanh...');
   return offlineCtx.startRendering();
 }
 
@@ -192,10 +280,15 @@ export class VideoExporter {
     this.aborted = false;
     this.recorder = null;
     this.activeServerJobId = null;
+    this.activeUploadXhr = null;
   }
 
   cancel() {
     this.aborted = true;
+    if (this.activeUploadXhr) {
+      try { this.activeUploadXhr.abort(); } catch { /* ignore */ }
+      this.activeUploadXhr = null;
+    }
     if (this.activeServerJobId) {
       const id = this.activeServerJobId;
       this.activeServerJobId = null;
@@ -204,6 +297,48 @@ export class VideoExporter {
     if (this.recorder && this.recorder.state !== 'inactive') {
       try { this.recorder.stop(); } catch { /* ignore */ }
     }
+  }
+
+  uploadMediaWithProgress(media, blob, onUploadProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      this.activeUploadXhr = xhr;
+      xhr.open('POST', '/api/media/upload', true);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('x-media-id', media.id);
+      xhr.setRequestHeader('x-media-name', encodeURIComponent(media.name || 'media.mp4'));
+      xhr.setRequestHeader('x-media-kind', media.kind || 'video');
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0 && onUploadProgress) {
+          onUploadProgress(ev.loaded / ev.total, ev.loaded, ev.total);
+        }
+      };
+      xhr.onerror = () => {
+        this.activeUploadXhr = null;
+        reject(new Error(`Lỗi kết nối khi gửi file ${media.name} sang máy chủ.`));
+      };
+      xhr.onabort = () => {
+        this.activeUploadXhr = null;
+        reject(new Error('Đã hủy xuất video.'));
+      };
+      xhr.onload = () => {
+        this.activeUploadXhr = null;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+          return;
+        }
+        let msg = `Không thể gửi file ${media.name} sang FFmpeg (HTTP ${xhr.status}).`;
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          if (parsed?.error) msg = parsed.error;
+        } catch { /* ignore */ }
+        const err = new Error(msg);
+        err.status = xhr.status;
+        reject(err);
+      };
+      xhr.send(blob);
+    });
   }
 
   async exportVideo({
@@ -252,10 +387,27 @@ export class VideoExporter {
     try {
       if (mode === 'gpu_ffmpeg') {
         const caps = await getSystemCapabilities();
-        if (caps.ffmpeg) {
-          return await this.exportWithFfmpegGpu({
-            width, height, quality, fps: safeFps, gpuWorkers, winStart, winEnd, exportSpeed: spd, totalDuration, partLabel, onProgress
-          });
+        // On Render Free (CPU-only, 512MB RAM, no GPU), never block uploading big MP4s — use browser GPU WebCodecs automatically!
+        const neededSizes = [...store.project.videoClips, ...store.project.audioClips]
+          .map((c) => store.getMediaById(c.mediaId)?.blob?.size || 0);
+        const maxFileSize = neededSizes.length ? Math.max(...neededSizes) : 0;
+        const shouldPreferBrowserWebCodecs =
+          caps.isRender && !caps.nvenc && supportsFastWebCodecsExport() && maxFileSize > 50 * 1024 * 1024;
+
+        if (caps.ffmpeg && !shouldPreferBrowserWebCodecs) {
+          try {
+            return await this.exportWithFfmpegGpu({
+              width, height, quality, fps: safeFps, gpuWorkers, winStart, winEnd, exportSpeed: spd, totalDuration, partLabel, onProgress
+            });
+          } catch (gpuErr) {
+            if (this.aborted) throw gpuErr;
+            if ((caps.isRender || gpuErr?.status === 413) && supportsFastWebCodecsExport()) {
+              console.warn('[Export] Server FFmpeg rejected/unavailable on cloud, switching to WebCodecs GPU:', gpuErr);
+              if (onProgress) onProgress(0.02, 0, totalDuration, 'Chuyển sang Render GPU trình duyệt (WebCodecs • không cần upload)...');
+            } else {
+              throw gpuErr;
+            }
+          }
         }
       }
       if (supportsFastWebCodecsExport()) {
@@ -274,6 +426,7 @@ export class VideoExporter {
         store.project.template.partText = prevPartText;
       }
       this.activeServerJobId = null;
+      this.activeUploadXhr = null;
       this.engine.pauseAllMedia();
       this.engine.isExporting = false;
       this.recorder = null;
@@ -307,22 +460,19 @@ export class VideoExporter {
     for (let i = 0; i < toUpload.length; i++) {
       if (this.aborted) throw new Error('Đã hủy xuất video.');
       const m = toUpload[i];
-      if (onProgress) onProgress(0.02, 0, totalDuration, `Đang nạp file vào FFmpeg GPU (${i + 1}/${toUpload.length}): ${m.name}...`);
       const blob = m.blob || await (await fetch(m.url)).blob();
-      const upRes = await fetch('/api/media/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'x-media-id': m.id,
-          'x-media-name': encodeURIComponent(m.name || 'media.mp4'),
-          'x-media-kind': m.kind || 'video'
-        },
-        body: blob
-      });
-      if (!upRes.ok) {
-        const errData = await upRes.json().catch(() => ({}));
-        throw new Error(errData.error || `Không thể gửi file ${m.name} sang FFmpeg.`);
+      const totalMB = (blob.size / (1024 * 1024)).toFixed(1);
+      if (onProgress) {
+        onProgress(0.01, 0, totalDuration, `Đang nạp file (${i + 1}/${toUpload.length}): ${m.name} (0 / ${totalMB} MB)...`);
       }
+      await this.uploadMediaWithProgress(m, blob, (ratio, loaded, total) => {
+        if (!onProgress) return;
+        const pct = Math.min(0.05, 0.01 + ((i + ratio) / Math.max(1, toUpload.length)) * 0.04);
+        const loadedMB = (loaded / (1024 * 1024)).toFixed(1);
+        const totMB = (total / (1024 * 1024)).toFixed(1);
+        const upPct = Math.round(ratio * 100);
+        onProgress(pct, 0, totalDuration, `Đang nạp file (${i + 1}/${toUpload.length}): ${upPct}% (${loadedMB}/${totMB} MB)...`);
+      });
       uploadedMediaIds.add(m.id);
     }
 
@@ -419,7 +569,7 @@ export class VideoExporter {
       throw new Error('Trình duyệt không hỗ trợ mã hóa video WebCodecs.');
     }
 
-    if (onProgress) onProgress(0.01, 0, totalDuration, 'Đang chuẩn bị âm thanh & bộ giải mã GPU...');
+    if (onProgress) onProgress(0.02, 0, totalDuration, 'Đang chuẩn bị âm thanh & bộ giải mã GPU trình duyệt...');
 
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = width;
@@ -430,9 +580,12 @@ export class VideoExporter {
     const frameDur = 1 / fps;
     const computed = store.getComputedVideoClips();
 
-    // 1. Pre-mix audio offline for [winStart, endTime] at exportSpeed
-    const audioBuffer = await renderExportAudioBuffer(winStart, endTime, spd);
+    // 1. Pre-mix audio offline for [winStart, endTime] at exportSpeed (range-only slice, zero RAM bloat!)
+    const audioBuffer = await renderExportAudioBuffer(winStart, endTime, spd, (stageMsg) => {
+      if (onProgress) onProgress(0.03, 0, totalDuration, stageMsg);
+    });
     if (this.aborted) throw new Error('Đã hủy xuất video.');
+    if (onProgress) onProgress(0.05, 0, totalDuration, 'Đang khởi tạo bộ giải mã GPU WebCodecs...');
 
     // 2. Build per-frame schedule of which clips need decoded source frames
     const clipFrameReqs = new Map(); // clipId -> [{ frameIdx, srcTime }]
@@ -594,7 +747,7 @@ export class VideoExporter {
         await videoSource.add(outT, frameDur);
 
         if (f % 3 === 0 || f === totalFrames - 1) {
-          const pct = Math.min(0.99, (f + 1) / totalFrames);
+          const pct = Math.min(0.98, 0.06 + ((f + 1) / totalFrames) * 0.92);
           const wallSec = Math.max(0.05, (performance.now() - renderStartWall) / 1000);
           const speedX = (outT / wallSec).toFixed(1);
           if (onProgress) {
@@ -611,7 +764,9 @@ export class VideoExporter {
 
       const blob = new Blob([target.buffer], { type: 'video/mp4' });
       if (onProgress) onProgress(1, totalDuration, totalDuration, 'Hoàn tất!');
-      return this.triggerDownload(blob, 'mp4', 'MP4 (H.264 + AAC • Render Nhanh GPU)', partLabel);
+      const res = this.triggerDownload(blob, 'mp4', 'MP4 (H.264 + AAC • WebCodecs GPU trình duyệt)', partLabel);
+      await new Promise((r) => setTimeout(r, 350));
+      return res;
     } finally {
       for (const dec of clipDecoders.values()) {
         if (dec.lastSample) {
