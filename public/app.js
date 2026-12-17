@@ -123,20 +123,28 @@ function detectProviderFromKey(key) {
 
 function renderApiBadge() {
   const cfg = store.apiConfig;
-  const connected = Boolean(cfg.apiKey && cfg.apiKey.trim());
-  const provider = detectProviderFromKey(cfg.apiKey);
+  const hasClientKey = Boolean(cfg.apiKey && cfg.apiKey.trim());
+  const hasServerKey = Boolean(store.serverCapabilities?.serverHasApiKey);
+  const connected = hasClientKey || hasServerKey;
+  const provider = hasClientKey
+    ? detectProviderFromKey(cfg.apiKey)
+    : (store.serverCapabilities?.serverProvider || 'gemini');
   const pill = $('btnApiSettings');
   pill.classList.toggle('connected', connected);
   pill.classList.toggle('disconnected', !connected);
-  $('apiStatusLabel').textContent = connected
+  $('apiStatusLabel').textContent = hasClientKey
     ? `AI Sẵn sàng (${provider === 'openai' ? 'OpenAI' : 'Gemini'})`
-    : 'Nhập API Key';
+    : hasServerKey
+      ? `AI Server (${provider === 'openai' ? 'OpenAI' : 'Gemini'})`
+      : 'Nhập API Key';
   $('apiWarningCard').classList.toggle('hidden', connected);
 
   if ($('quickAiModelText')) {
-    $('quickAiModelText').textContent = connected
+    $('quickAiModelText').textContent = hasClientKey
       ? `AI Auto (${provider === 'openai' ? 'OpenAI' : 'Gemini'})`
-      : 'Chưa nhập API Key';
+      : hasServerKey
+        ? `AI Server (${provider === 'openai' ? 'OpenAI' : 'Gemini'})`
+        : 'Chưa nhập API Key';
   }
 }
 
@@ -246,7 +254,7 @@ async function runPromptText(rawPrompt, sourceInputEl = null) {
     }
   }
 
-  if (!store.apiConfig.apiKey) {
+  if (!store.apiConfig.apiKey && !store.serverCapabilities?.serverHasApiKey) {
     openApiModal();
     showToast('Lệnh AI nâng cao cần nhập Gemini hoặc OpenAI API Key (các lệnh cắt theo phút / cắt theo sub chạy offline không cần key).', 'error');
     return;
@@ -951,7 +959,7 @@ function bindSubtitleControls() {
 
   $('btnAutoSub').addEventListener('click', async () => {
     const engineMode = $('subEngine')?.value || 'faster_whisper';
-    if (engineMode === 'cloud' && !store.apiConfig.apiKey) {
+    if (engineMode === 'cloud' && !store.apiConfig.apiKey && !store.serverCapabilities?.serverHasApiKey) {
       openApiModal();
       showToast('Vui lòng nhập Gemini hoặc OpenAI API Key hoặc chuyển sang faster-whisper Offline.', 'error');
       return;
@@ -1631,6 +1639,10 @@ async function openExportModal(forcedScope = null) {
   }
   renderExportPartsUI();
 
+  if ($('exportMode') && !caps.ffmpeg) {
+    $('exportMode').value = 'webcodecs';
+    $('exportGpuWorkersGroup')?.classList.add('hidden');
+  }
   $('exportProgressBox').classList.add('hidden');
   $('btnStartExport').disabled = false;
   $('modalExport').classList.remove('hidden');
@@ -2103,7 +2115,7 @@ function bindTemplateControls() {
 
     try {
       let preset;
-      if (store.apiConfig.apiKey) {
+      if (store.apiConfig.apiKey || store.serverCapabilities?.serverHasApiKey) {
         const res = await fetch('/api/ai/template', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2303,3 +2315,20 @@ bindTemplateControls();
 renderAll('init');
 // Re-render canvas once Google Fonts (Anton, Bebas Neue...) finish loading
 document.fonts?.ready?.then(() => engine.renderCurrentFrame());
+
+// Detect server capabilities (faster-whisper Linux/Windows, Render env, server GEMINI_API_KEY, FFmpeg GPU)
+getSystemCapabilities().then((caps) => {
+  store.serverCapabilities = caps;
+  if (caps.isRender && caps.defaultWhisperModel && $('subWhisperModel')) {
+    $('subWhisperModel').value = caps.defaultWhisperModel;
+  }
+  if (!caps.fasterWhisper && $('subEngine')) {
+    $('subEngine').value = 'cloud';
+    $('subEngine').dispatchEvent(new Event('change'));
+  }
+  if (!caps.ffmpeg && $('exportMode')) {
+    $('exportMode').value = 'webcodecs';
+    $('exportGpuWorkersGroup')?.classList.add('hidden');
+  }
+  renderApiBadge();
+}).catch(() => {});

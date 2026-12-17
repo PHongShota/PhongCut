@@ -464,9 +464,9 @@ export async function autoGenerateSubtitles({
     };
   }
 
-  // Fallback cloud AI mode (Gemini / OpenAI API)
+  // Fallback cloud AI mode (Gemini / OpenAI API — supports server GEMINI_API_KEY env too!)
   const cfg = store.apiConfig;
-  if (!cfg.apiKey || !cfg.apiKey.trim()) {
+  if ((!cfg.apiKey || !cfg.apiKey.trim()) && !store.serverCapabilities?.serverHasApiKey) {
     throw new Error('Bạn chưa nhập API Key (Gemini hoặc OpenAI).');
   }
 

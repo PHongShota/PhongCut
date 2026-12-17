@@ -20,7 +20,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 3456);
-const HOST = process.env.HOST || '127.0.0.1';
+const IS_RENDER = Boolean(process.env.RENDER);
+const HOST = process.env.HOST || (IS_RENDER ? '0.0.0.0' : '127.0.0.1');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -606,17 +607,22 @@ function readRawBody(req, maxBytes = 1500 * 1024 * 1024) {
 
 async function handleApi(req, res, pathname, url) {
   try {
-    // 1. System capabilities (faster-whisper + FFmpeg NVENC GPU)
+    // 1. System capabilities (faster-whisper + FFmpeg NVENC GPU + Server API Key)
     if (pathname === '/api/system/capabilities' && req.method === 'GET') {
       const gpu = await checkNvencSupport();
+      const envKey = String(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+      const serverProvider = envKey ? detectProvider(envKey, process.env.OPENAI_API_KEY ? 'openai' : 'gemini') : '';
       return sendJson(res, 200, {
         ok: true,
+        isRender: IS_RENDER,
         fasterWhisper: isFasterWhisperAvailable(),
-        defaultWhisperModel: 'small.en',
+        defaultWhisperModel: IS_RENDER ? 'tiny.en' : 'small.en',
         whisperComputeType: 'int8',
         ffmpeg: gpu.ffmpeg,
         nvenc: gpu.nvenc,
-        gpuName: gpu.gpuName
+        gpuName: gpu.gpuName,
+        serverHasApiKey: Boolean(envKey),
+        serverProvider
       });
     }
 
@@ -788,12 +794,13 @@ async function handleApi(req, res, pathname, url) {
     const body = await readJsonBody(req, maxBytes);
     const { apiKey = '', baseUrl = '', prompt = '', projectState = null, history = [] } = body;
 
-    if (!apiKey || !String(apiKey).trim()) {
+    // Fallback cleanly to server environment GEMINI_API_KEY / OPENAI_API_KEY (e.g. Render /env) when browser key is empty!
+    const cleanKey = String(apiKey || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+    if (!cleanKey) {
       return sendJson(res, 400, { error: 'Vui lòng nhập API Key (Gemini hoặc OpenAI) trong phần Cài đặt API.' });
     }
 
-    const cleanKey = String(apiKey).trim();
-    const provider = detectProvider(cleanKey, body.provider);
+    const provider = detectProvider(cleanKey, apiKey ? body.provider : (process.env.GEMINI_API_KEY ? 'gemini' : 'openai'));
 
     if (pathname === '/api/ai/transcribe') {
       const { audioBase64 = '', mimeType = 'audio/wav', language = 'auto', durationSec = 0 } = body;

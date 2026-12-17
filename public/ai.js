@@ -255,7 +255,8 @@ export async function testAiConnection(config) {
 
 export async function requestAiEditPlan(prompt) {
   const cfg = store.apiConfig;
-  if (!cfg.apiKey || !cfg.apiKey.trim()) {
+  const hasKey = Boolean((cfg.apiKey && cfg.apiKey.trim()) || store.serverCapabilities?.serverHasApiKey);
+  if (!hasKey) {
     throw new Error('Bạn chưa nhập API Key (Gemini hoặc OpenAI). Hãy bấm "Cài đặt API Key" ở góc trên phải.');
   }
 
