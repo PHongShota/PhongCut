@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 import sys
@@ -12,6 +13,33 @@ if hasattr(sys.stderr, "reconfigure"):
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("OMP_NUM_THREADS", str(max(2, (os.cpu_count() or 4))))
+
+
+def patch_pyav_compat():
+    # faster-whisper passes metadata_errors="ignore" to av.open(), which only
+    # exists in PyAV >= 12. Older PyAV installs raise TypeError at transcribe time.
+    try:
+        import av
+        params = inspect.signature(av.open).parameters
+        if "metadata_errors" in params:
+            return
+        orig_open = av.open
+
+        def compat_open(*args, **kwargs):
+            kwargs.pop("metadata_errors", None)
+            return orig_open(*args, **kwargs)
+
+        av.open = compat_open
+        sys.stderr.write(
+            f"[faster-whisper] PyAV {getattr(av, '__version__', '?')} is older than 12; "
+            "enabled metadata_errors compatibility shim. Run 'pip install -U av' to update.\n"
+        )
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+patch_pyav_compat()
 
 from faster_whisper import WhisperModel, BatchedInferencePipeline
 
