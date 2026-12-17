@@ -425,37 +425,62 @@ export async function autoGenerateSubtitles({
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buf = '';
+    let sawDone = false;
+
+    const handleEvent = (ev) => {
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.event === 'status') {
+        if (onProgress && ev.message) onProgress(ev.message);
+      } else if (ev.event === 'progress') {
+        if (Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
+          pushBatch(ev.subtitles);
+        }
+        if (onProgress) {
+          onProgress(`⚡ Sub ${ev.percent ?? 0}% • ${fmtSec(ev.timeSec)}/${fmtSec(ev.duration)} (${totalAdded} câu)...`);
+        }
+      } else if (ev.event === 'error') {
+        throw new Error(ev.error || 'Lỗi faster-whisper.');
+      } else if (ev.event === 'done') {
+        sawDone = true;
+        finalNote = ev.note || '';
+        if (totalAdded === 0 && Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
+          pushBatch(ev.subtitles);
+        }
+      } else if (Array.isArray(ev.subtitles)) {
+        // Fallback when a proxy/server returns the final result as plain JSON (no NDJSON event wrapper)
+        sawDone = true;
+        finalNote = ev.note || '';
+        if (totalAdded === 0 && ev.subtitles.length > 0) {
+          pushBatch(ev.subtitles);
+        }
+      }
+    };
+
+    const handleLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      handleEvent(ev);
+    };
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buf += decoder.decode();
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
       let nl;
       while ((nl = buf.indexOf('\n')) !== -1) {
-        const line = buf.slice(0, nl).trim();
+        const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        if (!line) continue;
-        let ev;
-        try { ev = JSON.parse(line); } catch { continue; }
-
-        if (ev.event === 'status') {
-          if (onProgress && ev.message) onProgress(ev.message);
-        } else if (ev.event === 'progress') {
-          if (Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
-            pushBatch(ev.subtitles);
-          }
-          if (onProgress) {
-            onProgress(`⚡ Sub ${ev.percent ?? 0}% • ${fmtSec(ev.timeSec)}/${fmtSec(ev.duration)} (${totalAdded} câu)...`);
-          }
-        } else if (ev.event === 'error') {
-          throw new Error(ev.error || 'Lỗi faster-whisper.');
-        } else if (ev.event === 'done') {
-          finalNote = ev.note || '';
-          if (totalAdded === 0 && Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
-            pushBatch(ev.subtitles);
-          }
-        }
+        handleLine(line);
       }
+    }
+    if (buf.trim()) handleLine(buf);
+    if (!sawDone) {
+      throw new Error('Kết nối tới faster-whisper bị ngắt trước khi trả kết quả. Hãy thử lại (nếu đang dùng Render Free hãy chọn model tiny.en hoặc base.en).');
     }
 
     return {

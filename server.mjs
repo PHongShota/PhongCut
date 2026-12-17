@@ -670,9 +670,11 @@ async function handleApi(req, res, pathname, url) {
       if (wantsStream) {
         res.writeHead(200, {
           'Content-Type': 'application/x-ndjson; charset=utf-8',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-cache, no-transform',
           'X-Accel-Buffering': 'no'
         });
+        res.flushHeaders?.();
+        res.socket?.setNoDelay?.(true);
         const writeLine = (obj) => {
           if (!res.writableEnded) {
             res.write(JSON.stringify(obj) + '\n');
