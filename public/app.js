@@ -421,6 +421,15 @@ let multiPartRows = [
   { id: 'mp_2', start: '1:00', end: '2:00', speed: 1.0, prompt: '' },
   { id: 'mp_3', start: '2:00', end: '3:00', speed: 1.0, prompt: '' }
 ];
+// Set by "Cắt tất cả Part lên Timeline": maps each Part idx -> its range on the NEW concatenated timeline
+let multiPartCutRanges = null;
+
+function getValidMultiPartCutMap(dur = store.getTotalDuration()) {
+  if (!Array.isArray(multiPartCutRanges) || multiPartCutRanges.length === 0) return null;
+  const maxEnd = Math.max(...multiPartCutRanges.map((c) => Number(c.end) || 0));
+  if (Math.abs(maxEnd - dur) > 2) return null;
+  return new Map(multiPartCutRanges.map((c) => [Number(c.idx), c]));
+}
 
 function parseFlexibleTimeSec(val) {
   const s = String(val ?? '').trim().toLowerCase();
@@ -454,8 +463,6 @@ function parsePartPromptSpec(raw) {
   const titleBottom = m[3].replace(/\s+/g, ' ').trim();
   if (s === null || e === null || !titleBottom) return null;
   s = Math.max(0, s);
-  const total = store.getVideoDuration();
-  if (total > 0.5 && s < total && e > total) e = total;
   if (e <= s + 0.2) return null;
   return {
     start: s,
@@ -514,16 +521,17 @@ function renderMultiPartAiList() {
       }
     };
 
-    startInput.addEventListener('input', (e) => { row.start = e.target.value; });
-    endInput.addEventListener('input', (e) => { row.end = e.target.value; });
-    card.querySelector('.mp-speed').addEventListener('input', (e) => { row.speed = Math.max(0.25, Math.min(4, Number(e.target.value) || 1)); });
-    promptInput.addEventListener('input', (e) => { row.prompt = e.target.value; applyParsedSpec(); });
+    startInput.addEventListener('input', (e) => { row.start = e.target.value; multiPartCutRanges = null; });
+    endInput.addEventListener('input', (e) => { row.end = e.target.value; multiPartCutRanges = null; });
+    card.querySelector('.mp-speed').addEventListener('input', (e) => { row.speed = Math.max(0.25, Math.min(4, Number(e.target.value) || 1)); multiPartCutRanges = null; });
+    promptInput.addEventListener('input', (e) => { row.prompt = e.target.value; multiPartCutRanges = null; applyParsedSpec(); });
     promptInput.addEventListener('change', applyParsedSpec);
     applyParsedSpec();
 
     card.querySelector('.mp-del-one').addEventListener('click', () => {
       if (multiPartRows.length <= 1) return showToast('Cần giữ lại ít nhất 1 ô Part.', 'error');
       multiPartRows = multiPartRows.filter((r) => r.id !== row.id);
+      multiPartCutRanges = null;
       renderMultiPartAiList();
     });
 
@@ -570,6 +578,7 @@ function bindMultiPartAiCutter() {
       speed: last?.speed ?? 1.0,
       prompt: ''
     });
+    multiPartCutRanges = null;
     renderMultiPartAiList();
   });
 
@@ -615,6 +624,7 @@ function bindMultiPartAiCutter() {
       cursor = cutAt;
     }
     multiPartRows = rows;
+    multiPartCutRanges = null;
     renderMultiPartAiList();
     showToast(`Đã tự động chia sẵn ${rows.length} ô Part khớp cuối câu phụ đề!`, 'success');
   });
@@ -650,10 +660,12 @@ function bindMultiPartAiCutter() {
 
     const newVideoClips = [];
     const newSubs = [];
+    const newCutRanges = [];
     let outCursor = 0;
 
     for (const part of validParts) {
       const partSpd = part.speed;
+      const partOutStart = outCursor;
       for (const item of computed) {
         const ovS = Math.max(part.start, item.start);
         const ovE = Math.min(part.end, item.end);
@@ -691,6 +703,12 @@ function bindMultiPartAiCutter() {
       }
 
       outCursor += (part.end - part.start) / partSpd;
+      newCutRanges.push({
+        idx: part.idx,
+        start: Number(partOutStart.toFixed(3)),
+        end: Number(outCursor.toFixed(3)),
+        titleBottom: part.titleBottom || ''
+      });
     }
 
     if (newVideoClips.length === 0) {
@@ -699,6 +717,7 @@ function bindMultiPartAiCutter() {
     store.project.videoClips = newVideoClips;
     store.project.textClips = newSubs.sort((a, b) => a.start - b.start);
     store.selected = { track: 'video', id: newVideoClips[0].id };
+    multiPartCutRanges = newCutRanges;
     store.emit('timeline');
     engine.seek(0);
     showToast(`Đã cắt thành công ${validParts.length} Part lên Timeline (kèm tốc độ & phụ đề đồng bộ)!`, 'success');
@@ -708,7 +727,9 @@ function bindMultiPartAiCutter() {
   $('btnExportMultiParts')?.addEventListener('click', async () => {
     const total = store.getVideoDuration();
     if (total <= 0.1) return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
-    const valid = multiPartRows.filter((r) => {
+    const cutMap = getValidMultiPartCutMap(store.getTotalDuration());
+    const valid = multiPartRows.filter((r, idx) => {
+      if (cutMap && cutMap.has(idx + 1)) return true;
       const s = parseFlexibleTimeSec(r.start);
       const e = parseFlexibleTimeSec(r.end);
       return s !== null && e !== null && e > s + 0.2 && s < total - 0.1;
@@ -1692,10 +1713,27 @@ function renderExportPartsUI() {
   const mpListEl = $('exportMultiPartList');
   if (mpListEl) {
     const validRows = [];
+    const cutMap = getValidMultiPartCutMap(dur);
     multiPartRows.forEach((r, idx) => {
       const spec = parsePartPromptSpec(r.prompt);
       const s = spec ? spec.start : parseFlexibleTimeSec(r.start);
       const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
+      const titleBottom = spec?.titleBottom || r.titleBottom || '';
+      const mapped = cutMap?.get(idx + 1);
+      if (mapped && Number(mapped.end) > Number(mapped.start) + 0.1) {
+        validRows.push({
+          idx: idx + 1,
+          start: Number(mapped.start),
+          end: Number(mapped.end),
+          speed: 1,
+          titleBottom,
+          fromCut: true,
+          outOfRange: false,
+          rawStart: s ?? mapped.start,
+          rawEnd: e ?? mapped.end
+        });
+        return;
+      }
       if (s !== null && e !== null && e > s + 0.2) {
         const outOfRange = s >= dur - 0.05 || e > dur + 0.05;
         const clampedS = Math.max(0, Math.min(s, Math.max(0, dur - 0.5)));
@@ -1707,7 +1745,8 @@ function renderExportPartsUI() {
           start: clampedS,
           end: clampedE,
           speed: effSpd,
-          titleBottom: spec?.titleBottom || r.titleBottom || '',
+          titleBottom,
+          fromCut: false,
           outOfRange,
           rawStart: s,
           rawEnd: e
@@ -1724,6 +1763,7 @@ function renderExportPartsUI() {
             <strong>Part ${p.idx}</strong>
             <span>${formatMmSs(p.rawStart)}→${formatMmSs(p.rawEnd)} (${Math.round(p.end - p.start)}s)</span>
             ${p.titleBottom ? `<span class="part-title-bottom">Tiêu đề dưới: ${escapeHtml(p.titleBottom)}</span>` : ''}
+            ${p.fromCut ? `<span class="part-title-bottom">✓ Đang xuất đúng đoạn Part đã cắt trên Timeline</span>` : ''}
             ${p.outOfRange ? `<span class="part-out-range">⚠ Ngoài độ dài video (${formatMmSs(dur)}) — sẽ cắt phần còn lại</span>` : ''}
           </span>
           <span class="part-speed-wrap" title="Tốc độ riêng cho Part ${p.idx}">
