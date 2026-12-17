@@ -143,11 +143,23 @@
               <div class="field-group">
                 <div class="field-row"><label>Title Top (Dòng trên)</label><input id="tplTitleTopColor" class="color-mini" type="color" value="#ffffff" title="Màu chữ Title Top"></div>
                 <input id="tplTitleTop" class="dark-input" placeholder="VD: HOW *DRAGON BALL*">
+                <div class="field-row" style="margin-top:6px"><label>Vị trí Title trên (hoặc kéo trực tiếp trên video)</label><span id="valTplTitleTop">X 50% • Y 10%</span></div>
+                <div class="sub-pos-grid">
+                  <label>Ngang (X)<input id="tplTitleTopX" type="range" min="0" max="100" step="1" value="50"></label>
+                  <label>Dọc (Y)<input id="tplTitleTopY" type="range" min="0" max="100" step="1" value="10"></label>
+                </div>
+                <div class="row-buttons"><button id="btnTitleTopReset" class="btn-secondary" type="button">Title trên về mặc định</button></div>
               </div>
 
               <div class="field-group">
                 <div class="field-row"><label>Title Bottom (Dòng dưới)</label><input id="tplAccentColor" class="color-mini" type="color" value="#f02229" title="Màu chữ Title Bottom & gạch chân"></div>
                 <input id="tplTitleBottom" class="dark-input" placeholder="VD: RETCONNED SUPER SAIYAN">
+                <div class="field-row" style="margin-top:6px"><label>Vị trí Title dưới (hoặc kéo trực tiếp trên video)</label><span id="valTplTitleBottom">X 50% • Y 16%</span></div>
+                <div class="sub-pos-grid">
+                  <label>Ngang (X)<input id="tplTitleBottomX" type="range" min="0" max="100" step="1" value="50"></label>
+                  <label>Dọc (Y)<input id="tplTitleBottomY" type="range" min="0" max="100" step="1" value="16"></label>
+                </div>
+                <div class="row-buttons"><button id="btnTitleBottomReset" class="btn-secondary" type="button">Title dưới về mặc định</button></div>
               </div>
 
               <div class="field-group">

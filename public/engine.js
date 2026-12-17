@@ -541,6 +541,8 @@ export class VideoEngine {
   drawTemplateOverlay(ctx, width, height, viewport, hasVideo) {
     const tpl = viewport.tpl;
     if (!tpl) return;
+    this.titleDefaultAnchors = {};
+    this.textHitBoxes = this.textHitBoxes || [];
 
     const maxTextW = width * 0.92;
     const scaleMul = clamp(Number(tpl.titleScale) || 1, 0.65, 1.4);
@@ -601,14 +603,28 @@ export class VideoEngine {
           baseSize1,
           (sz) => `900 ${sz}px ${titleFontCss}`
         );
-        const y1 = line2Plain ? topHeaderY : bottomHeaderY - Math.round(s1 * 0.25);
+        const defY1 = line2Plain ? topHeaderY : bottomHeaderY - Math.round(s1 * 0.25);
+        this.titleDefaultAnchors.titleTop = { x: 0.5, y: defY1 / Math.max(1, height) };
+        const hasTopX = tpl.titleTopX !== null && tpl.titleTopX !== undefined && Number.isFinite(Number(tpl.titleTopX));
+        const hasTopY = tpl.titleTopY !== null && tpl.titleTopY !== undefined && Number.isFinite(Number(tpl.titleTopY));
+        const x1 = hasTopX ? clamp(Number(tpl.titleTopX), 0, 1) * width : width / 2;
+        const y1 = hasTopY ? clamp(Number(tpl.titleTopY), 0, 1) * height : defY1;
+        const w1 = ctx.measureText(line1Plain).width;
+        this.textHitBoxes = this.textHitBoxes || [];
+        this.textHitBoxes.push({
+          id: 'tpl:titleTop',
+          cx: x1,
+          cy: y1,
+          halfW: w1 / 2 + Math.max(14, s1 * 0.35),
+          halfH: Math.max(16, s1 * 0.72)
+        });
         if (isYellow3D) {
           const d = Math.max(3, Math.round(s1 * 0.075));
           ctx.shadowBlur = 0;
           this.drawHighlightedTitleLine(
             ctx,
             line1,
-            width / 2,
+            x1,
             y1,
             topColor === '#ffffff' ? '#ffd400' : topColor,
             hiColor,
@@ -621,7 +637,7 @@ export class VideoEngine {
           ctx.shadowBlur = isTallWhite ? 4 : 10;
           const topStroke = isBlackStroke ? '#000000' : '';
           const topStrokeW = topStroke ? Math.max(5, Math.round(s1 * (isTallWhite ? 0.11 : 0.14))) : 0;
-          this.drawHighlightedTitleLine(ctx, line1, width / 2, y1, topColor, hiColor, topStroke, topStrokeW);
+          this.drawHighlightedTitleLine(ctx, line1, x1, y1, topColor, hiColor, topStroke, topStrokeW);
         }
       }
 
@@ -633,14 +649,27 @@ export class VideoEngine {
           baseSize2,
           (sz) => `900 ${sz}px ${titleFontCss}`
         );
+        const hasBotX = tpl.titleBottomX !== null && tpl.titleBottomX !== undefined && Number.isFinite(Number(tpl.titleBottomX));
+        this.titleDefaultAnchors.titleBottom = { x: 0.5, y: bottomHeaderY / Math.max(1, height) };        const hasBotY = tpl.titleBottomY !== null && tpl.titleBottomY !== undefined && Number.isFinite(Number(tpl.titleBottomY));
+        const x2 = hasBotX ? clamp(Number(tpl.titleBottomX), 0, 1) * width : width / 2;
+        const y2 = hasBotY ? clamp(Number(tpl.titleBottomY), 0, 1) * height : bottomHeaderY;
+        const w2 = ctx.measureText(line2Plain).width;
+        this.textHitBoxes = this.textHitBoxes || [];
+        this.textHitBoxes.push({
+          id: 'tpl:titleBottom',
+          cx: x2,
+          cy: y2,
+          halfW: w2 / 2 + Math.max(14, s2 * 0.35),
+          halfH: Math.max(16, s2 * 0.72)
+        });
         if (isYellow3D) {
           const d = Math.max(3, Math.round(s2 * 0.075));
           ctx.shadowBlur = 0;
           this.drawHighlightedTitleLine(
             ctx,
             line2,
-            width / 2,
-            bottomHeaderY,
+            x2,
+            y2,
             accent === '#f02229' ? '#ffd400' : accent,
             hiColor,
             '',
@@ -653,7 +682,7 @@ export class VideoEngine {
           ctx.shadowColor = 'rgba(0,0,0,0.55)';
           ctx.shadowBlur = isTallWhite ? 4 : 8;
           const fill2 = isTallWhite && accent === '#f02229' ? '#ffffff' : accent;
-          this.drawHighlightedTitleLine(ctx, line2, width / 2, bottomHeaderY, fill2, hiColor, strokeCol, sw);
+          this.drawHighlightedTitleLine(ctx, line2, x2, y2, fill2, hiColor, strokeCol, sw);
         }
       }
       ctx.restore();
@@ -780,7 +809,6 @@ export class VideoEngine {
   }
 
   drawTextOverlays(ctx, width, height, t, viewport = null) {
-    this.textHitBoxes = [];
     for (const tc of store.project.textClips) {
       if (t < tc.start || t > tc.start + tc.duration) continue;
       const local = t - tc.start;
@@ -1067,6 +1095,7 @@ export class VideoEngine {
 
   renderFrameAt(ctx, width, height, t, frameOverrides = null) {
     ctx.save();
+    this.textHitBoxes = [];
     const viewport = this.getTemplateViewport(width, height);
     ctx.fillStyle = viewport.enabled ? (viewport.tpl.bgColor || '#09090b') : '#000000';
     ctx.fillRect(0, 0, width, height);

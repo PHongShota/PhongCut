@@ -451,8 +451,11 @@ function fmtShortMmSs(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-// Parses compact Part specs like "Part 1: 00:06:00 -> 00:07:23/BOTTOM TITLE HERE"
-// -> { start, end, startText, endText, titleBottom } (titleTop is never touched)
+// Parses compact Part specs like:
+//   "Part 1: 00:06:00 -> 00:07:23/BOTTOM TITLE"
+//   "Part 4: 00:10:00 -> 00:11:09/TOP TITLE / BOTTOM TITLE"
+// -> { start, end, startText, endText, titleTop, titleBottom, hasTopTitle }
+// When only one title is given it fills titleBottom (titleTop untouched); when two are separated by "/" the first is titleTop, the second is titleBottom.
 function parsePartPromptSpec(raw) {
   const text = String(raw ?? '').trim();
   if (!text) return null;
@@ -460,7 +463,11 @@ function parsePartPromptSpec(raw) {
   if (!m) return null;
   let s = parseFlexibleTimeSec(m[1]);
   let e = parseFlexibleTimeSec(m[2]);
-  const titleBottom = m[3].replace(/\s+/g, ' ').trim();
+  const rawTitles = m[3].replace(/\s+/g, ' ').trim();
+  const segs = rawTitles.split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean);
+  const hasTopTitle = segs.length >= 2;
+  const titleTop = hasTopTitle ? segs[0] : '';
+  const titleBottom = hasTopTitle ? segs.slice(1).join(' / ') : (segs[0] || '');
   if (s === null || e === null || !titleBottom) return null;
   s = Math.max(0, s);
   if (e <= s + 0.2) return null;
@@ -469,7 +476,9 @@ function parsePartPromptSpec(raw) {
     end: e,
     startText: fmtShortMmSs(s),
     endText: fmtShortMmSs(e),
-    titleBottom
+    titleTop,
+    titleBottom,
+    hasTopTitle
   };
 }
 
@@ -505,15 +514,19 @@ function renderMultiPartAiList() {
     const applyParsedSpec = () => {
       const spec = parsePartPromptSpec(row.prompt);
       if (spec) {
+        row.titleTop = spec.titleTop || '';
         row.titleBottom = spec.titleBottom;
         row.start = spec.startText;
         row.end = spec.endText;
         startInput.value = spec.startText;
         endInput.value = spec.endText;
-        hintEl.textContent = `↳ Tiêu đề dưới: ${spec.titleBottom} (tiêu đề trên giữ nguyên)`;
+        hintEl.textContent = spec.hasTopTitle
+          ? `↳ Title trên: ${spec.titleTop} • Title dưới: ${spec.titleBottom}`
+          : `↳ Tiêu đề dưới: ${spec.titleBottom} (tiêu đề trên giữ nguyên)`;
         hintEl.style.display = 'block';
-        promptInput.title = 'Đã nhận thời gian cắt & tiêu đề dưới cho Part này';
+        promptInput.title = spec.hasTopTitle ? 'Đã nhận thời gian cắt & cả 2 dòng tiêu đề cho Part này' : 'Đã nhận thời gian cắt & tiêu đề dưới cho Part này';
       } else {
+        row.titleTop = '';
         row.titleBottom = '';
         hintEl.textContent = '';
         hintEl.style.display = 'none';
@@ -544,13 +557,14 @@ function renderMultiPartAiList() {
       const s = spec ? spec.start : parseFlexibleTimeSec(row.start);
       const e = spec ? spec.end : parseFlexibleTimeSec(row.end);
       const bottomTitle = spec?.titleBottom || row.titleBottom || '';
+      const topTitle = spec?.hasTopTitle ? spec.titleTop : (row.titleTop || '');
       if (s === null || e === null || e <= s + 0.1) {
         return showToast(`Part ${idx + 1}: mốc thời gian Từ → Đến chưa hợp lệ.`, 'error');
       }
       const { appliedCount } = executeAiOperations([
         { op: 'keep_ranges', ranges: [[s, e]] },
         ...(Math.abs((row.speed || 1) - 1) > 0.01 ? [{ op: 'set_speed', target: 'all', speed: row.speed }] : []),
-        { op: 'set_template', partText: `PART ${idx + 1}`, ...(bottomTitle ? { titleBottom: bottomTitle } : {}) }
+        { op: 'set_template', partText: `PART ${idx + 1}`, ...(topTitle ? { titleTop: topTitle } : {}), ...(bottomTitle ? { titleBottom: bottomTitle } : {}) }
       ]);
       if (appliedCount > 0) {
         showToast(`Đã cắt Part ${idx + 1} (${row.start} → ${row.end} • ${row.speed || 1}x)!`, 'success');
@@ -646,6 +660,7 @@ function bindMultiPartAiCutter() {
           start: Math.max(0, s),
           end: Math.min(total, e),
           speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1)),
+          titleTop: spec?.hasTopTitle ? spec.titleTop : (r.titleTop || ''),
           titleBottom: spec?.titleBottom || r.titleBottom || ''
         });
       }
@@ -707,6 +722,7 @@ function bindMultiPartAiCutter() {
         idx: part.idx,
         start: Number(partOutStart.toFixed(3)),
         end: Number(outCursor.toFixed(3)),
+        titleTop: part.titleTop || '',
         titleBottom: part.titleBottom || ''
       });
     }
@@ -1720,12 +1736,14 @@ function renderExportPartsUI() {
       const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
       const titleBottom = spec?.titleBottom || r.titleBottom || '';
       const mapped = cutMap?.get(idx + 1);
+      const titleTop = spec?.hasTopTitle ? spec.titleTop : (mapped?.titleTop || r.titleTop || '');
       if (mapped && Number(mapped.end) > Number(mapped.start) + 0.1) {
         validRows.push({
           idx: idx + 1,
           start: Number(mapped.start),
           end: Number(mapped.end),
           speed: 1,
+          titleTop,
           titleBottom,
           fromCut: true,
           outOfRange: false,
@@ -1745,6 +1763,7 @@ function renderExportPartsUI() {
           start: clampedS,
           end: clampedE,
           speed: effSpd,
+          titleTop,
           titleBottom,
           fromCut: false,
           outOfRange,
@@ -1762,6 +1781,7 @@ function renderExportPartsUI() {
           <span class="part-check-meta">
             <strong>Part ${p.idx}</strong>
             <span>${formatMmSs(p.rawStart)}→${formatMmSs(p.rawEnd)} (${Math.round(p.end - p.start)}s)</span>
+            ${p.titleTop ? `<span class="part-title-bottom">Tiêu đề trên: ${escapeHtml(p.titleTop)}</span>` : ''}
             ${p.titleBottom ? `<span class="part-title-bottom">Tiêu đề dưới: ${escapeHtml(p.titleBottom)}</span>` : ''}
             ${p.fromCut ? `<span class="part-title-bottom">✓ Đang xuất đúng đoạn Part đã cắt trên Timeline</span>` : ''}
             ${p.outOfRange ? `<span class="part-out-range">⚠ Ngoài độ dài video (${formatMmSs(dur)}) — sẽ cắt phần còn lại</span>` : ''}
@@ -1991,13 +2011,16 @@ $('btnStartExport').addEventListener('click', async () => {
       const idx = Number(cb.value);
       const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
       const srcRow = multiPartRows[idx - 1];
-      const bottomTitle = parsePartPromptSpec(srcRow?.prompt)?.titleBottom || srcRow?.titleBottom || '';
+      const srcSpec = parsePartPromptSpec(srcRow?.prompt);
+      const bottomTitle = srcSpec?.titleBottom || srcRow?.titleBottom || '';
+      const topTitle = srcSpec?.hasTopTitle ? srcSpec.titleTop : (srcRow?.titleTop || '');
       tasks.push({
         start: Number(cb.dataset.start),
         end: Number(cb.dataset.end),
         speed: Math.max(0.25, Math.min(4, cardSpd)),
         partLabel: `Part${idx}`,
         overridePartText: autoPartText ? `PART ${idx}` : '',
+        overrideTitleTop: topTitle,
         overrideTitleBottom: bottomTitle
       });
     }
@@ -2069,6 +2092,7 @@ $('btnStartExport').addEventListener('click', async () => {
         exportSpeed: tk.speed,
         partLabel: tk.partLabel,
         overridePartText: tk.overridePartText,
+        overrideTitleTop: tk.overrideTitleTop || '',
         overrideTitleBottom: tk.overrideTitleBottom || '',
         onProgress: (pct, elapsed, total, statusText) => {
           const overallPct = (i + pct) / tasks.length;
@@ -2199,6 +2223,19 @@ function renderTemplateControls() {
     $('valTplOffsetY').textContent = `${tpl.boxOffsetY ?? 0}%`;
   }
   if ($('tplUnderline')) $('tplUnderline').checked = tpl.showPartUnderline !== false;
+  const anchors = engine.titleDefaultAnchors || {};
+  for (const key of ['Top', 'Bottom']) {
+    const def = anchors[`title${key}`] || { x: 0.5, y: key === 'Top' ? 0.1 : 0.16 };
+    const rawX = tpl[`title${key}X`];
+    const rawY = tpl[`title${key}Y`];
+    const ax = rawX !== null && rawX !== undefined && Number.isFinite(Number(rawX)) ? Number(rawX) : def.x;
+    const ay = rawY !== null && rawY !== undefined && Number.isFinite(Number(rawY)) ? Number(rawY) : def.y;
+    const xPct = Math.round(ax * 100);
+    const yPct = Math.round(ay * 100);
+    if ($(`tplTitle${key}X`)) $(`tplTitle${key}X`).value = String(xPct);
+    if ($(`tplTitle${key}Y`)) $(`tplTitle${key}Y`).value = String(yPct);
+    if ($(`valTplTitle${key}`)) $(`valTplTitle${key}`).textContent = `X ${xPct}% • Y ${yPct}%`;
+  }
 }
 
 function bindTemplateControls() {
@@ -2254,6 +2291,18 @@ function bindTemplateControls() {
   }, true));
   $('tplTitleTop').addEventListener('input', (e) => updateTpl((t) => { t.titleTop = e.target.value; }));
   $('tplTitleBottom').addEventListener('input', (e) => updateTpl((t) => { t.titleBottom = e.target.value; }));
+  for (const key of ['Top', 'Bottom']) {
+    for (const axis of ['X', 'Y']) {
+      const el = $(`tplTitle${key}${axis}`);
+      el?.addEventListener('input', (e) => updateTpl((t) => {
+        t[`title${key}${axis}`] = Math.max(0, Math.min(1, Number(e.target.value) / 100));
+      }));
+    }
+    $(`btnTitle${key}Reset`)?.addEventListener('click', () => updateTpl((t) => {
+      t[`title${key}X`] = null;
+      t[`title${key}Y`] = null;
+    }, true));
+  }
   $('tplTitleTopColor')?.addEventListener('input', (e) => updateTpl((t) => { t.titleTopColor = e.target.value; }));
   $('tplPartText').addEventListener('input', (e) => updateTpl((t) => { t.partText = e.target.value; }));
   $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => { t.watermark = e.target.value; }));
@@ -2573,6 +2622,22 @@ function bindPreviewTextDrag() {
     const pt = canvasPoint(e);
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
     if (!hit) return;
+    if (hit.id === 'tpl:titleTop' || hit.id === 'tpl:titleBottom') {
+      const tpl = store.project.template;
+      if (!tpl || !tpl.enabled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (store.isPlaying) engine.pause();
+      store.pushUndo();
+      drag = {
+        tpl,
+        tplKey: hit.id === 'tpl:titleTop' ? 'Top' : 'Bottom',
+        offX: hit.cx - pt.x,
+        offY: hit.cy - pt.y
+      };
+      try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      return;
+    }
     const tc = store.project.textClips.find((t) => t.id === hit.id);
     if (!tc) return;
     e.preventDefault();
@@ -2588,6 +2653,20 @@ function bindPreviewTextDrag() {
   window.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const pt = canvasPoint(e);
+    if (drag.tpl) {
+      const nx = Math.max(0, Math.min(1, (pt.x + drag.offX) / Math.max(1, cvs.width)));
+      const ny = Math.max(0, Math.min(1, (pt.y + drag.offY) / Math.max(1, cvs.height)));
+      drag.tpl[`title${drag.tplKey}X`] = Number(nx.toFixed(4));
+      drag.tpl[`title${drag.tplKey}Y`] = Number(ny.toFixed(4));
+      engine.renderCurrentFrame();
+      const xPct = Math.round(nx * 100);
+      const yPct = Math.round(ny * 100);
+      if ($(`tplTitle${drag.tplKey}X`)) $(`tplTitle${drag.tplKey}X`).value = String(xPct);
+      if ($(`tplTitle${drag.tplKey}Y`)) $(`tplTitle${drag.tplKey}Y`).value = String(yPct);
+      const valEl = $(`valTplTitle${drag.tplKey}`);
+      if (valEl) valEl.textContent = `X ${xPct}% • Y ${yPct}%`;
+      return;
+    }
     const box = contentBox();
     const nx = Math.max(0, Math.min(1, (pt.x + drag.offX - box.x) / Math.max(1, box.w)));
     const ny = Math.max(0, Math.min(1, (pt.y + drag.offY - box.y) / Math.max(1, box.h)));
@@ -2607,7 +2686,13 @@ function bindPreviewTextDrag() {
 
   const finish = () => {
     if (!drag) return;
+    const wasTpl = Boolean(drag.tpl);
     drag = null;
+    if (wasTpl) {
+      renderTemplateControls();
+      engine.renderCurrentFrame();
+      return;
+    }
     store.emit('subtitles');
   };
   window.addEventListener('pointerup', finish);

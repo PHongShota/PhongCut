@@ -351,6 +351,7 @@ export class VideoExporter {
     exportSpeed = 1,
     partLabel = '',
     overridePartText = '',
+    overrideTitleTop = '',
     overrideTitleBottom = '',
     onProgress
   }) {
@@ -381,9 +382,13 @@ export class VideoExporter {
 
     // Temporarily override PART X / bottom title while exporting a specific Part, always restoring cleanly in finally
     const prevPartText = store.project.template?.partText;
+    const prevTitleTop = store.project.template?.titleTop;
     const prevTitleBottom = store.project.template?.titleBottom;
     if (overridePartText && store.project.template) {
       store.project.template.partText = overridePartText;
+    }
+    if (overrideTitleTop && store.project.template) {
+      store.project.template.titleTop = overrideTitleTop;
     }
     if (overrideTitleBottom && store.project.template) {
       store.project.template.titleBottom = overrideTitleBottom;
@@ -429,6 +434,9 @@ export class VideoExporter {
     } finally {
       if (overridePartText && store.project.template) {
         store.project.template.partText = prevPartText;
+      }
+      if (overrideTitleTop && store.project.template) {
+        store.project.template.titleTop = prevTitleTop;
       }
       if (overrideTitleBottom && store.project.template) {
         store.project.template.titleBottom = prevTitleBottom;

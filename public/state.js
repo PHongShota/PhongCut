@@ -202,6 +202,10 @@ export function createDefaultTemplate() {
     videoBoxRatio: '4:3',
     titleTop: 'HOW DRAGON BALL',
     titleBottom: 'RETCONNED SUPER SAIYAN',
+    titleTopX: null,
+    titleTopY: null,
+    titleBottomX: null,
+    titleBottomY: null,
     titleTopColor: '#ffffff',
     titleBottomStroke: '#ffffff',
     titleFont: 'Anton', // 'Anton' | 'Bebas Neue' | 'Impact' | 'Oswald' | 'Bangers' | 'Montserrat'
