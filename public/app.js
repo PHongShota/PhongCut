@@ -1,0 +1,2305 @@
+import {
+  store,
+  ASPECT_RATIOS,
+  MOTION_EFFECTS,
+  COLOR_FILTERS,
+  TRANSITIONS,
+  TEXT_STYLES,
+  API_MODELS,
+  formatTime,
+  nextId,
+  createTextClip,
+  createDefaultTemplate,
+  BUILTIN_TEMPLATES,
+  saveApiConfig
+} from './state.js';
+import { importFiles, addMediaToTimeline, generateDemoVideo, importBgmFiles } from './media.js';
+import { VideoEngine } from './engine.js';
+import { TimelineUI, splitVideoAtTime, trimVideoLeftAtTime, trimVideoRightAtTime } from './timeline.js';
+import { testAiConnection, requestAiEditPlan, executeAiOperations, tryLocalSmartCutPlan } from './ai.js';
+import { VideoExporter, detectBestExportFormat, getSystemCapabilities } from './exporter.js';
+import {
+  autoGenerateSubtitles,
+  applySubtitleItems,
+  applyStyleToAllSubtitles,
+  shiftAllSubtitles,
+  parseSrt,
+  exportSubtitlesToSrt,
+  exportSubtitlesToAss,
+  distributeLinesAsSubtitles
+} from './subtitles.js';
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg, type = 'info') {
+  const box = $('toastContainer');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Initialize Core Engines
+const canvas = $('previewCanvas');
+const engine = new VideoEngine(canvas);
+const timeline = new TimelineUI(engine);
+const exporter = new VideoExporter(engine);
+
+engine.onTimeUpdate = (t) => {
+  $('timecodeCurrent').textContent = formatTime(t);
+  timeline.updatePlayhead();
+};
+
+engine.onHudUpdate = (tags) => {
+  const hud = $('liveHud');
+  if (!tags || tags.length === 0) {
+    hud.classList.add('hidden');
+    return;
+  }
+  hud.classList.remove('hidden');
+  hud.innerHTML = tags.map((t) => `<span class="hud-pill">${escapeHtml(t)}</span>`).join('');
+};
+
+// ---------------- RENDER SYNC ----------------
+function renderAll(reason = 'change') {
+  // Header & Ratios
+  document.querySelectorAll('.ratio-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.ratio === store.project.aspectRatio);
+  });
+  $('globalFitSelect').value = store.project.globalFitMode;
+  $('btnUndo').disabled = store.undoStack.length === 0;
+  $('btnRedo').disabled = store.redoStack.length === 0;
+
+  const spec = ASPECT_RATIOS[store.project.aspectRatio];
+  $('resolutionBadge').textContent = `${store.project.aspectRatio} • ${spec.width}×${spec.height}`;
+  updatePreviewViewportSize();
+
+  // Playback icons
+  $('iconPlay').classList.toggle('hidden', store.isPlaying);
+  $('iconPause').classList.toggle('hidden', !store.isPlaying);
+
+  // Empty preview state
+  const hasVideo = store.project.videoClips.length > 0;
+  $('emptyStage').classList.toggle('hidden', hasVideo);
+
+  // Timecodes
+  $('timecodeCurrent').textContent = formatTime(store.currentTime);
+  $('timecodeTotal').textContent = formatTime(store.getTotalDuration());
+
+  // Sync media elements & draw frame
+  engine.syncMediaPool();
+  if (reason !== 'playback') {
+    engine.syncElementsAtTime(store.currentTime, store.isPlaying);
+    engine.renderCurrentFrame();
+  }
+
+  // Timeline & Panels
+  if (reason !== 'playback') {
+    timeline.render();
+    renderMediaGrid();
+    renderBgmSlot();
+    renderSubtitleList();
+    renderTemplateControls();
+    renderInspector();
+    highlightActivePresets();
+  }
+
+  renderApiBadge();
+}
+
+store.subscribe(renderAll);
+
+// ---------------- API BADGE & MODAL (KEY-ONLY AUTO MODE) ----------------
+function detectProviderFromKey(key) {
+  const k = String(key || '').trim();
+  if (k.startsWith('sk-')) return 'openai';
+  return 'gemini';
+}
+
+function renderApiBadge() {
+  const cfg = store.apiConfig;
+  const connected = Boolean(cfg.apiKey && cfg.apiKey.trim());
+  const provider = detectProviderFromKey(cfg.apiKey);
+  const pill = $('btnApiSettings');
+  pill.classList.toggle('connected', connected);
+  pill.classList.toggle('disconnected', !connected);
+  $('apiStatusLabel').textContent = connected
+    ? `AI Sẵn sàng (${provider === 'openai' ? 'OpenAI' : 'Gemini'})`
+    : 'Nhập API Key';
+  $('apiWarningCard').classList.toggle('hidden', connected);
+
+  if ($('quickAiModelText')) {
+    $('quickAiModelText').textContent = connected
+      ? `AI Auto (${provider === 'openai' ? 'OpenAI' : 'Gemini'})`
+      : 'Chưa nhập API Key';
+  }
+}
+
+function openApiModal() {
+  $('apiKeyInput').value = store.apiConfig.apiKey || '';
+  $('apiTestStatus').classList.add('hidden');
+  $('modalApi').classList.remove('hidden');
+}
+
+function getModalApiConfig() {
+  const apiKey = $('apiKeyInput').value.trim();
+  return {
+    provider: detectProviderFromKey(apiKey),
+    apiKey,
+    model: 'auto',
+    baseUrl: 'https://api.openai.com/v1'
+  };
+}
+
+$('btnToggleKeyVis').addEventListener('click', () => {
+  const inp = $('apiKeyInput');
+  const isPwd = inp.type === 'password';
+  inp.type = isPwd ? 'text' : 'password';
+  $('btnToggleKeyVis').textContent = isPwd ? 'Ẩn' : 'Hiện';
+});
+
+$('btnTestApi').addEventListener('click', async () => {
+  const cfg = getModalApiConfig();
+  const statusEl = $('apiTestStatus');
+  statusEl.className = 'api-test-status';
+  statusEl.textContent = 'Đang kiểm tra kết nối & tự chọn model nhanh nhất...';
+  statusEl.classList.remove('hidden');
+  try {
+    const res = await testAiConnection(cfg);
+    statusEl.className = 'api-test-status ok';
+    statusEl.textContent = `✓ Kết nối thành công (${String(res.provider || cfg.provider).toUpperCase()} • tự chọn ${res.model})!`;
+  } catch (err) {
+    statusEl.className = 'api-test-status err';
+    statusEl.textContent = `✕ Lỗi: ${err.message}`;
+  }
+});
+
+$('btnSaveApi').addEventListener('click', () => {
+  const cfg = getModalApiConfig();
+  store.apiConfig = cfg;
+  saveApiConfig(cfg);
+  renderApiBadge();
+  $('modalApi').classList.add('hidden');
+  showToast(cfg.apiKey ? 'Đã lưu API Key! Sẵn sàng chạy AI.' : 'Đã xóa API Key.', cfg.apiKey ? 'success' : 'info');
+});
+
+$('btnApiSettings').addEventListener('click', openApiModal);
+$('btnQuickApiSetup').addEventListener('click', openApiModal);
+
+// ---------------- AI PROMPT EXECUTION ----------------
+function renderPromptHistory() {
+  const container = $('promptHistory');
+  const welcome = container.querySelector('.prompt-welcome');
+  container.innerHTML = '';
+  if (welcome) container.appendChild(welcome);
+
+  for (const item of store.promptHistory) {
+    const card = document.createElement('div');
+    card.className = `history-card${item.error ? ' error' : ''}`;
+    const opsHtml = (item.labels || []).map((l) => `<span class="op-tag">${escapeHtml(l)}</span>`).join('');
+    card.innerHTML = `
+      <div class="history-user">💬 ${escapeHtml(item.prompt)}</div>
+      <div class="history-summary">${item.error ? '⚠️ ' : '✨ '}${escapeHtml(item.summary)}</div>
+      ${opsHtml ? `<div class="history-ops">${opsHtml}</div>` : ''}
+    `;
+    container.appendChild(card);
+  }
+  container.scrollTop = container.scrollHeight;
+}
+
+async function runPromptText(rawPrompt, sourceInputEl = null) {
+  const prompt = String(rawPrompt || '').trim();
+  if (!prompt) {
+    showToast('Hãy nhập mô tả cách edit trước nhé!', 'error');
+    return;
+  }
+  if (store.project.videoClips.length === 0 && store.mediaPool.length === 0) {
+    showToast('Chưa có video nào! Hãy Import video hoặc bấm "Tạo Video Demo 6s".', 'error');
+    return;
+  }
+
+  // Try instant offline smart-cut first (minute ranges, Part split by subtitle sentence ends, silence cut, keyword cut — NO API key needed!)
+  const localPlan = tryLocalSmartCutPlan(prompt);
+  if (localPlan) {
+    const { appliedCount, labels } = executeAiOperations(localPlan.operations);
+    if (appliedCount > 0) {
+      store.promptHistory.push({
+        prompt,
+        summary: localPlan.summary,
+        labels,
+        error: false
+      });
+      renderPromptHistory();
+      if (sourceInputEl) sourceInputEl.value = '';
+      showToast(localPlan.summary, 'success');
+      engine.seek(0);
+      return;
+    }
+    if (!store.apiConfig.apiKey) {
+      showToast('Chưa tìm thấy phụ đề / đoạn phù hợp để cắt tự động (hãy tạo phụ đề faster-whisper trước nhé).', 'error');
+      return;
+    }
+  }
+
+  if (!store.apiConfig.apiKey) {
+    openApiModal();
+    showToast('Lệnh AI nâng cao cần nhập Gemini hoặc OpenAI API Key (các lệnh cắt theo phút / cắt theo sub chạy offline không cần key).', 'error');
+    return;
+  }
+
+  const btns = [$('btnRunPrompt'), $('btnQuickAiRun')].filter(Boolean);
+  btns.forEach((btn) => {
+    btn.disabled = true;
+    const lbl = btn.querySelector('.btn-ai-label');
+    const sp = btn.querySelector('.spinner');
+    if (lbl) lbl.textContent = 'AI đang cắt...';
+    if (sp) sp.classList.remove('hidden');
+  });
+
+  try {
+    const plan = await requestAiEditPlan(prompt);
+    const { appliedCount, labels } = executeAiOperations(plan.operations);
+    store.promptHistory.push({
+      prompt,
+      summary: plan.summary || `Đã áp dụng ${appliedCount} thao tác chỉnh sửa.`,
+      labels,
+      error: false
+    });
+    renderPromptHistory();
+    if (sourceInputEl) sourceInputEl.value = '';
+    showToast(`AI đã tự cắt & áp dụng ${appliedCount} thao tác edit!`, 'success');
+    engine.seek(0);
+  } catch (err) {
+    store.promptHistory.push({
+      prompt,
+      summary: err.message,
+      labels: [],
+      error: true
+    });
+    renderPromptHistory();
+    showToast(err.message, 'error');
+  } finally {
+    if ($('btnRunPrompt')) {
+      $('btnRunPrompt').disabled = false;
+      $('btnRunPrompt').querySelector('.btn-ai-label').textContent = 'Chạy AI Edit';
+      $('btnRunPrompt').querySelector('.spinner').classList.add('hidden');
+    }
+    if ($('btnQuickAiRun')) {
+      $('btnQuickAiRun').disabled = false;
+      $('btnQuickAiRun').querySelector('.btn-ai-label').textContent = '⚡ AI Tự Cắt';
+      $('btnQuickAiRun').querySelector('.spinner').classList.add('hidden');
+    }
+  }
+}
+
+$('btnRunPrompt').addEventListener('click', () => runPromptText($('promptInput').value, $('promptInput')));
+$('promptInput').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    runPromptText($('promptInput').value, $('promptInput'));
+  }
+});
+
+$('btnQuickAiRun').addEventListener('click', () => runPromptText($('quickAiInput').value, $('quickAiInput')));
+$('quickAiInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    runPromptText($('quickAiInput').value, $('quickAiInput'));
+  }
+});
+$('quickAiModelBadge').addEventListener('click', openApiModal);
+$('quickAiPresets').addEventListener('click', (e) => {
+  if (e.target.closest('#btnOpenMultiPartTab')) {
+    document.querySelector('.nav-tab[data-tab="ai"]')?.click();
+    return;
+  }
+  const chip = e.target.closest('.qa-chip');
+  if (!chip || !chip.dataset.prompt) return;
+  $('quickAiInput').value = chip.dataset.prompt || '';
+  $('quickAiInput').focus();
+});
+
+// ---------------- MULTI-PART AI CUTTER (NHIỀU Ô CẮT NHIỀU PART) ----------------
+let multiPartRows = [
+  { id: 'mp_1', start: '0:00', end: '1:00', speed: 1.0, prompt: '' },
+  { id: 'mp_2', start: '1:00', end: '2:00', speed: 1.0, prompt: '' },
+  { id: 'mp_3', start: '2:00', end: '3:00', speed: 1.0, prompt: '' }
+];
+
+function parseFlexibleTimeSec(val) {
+  const s = String(val ?? '').trim().toLowerCase();
+  if (!s) return null;
+  const colon = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (colon) {
+    return colon[3] !== undefined
+      ? Number(colon[1]) * 3600 + Number(colon[2]) * 60 + Number(colon[3])
+      : Number(colon[1]) * 60 + Number(colon[2]);
+  }
+  const pMatch = s.match(/^(\d+(?:\.\d+)?)\s*(?:p|phút|phut|m)\s*(\d+(?:\.\d+)?)?/);
+  if (pMatch) return Number(pMatch[1]) * 60 + (pMatch[2] ? Number(pMatch[2]) : 0);
+  const num = parseFloat(s);
+  return Number.isFinite(num) ? Math.max(0, num) : null;
+}
+
+function fmtShortMmSs(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function renderMultiPartAiList() {
+  const listEl = $('multiPartAiList');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  multiPartRows.forEach((row, idx) => {
+    const card = document.createElement('div');
+    card.className = 'mp-card';
+    card.innerHTML = `
+      <div class="mp-card-top">
+        <span class="mp-badge">PART ${idx + 1}</span>
+        <div>
+          <button type="button" class="bgm-icon-btn mp-run-one" title="Cắt/chạy riêng Part ${idx + 1}">▶</button>
+          <button type="button" class="bgm-icon-btn danger mp-del-one" title="Xóa ô Part ${idx + 1}">✕</button>
+        </div>
+      </div>
+      <div class="mp-times">
+        <input type="text" class="mp-start" value="${escapeHtml(row.start)}" placeholder="Từ (0:00)" title="Thời gian bắt đầu (mm:ss hoặc giây)">
+        <input type="text" class="mp-end" value="${escapeHtml(row.end)}" placeholder="Đến (1:00)" title="Thời gian kết thúc (mm:ss hoặc giây)">
+        <input type="number" class="mp-speed" min="0.25" max="4" step="0.05" value="${row.speed ?? 1}" title="Tốc độ riêng (x)">
+      </div>
+      <input type="text" class="mp-prompt-input" value="${escapeHtml(row.prompt || '')}" placeholder="Lệnh AI / Tiêu đề riêng cho Part ${idx + 1} (tùy chọn)...">
+    `;
+
+    card.querySelector('.mp-start').addEventListener('input', (e) => { row.start = e.target.value; });
+    card.querySelector('.mp-end').addEventListener('input', (e) => { row.end = e.target.value; });
+    card.querySelector('.mp-speed').addEventListener('input', (e) => { row.speed = Math.max(0.25, Math.min(4, Number(e.target.value) || 1)); });
+    card.querySelector('.mp-prompt-input').addEventListener('input', (e) => { row.prompt = e.target.value; });
+
+    card.querySelector('.mp-del-one').addEventListener('click', () => {
+      if (multiPartRows.length <= 1) return showToast('Cần giữ lại ít nhất 1 ô Part.', 'error');
+      multiPartRows = multiPartRows.filter((r) => r.id !== row.id);
+      renderMultiPartAiList();
+    });
+
+    card.querySelector('.mp-run-one').addEventListener('click', async () => {
+      if (row.prompt && row.prompt.trim()) {
+        await runPromptText(row.prompt.trim());
+        return;
+      }
+      const s = parseFlexibleTimeSec(row.start);
+      const e = parseFlexibleTimeSec(row.end);
+      if (s === null || e === null || e <= s + 0.1) {
+        return showToast(`Part ${idx + 1}: mốc thời gian Từ → Đến chưa hợp lệ.`, 'error');
+      }
+      const { appliedCount } = executeAiOperations([
+        { op: 'keep_ranges', ranges: [[s, e]] },
+        ...(Math.abs((row.speed || 1) - 1) > 0.01 ? [{ op: 'set_speed', target: 'all', speed: row.speed }] : []),
+        { op: 'set_template', partText: `PART ${idx + 1}` }
+      ]);
+      if (appliedCount > 0) {
+        showToast(`Đã cắt Part ${idx + 1} (${row.start} → ${row.end} • ${row.speed || 1}x)!`, 'success');
+        engine.seek(0);
+      }
+    });
+
+    listEl.appendChild(card);
+  });
+}
+
+function bindMultiPartAiCutter() {
+  renderMultiPartAiList();
+
+  $('btnAddAiPartRow')?.addEventListener('click', () => {
+    const last = multiPartRows[multiPartRows.length - 1];
+    const lastEnd = parseFlexibleTimeSec(last?.end) ?? (multiPartRows.length * 60);
+    const total = store.getVideoDuration() || (lastEnd + 60);
+    const nextStart = Math.min(lastEnd, Math.max(0, total - 5));
+    const nextEnd = Math.min(total > nextStart + 1 ? total : nextStart + 60, nextStart + 60);
+    multiPartRows.push({
+      id: nextId('mp'),
+      start: fmtShortMmSs(nextStart),
+      end: fmtShortMmSs(nextEnd),
+      speed: last?.speed ?? 1.0,
+      prompt: ''
+    });
+    renderMultiPartAiList();
+  });
+
+  // Auto-fill Part boxes across the whole video snapped cleanly to subtitle sentence endings!
+  $('btnAutoFillAiParts')?.addEventListener('click', () => {
+    const total = store.getVideoDuration();
+    if (total <= 1) return showToast('Hãy import video lên Timeline trước nhé!', 'error');
+    const stepStr = window.prompt('Độ dài mong muốn cho mỗi Part (giây, VD: 60):', '60');
+    if (stepStr === null) return;
+    const step = Math.max(10, Number(stepStr) || 60);
+    const subs = [...store.project.textClips].sort((a, b) => a.start - b.start);
+
+    const rows = [];
+    let cursor = 0;
+    while (cursor < total - 1) {
+      const target = Math.min(total, cursor + step);
+      let cutAt = target;
+      if (target < total - 3 && subs.length > 0) {
+        const winMin = Math.max(cursor + 8, target - 10);
+        const winMax = Math.min(total - 2, target + 10);
+        let bestScore = -Infinity;
+        for (let i = 0; i < subs.length; i++) {
+          const se = subs[i].start + subs[i].duration;
+          if (se < winMin || se > winMax) continue;
+          const nextS = i < subs.length - 1 ? subs[i + 1].start : total;
+          const gap = Math.max(0, nextS - se);
+          const endsSent = /[.!?。！？]$/.test(String(subs[i].text || '').trim());
+          const score = (endsSent ? 5 : 0) + Math.min(3, gap * 2) - Math.abs(se - target) * 0.15;
+          if (score > bestScore) {
+            bestScore = score;
+            cutAt = Math.min(nextS, se + Math.min(0.15, gap / 2));
+          }
+        }
+      }
+      rows.push({
+        id: nextId('mp'),
+        start: fmtShortMmSs(cursor),
+        end: fmtShortMmSs(cutAt),
+        speed: 1.0,
+        prompt: ''
+      });
+      if (cutAt >= total - 0.5) break;
+      cursor = cutAt;
+    }
+    multiPartRows = rows;
+    renderMultiPartAiList();
+    showToast(`Đã tự động chia sẵn ${rows.length} ô Part khớp cuối câu phụ đề!`, 'success');
+  });
+
+  // Cut ALL defined Part boxes onto Timeline V1 at once (each Part becomes a clean Clip #1, #2, #3... with its own speed!)
+  $('btnRunAllAiParts')?.addEventListener('click', () => {
+    const total = store.getVideoDuration();
+    if (total <= 0.1) return showToast('Chưa có video nào trên Timeline để cắt!', 'error');
+
+    const validParts = [];
+    for (let i = 0; i < multiPartRows.length; i++) {
+      const r = multiPartRows[i];
+      const s = parseFlexibleTimeSec(r.start);
+      const e = parseFlexibleTimeSec(r.end);
+      if (s !== null && e !== null && e > s + 0.2 && s < total - 0.1) {
+        validParts.push({
+          idx: i + 1,
+          start: Math.max(0, s),
+          end: Math.min(total, e),
+          speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1))
+        });
+      }
+    }
+    if (validParts.length === 0) {
+      return showToast('Hãy điền mốc Từ → Đến hợp lệ cho ít nhất 1 ô Part.', 'error');
+    }
+
+    const computed = store.getComputedVideoClips();
+    const origSubs = structuredClone(store.project.textClips);
+    store.pushUndo();
+
+    const newVideoClips = [];
+    const newSubs = [];
+    let outCursor = 0;
+
+    for (const part of validParts) {
+      const partSpd = part.speed;
+      for (const item of computed) {
+        const ovS = Math.max(part.start, item.start);
+        const ovE = Math.min(part.end, item.end);
+        if (ovE - ovS < 0.08) continue;
+        const copy = structuredClone(item.clip);
+        copy.id = nextId('vclip');
+        copy.name = `PART ${part.idx} • ${item.clip.name || 'Clip'}`;
+        copy.trimStart = Number((item.clip.trimStart + (ovS - item.start) * item.clip.speed).toFixed(3));
+        copy.trimEnd = Number((item.clip.trimStart + (ovE - item.start) * item.clip.speed).toFixed(3));
+        copy.speed = Number(Math.max(0.25, Math.min(4, (item.clip.speed || 1) * partSpd)).toFixed(2));
+        newVideoClips.push(copy);
+      }
+
+      // Remap subtitles inside [part.start, part.end] scaled by partSpd!
+      for (const tc of origSubs) {
+        const ts = Number(tc.start) || 0;
+        const te = ts + Math.max(0.1, Number(tc.duration) || 1);
+        const ovS = Math.max(part.start, ts);
+        const ovE = Math.min(part.end, te);
+        if (ovE - ovS < 0.08) continue;
+        const subCopy = structuredClone(tc);
+        subCopy.id = nextId('tclip');
+        subCopy.start = Number((outCursor + (ovS - part.start) / partSpd).toFixed(3));
+        subCopy.duration = Number(((ovE - ovS) / partSpd).toFixed(3));
+        if (Array.isArray(tc.words)) {
+          subCopy.words = tc.words
+            .filter((w) => (Number(w.end) || 0) > ovS && (Number(w.start) || 0) < ovE)
+            .map((w) => ({
+              word: w.word,
+              start: Number(Math.max(subCopy.start, outCursor + ((Number(w.start) || ovS) - part.start) / partSpd).toFixed(3)),
+              end: Number(Math.min(subCopy.start + subCopy.duration, outCursor + ((Number(w.end) || ovE) - part.start) / partSpd).toFixed(3))
+            }));
+        }
+        newSubs.push(subCopy);
+      }
+
+      outCursor += (part.end - part.start) / partSpd;
+    }
+
+    if (newVideoClips.length === 0) {
+      return showToast('Không có đoạn video nào khớp các mốc Part đã nhập.', 'error');
+    }
+    store.project.videoClips = newVideoClips;
+    store.project.textClips = newSubs.sort((a, b) => a.start - b.start);
+    store.selected = { track: 'video', id: newVideoClips[0].id };
+    store.emit('timeline');
+    engine.seek(0);
+    showToast(`Đã cắt thành công ${validParts.length} Part lên Timeline (kèm tốc độ & phụ đề đồng bộ)!`, 'success');
+  });
+
+  // Direct shortcut: open Export modal pre-loaded with the EXACT Multi-Part AI time ranges (e.g. 4:39 -> 6:13)!
+  $('btnExportMultiParts')?.addEventListener('click', async () => {
+    const total = store.getVideoDuration();
+    if (total <= 0.1) return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
+    const valid = multiPartRows.filter((r) => {
+      const s = parseFlexibleTimeSec(r.start);
+      const e = parseFlexibleTimeSec(r.end);
+      return s !== null && e !== null && e > s + 0.2 && s < total - 0.1;
+    });
+    if (valid.length === 0) {
+      return showToast('Các ô Part chưa có mốc Từ → Đến hợp lệ trong độ dài video hiện tại.', 'error');
+    }
+    await openExportModal('multiparts');
+  });
+}
+
+$('sampleChips').addEventListener('click', (e) => {
+  const chip = e.target.closest('.chip');
+  if (!chip) return;
+  $('promptInput').value = chip.dataset.prompt || '';
+  $('promptInput').focus();
+});
+
+// ---------------- MEDIA LIBRARY & DEMO VIDEO ----------------
+function renderMediaGrid() {
+  const grid = $('mediaGrid');
+  grid.innerHTML = '';
+  for (const m of store.mediaPool) {
+    const card = document.createElement('div');
+    card.className = 'media-card';
+    card.innerHTML = `
+      <div class="media-thumb">
+        ${m.thumbnail ? `<img src="${m.thumbnail}" alt="" />` : `<span style="font-size:28px">${m.kind === 'audio' ? '🎵' : '🎬'}</span>`}
+        <span class="media-type-badge">${m.kind}</span>
+        <span class="media-duration">${m.duration.toFixed(1)}s</span>
+      </div>
+      <div class="media-meta">
+        <span class="media-name" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
+        <button class="media-add-btn" title="Thêm vào Timeline">+</button>
+      </div>
+    `;
+    card.querySelector('.media-add-btn').addEventListener('click', () => {
+      addMediaToTimeline(m);
+      showToast(`Đã thêm "${m.name}" vào Timeline`, 'success');
+    });
+    grid.appendChild(card);
+  }
+}
+
+async function handleFileImport(files) {
+  if (!files || files.length === 0) return;
+  try {
+    const added = await importFiles(files, { autoAddToTimeline: true });
+    if (added.length) {
+      showToast(`Đã import ${added.length} file media!`, 'success');
+    } else {
+      showToast('Không tìm thấy file Video / Ảnh / Nhạc hợp lệ.', 'error');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleGenerateDemo() {
+  const btns = [$('btnGenDemo'), $('btnEmptyDemo')];
+  btns.forEach((b) => { if (b) b.disabled = true; });
+  showToast('Đang tạo Video Demo 6 giây... vui lòng đợi chút!');
+  try {
+    await generateDemoVideo((pct) => {
+      if ($('btnGenDemo')) $('btnGenDemo').textContent = `Đang tạo ${Math.round(pct * 100)}%`;
+      if ($('btnEmptyDemo')) $('btnEmptyDemo').textContent = `Đang tạo ${Math.round(pct * 100)}%`;
+    });
+    showToast('Đã tạo xong Video Demo và đưa lên Timeline!', 'success');
+    engine.seek(0);
+  } catch (err) {
+    showToast(`Lỗi tạo demo: ${err.message}`, 'error');
+  } finally {
+    btns.forEach((b) => { if (b) b.disabled = false; });
+    if ($('btnGenDemo')) $('btnGenDemo').textContent = '+ Video Demo';
+    if ($('btnEmptyDemo')) $('btnEmptyDemo').textContent = 'Tạo Video Demo 6s';
+  }
+}
+
+$('btnPickFiles').addEventListener('click', () => $('fileInput').click());
+$('btnEmptyUpload').addEventListener('click', () => $('fileInput').click());
+$('btnGenDemo').addEventListener('click', handleGenerateDemo);
+$('btnEmptyDemo').addEventListener('click', handleGenerateDemo);
+$('btnClearProject')?.addEventListener('click', () => {
+  if (store.project.videoClips.length === 0 && store.project.textClips.length === 0 && store.project.audioClips.length === 0) {
+    return showToast('Timeline đang trống sẵn.');
+  }
+  store.pushUndo();
+  engine.pause();
+  store.project.videoClips = [];
+  store.project.textClips = [];
+  store.project.audioClips = [];
+  store.selected = null;
+  store.currentTime = 0;
+  store.emit('timeline');
+  showToast('Đã xóa sạch Timeline cũ — sẵn sàng làm video mới!', 'success');
+});
+$('fileInput').addEventListener('change', (e) => {
+  handleFileImport(e.target.files);
+  e.target.value = '';
+});
+
+// Drag & Drop anywhere on dropzone or preview stage
+for (const target of [$('dropZone'), $('previewStage')]) {
+  target.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    target.classList.add('dragover');
+  });
+  target.addEventListener('dragleave', () => target.classList.remove('dragover'));
+  target.addEventListener('drop', (e) => {
+    e.preventDefault();
+    target.classList.remove('dragover');
+    if (e.dataTransfer?.files?.length) handleFileImport(e.dataTransfer.files);
+  });
+}
+
+// ---------------- BACKGROUND MUSIC (BGM) SLOT ----------------
+function renderBgmSlot() {
+  const bgm = store.getBgmClip();
+  const badge = $('bgmStatusBadge');
+  const empty = $('bgmEmptyState');
+  const controls = $('bgmActiveControls');
+  if (!badge || !empty || !controls) return;
+
+  if (!bgm) {
+    badge.textContent = 'Chưa có';
+    badge.classList.remove('active');
+    empty.classList.remove('hidden');
+    controls.classList.add('hidden');
+    return;
+  }
+
+  badge.textContent = bgm.muted ? 'Đang tắt tiếng' : `${Math.round((bgm.volume ?? 0.2) * 100)}%`;
+  badge.classList.toggle('active', !bgm.muted);
+  empty.classList.add('hidden');
+  controls.classList.remove('hidden');
+
+  const media = store.getMediaById(bgm.mediaId);
+  const rawDur = media?.duration ? ` (${media.duration.toFixed(1)}s)` : '';
+  $('bgmFileName').textContent = `${bgm.name}${rawDur}`;
+  $('bgmFileName').title = bgm.name;
+  $('bgmVolume').value = bgm.volume ?? 0.2;
+  $('valBgmVol').textContent = `${Math.round((bgm.volume ?? 0.2) * 100)}%`;
+  $('bgmLoop').checked = Boolean(bgm.loop);
+  $('btnMuteBgm').textContent = bgm.muted ? '🔇' : '🔊';
+}
+
+async function handleBgmImport(files) {
+  if (!files || files.length === 0) return;
+  try {
+    const clip = await importBgmFiles(files);
+    showToast(`Đã thêm nhạc nền "${clip.name}" (âm lượng ${Math.round(clip.volume * 100)}%)!`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function bindBgmControls() {
+  const openPicker = () => $('bgmFileInput')?.click();
+  $('btnPickBgm')?.addEventListener('click', openPicker);
+  $('btnChangeBgm')?.addEventListener('click', openPicker);
+
+  $('bgmFileInput')?.addEventListener('change', (e) => {
+    handleBgmImport(e.target.files);
+    e.target.value = '';
+  });
+
+  const bgmBox = $('bgmDropZone');
+  if (bgmBox) {
+    bgmBox.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      bgmBox.classList.add('dragover');
+    });
+    bgmBox.addEventListener('dragleave', () => bgmBox.classList.remove('dragover'));
+    bgmBox.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      bgmBox.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) handleBgmImport(e.dataTransfer.files);
+    });
+  }
+
+  $('bgmVolume')?.addEventListener('input', (e) => {
+    const bgm = store.getBgmClip();
+    if (!bgm) return;
+    bgm.volume = Number(e.target.value);
+    $('valBgmVol').textContent = `${Math.round(bgm.volume * 100)}%`;
+    $('bgmStatusBadge').textContent = bgm.muted ? 'Đang tắt tiếng' : `${Math.round(bgm.volume * 100)}%`;
+    engine.syncElementsAtTime(store.currentTime, store.isPlaying);
+  });
+
+  $('bgmLoop')?.addEventListener('change', (e) => {
+    const bgm = store.getBgmClip();
+    if (!bgm) return;
+    store.pushUndo();
+    bgm.loop = e.target.checked;
+    store.emit('timeline');
+    showToast(bgm.loop ? 'Đã bật tự lặp nhạc nền theo video' : 'Đã tắt lặp nhạc nền');
+  });
+
+  $('btnMuteBgm')?.addEventListener('click', () => {
+    const bgm = store.getBgmClip();
+    if (!bgm) return;
+    store.pushUndo();
+    bgm.muted = !bgm.muted;
+    store.emit('inspector');
+    showToast(bgm.muted ? 'Đã tắt tiếng nhạc nền' : 'Đã bật tiếng nhạc nền');
+  });
+
+  $('btnRemoveBgm')?.addEventListener('click', () => {
+    const bgm = store.getBgmClip();
+    if (!bgm) return;
+    store.pushUndo();
+    store.project.audioClips = store.project.audioClips.filter((a) => !a.isBgm);
+    store.ensureValidSelection();
+    store.emit('timeline');
+    showToast('Đã xóa nhạc nền.');
+  });
+}
+
+// ---------------- PRESET TILES (FX, FILTERS, TRANSITIONS, TEXT) ----------------
+function initPresetGrids() {
+  $('motionFxGrid').innerHTML = MOTION_EFFECTS.map(
+    (fx) => `<button class="preset-tile" data-fx="${fx.id}"><span class="pt-icon">${fx.icon}</span><span class="pt-name">${fx.name}</span><span class="pt-desc">${fx.desc}</span></button>`
+  ).join('');
+
+  $('filterPresetGrid').innerHTML = COLOR_FILTERS.map(
+    (f) => `<button class="preset-tile" data-filter="${f.id}"><span class="pt-icon">${f.icon}</span><span class="pt-name">${f.name}</span><span class="pt-desc">${f.desc}</span></button>`
+  ).join('');
+
+  $('transitionGrid').innerHTML = TRANSITIONS.map(
+    (tr) => `<button class="preset-tile" data-trans="${tr.id}"><span class="pt-icon">${tr.icon}</span><span class="pt-name">${tr.name}</span><span class="pt-desc">${tr.desc}</span></button>`
+  ).join('');
+
+  $('textStyleGrid').innerHTML = TEXT_STYLES.map(
+    (st) => `<button class="preset-tile" data-tstyle="${st.id}"><span class="pt-icon">${st.icon}</span><span class="pt-name">${st.name}</span><span class="pt-desc">${st.desc}</span></button>`
+  ).join('');
+
+  $('motionFxGrid').addEventListener('click', (e) => {
+    const tile = e.target.closest('[data-fx]');
+    if (!tile) return;
+    const clip = getTargetVideoClip();
+    if (!clip) return showToast('Hãy chọn 1 clip video trên Timeline trước.', 'error');
+    store.pushUndo();
+    clip.effect = tile.dataset.fx;
+    store.emit('inspector');
+  });
+
+  $('filterPresetGrid').addEventListener('click', (e) => {
+    const tile = e.target.closest('[data-filter]');
+    if (!tile) return;
+    const clip = getTargetVideoClip();
+    if (!clip) return showToast('Hãy chọn 1 clip video trên Timeline trước.', 'error');
+    store.pushUndo();
+    clip.filter = tile.dataset.filter;
+    store.emit('inspector');
+  });
+
+  $('transitionGrid').addEventListener('click', (e) => {
+    const tile = e.target.closest('[data-trans]');
+    if (!tile) return;
+    const clip = getTargetVideoClip();
+    if (!clip) return showToast('Hãy chọn 1 clip video trên Timeline trước.', 'error');
+    store.pushUndo();
+    clip.transitionIn = {
+      type: tile.dataset.trans,
+      duration: Number($('quickTransDur').value) || 0.6
+    };
+    store.emit('inspector');
+  });
+
+  $('quickTransDur').addEventListener('input', (e) => {
+    $('quickTransDurVal').textContent = `${Number(e.target.value).toFixed(1)}s`;
+  });
+
+  $('btnApplyTransAll').addEventListener('click', () => {
+    if (store.project.videoClips.length < 2) {
+      return showToast('Cần ít nhất 2 đoạn clip (bấm Tách S hoặc dùng AI) để nối chuyển cảnh.', 'error');
+    }
+    const sel = getTargetVideoClip();
+    const type = sel?.transitionIn?.type && sel.transitionIn.type !== 'none' ? sel.transitionIn.type : 'dissolve';
+    const dur = Number($('quickTransDur').value) || 0.6;
+    store.pushUndo();
+    store.project.videoClips.forEach((c, idx) => {
+      if (idx > 0) c.transitionIn = { type, duration: dur };
+    });
+    store.emit('inspector');
+    showToast(`Đã áp chuyển cảnh "${type}" cho tất cả điểm cắt!`, 'success');
+  });
+
+  $('textStyleGrid').addEventListener('click', (e) => {
+    const tile = e.target.closest('[data-tstyle]');
+    if (!tile) return;
+    store.pushUndo();
+    const isSubStyle = ['capcut_yellow', 'capcut_karaoke', 'capcut_box', 'subtitle'].includes(tile.dataset.tstyle);
+    const tc = createTextClip({
+      text: $('quickTextContent').value.trim() || 'PROMPTCUT PRO',
+      start: store.currentTime,
+      duration: 3,
+      style: tile.dataset.tstyle,
+      position: isSubStyle ? 'bottom' : 'center',
+      isSubtitle: isSubStyle
+    });
+    store.project.textClips.push(tc);
+    store.selected = { track: 'text', id: tc.id };
+    store.emit('timeline');
+    showToast('Đã thêm chữ lên track T1!', 'success');
+  });
+}
+
+// ---------------- SUBTITLES PANEL (AUTO SUB / SRT / INLINE LIST) ----------------
+function renderSubtitleList() {
+  const listEl = $('subtitleList');
+  const countEl = $('subCount');
+  if (!listEl) return;
+
+  const sorted = [...store.project.textClips].sort((a, b) => a.start - b.start);
+  countEl.textContent = String(sorted.length);
+
+  if (sorted.length === 0) {
+    listEl.innerHTML = '<div class="sub-empty">Chưa có phụ đề. Bấm "Tự động tạo Sub từ Video (AI)", nhập file .SRT hoặc dán lời thoại.</div>';
+    return;
+  }
+
+  listEl.innerHTML = '';
+  for (const tc of sorted) {
+    const isSelected = store.selected?.track === 'text' && store.selected?.id === tc.id;
+    const item = document.createElement('div');
+    item.className = `sub-item${isSelected ? ' selected' : ''}`;
+    item.innerHTML = `
+      <div class="sub-item-top">
+        <span class="sub-time-badge" title="Bấm để nhảy tới vị trí này">${formatTime(tc.start)} → ${formatTime(tc.start + tc.duration)}</span>
+        <button class="sub-del-btn" title="Xóa dòng sub này">&times;</button>
+      </div>
+      <input class="sub-inline-input" type="text" value="${escapeHtml(tc.text)}" />
+    `;
+
+    item.querySelector('.sub-time-badge').addEventListener('click', () => {
+      store.selected = { track: 'text', id: tc.id };
+      engine.seek(tc.start + 0.05);
+      store.emit('select');
+    });
+
+    item.querySelector('.sub-del-btn').addEventListener('click', () => {
+      store.pushUndo();
+      store.project.textClips = store.project.textClips.filter((x) => x.id !== tc.id);
+      store.ensureValidSelection();
+      store.emit('subtitles');
+    });
+
+    const input = item.querySelector('.sub-inline-input');
+    input.addEventListener('focus', () => {
+      store.selected = { track: 'text', id: tc.id };
+      engine.seek(tc.start + 0.05);
+    });
+    input.addEventListener('input', (e) => {
+      tc.text = e.target.value;
+      engine.renderCurrentFrame();
+      timeline.render();
+    });
+
+    listEl.appendChild(item);
+  }
+}
+
+function bindSubtitleControls() {
+  const syncWhisperUi = () => {
+    const isLocal = ($('subEngine')?.value || 'faster_whisper') === 'faster_whisper';
+    $('whisperModelGroup')?.classList.toggle('hidden', !isLocal);
+    const lbl = $('btnAutoSub')?.querySelector('.btn-ai-label');
+    if (lbl && !$('btnAutoSub').disabled) {
+      lbl.textContent = isLocal ? '⚡ Tạo Sub Karaoke (faster-whisper)' : '☁️ Tạo Sub bằng Cloud AI';
+    }
+  };
+  $('subEngine')?.addEventListener('change', syncWhisperUi);
+  $('subLanguage')?.addEventListener('change', (e) => {
+    // Auto-switch small.en <-> small when switching English <-> Vietnamese
+    const mSel = $('subWhisperModel');
+    if (!mSel) return;
+    if (e.target.value === 'vi' && mSel.value.endsWith('.en')) {
+      mSel.value = 'small';
+    } else if (e.target.value === 'en' && mSel.value === 'small') {
+      mSel.value = 'small.en';
+    }
+  });
+  syncWhisperUi();
+
+  $('btnAutoSub').addEventListener('click', async () => {
+    const engineMode = $('subEngine')?.value || 'faster_whisper';
+    if (engineMode === 'cloud' && !store.apiConfig.apiKey) {
+      openApiModal();
+      showToast('Vui lòng nhập Gemini hoặc OpenAI API Key hoặc chuyển sang faster-whisper Offline.', 'error');
+      return;
+    }
+    if (store.getTotalDuration() <= 0.1) {
+      showToast('Hãy thêm video có giọng nói vào Timeline trước nhé!', 'error');
+      return;
+    }
+
+    const btn = $('btnAutoSub');
+    const label = btn.querySelector('.btn-ai-label');
+    const spinner = btn.querySelector('.spinner');
+    btn.disabled = true;
+    label.textContent = engineMode === 'faster_whisper'
+      ? 'Đang chạy faster-whisper (CTranslate2 int8)...'
+      : 'Đang tách âm thanh & nhận diện Cloud AI...';
+    spinner.classList.remove('hidden');
+
+    try {
+      const result = await autoGenerateSubtitles({
+        engine: engineMode,
+        model: $('subWhisperModel')?.value || 'small.en',
+        language: $('subLanguage').value,
+        style: $('subDefaultStyle').value,
+        position: 'bottom',
+        onProgress: (msg) => { label.textContent = msg; }
+      });
+      if (result.count > 0) {
+        showToast(result.note || `Đã tạo tự động ${result.count} câu phụ đề!`, 'success');
+        engine.seek(0);
+      } else {
+        showToast(result.note || 'Không phát hiện lời nói rõ trong video.', 'error');
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      syncWhisperUi();
+      spinner.classList.add('hidden');
+    }
+  });
+
+  $('subStylePills').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-substyle]');
+    if (!btn) return;
+    const style = btn.dataset.substyle;
+    $('subDefaultStyle').value = style;
+    const n = applyStyleToAllSubtitles({ style });
+    if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng!`, 'success');
+    else showToast('Đã chọn kiểu mặc định cho phụ đề sắp tạo.');
+  });
+
+  document.querySelectorAll('[data-subpos]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const n = applyStyleToAllSubtitles({ position: btn.dataset.subpos });
+      if (n > 0) showToast(`Đã chuyển vị trí ${n} dòng sub!`);
+    });
+  });
+
+  document.querySelectorAll('[data-subshift]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const delta = Number(btn.dataset.subshift) || 0;
+      const n = shiftAllSubtitles(delta);
+      if (n > 0) {
+        const dir = delta < 0 ? `sớm hơn ${Math.abs(delta)}s` : `trễ hơn ${delta}s`;
+        showToast(`Đã dịch ${n} dòng phụ đề ${dir}!`, 'success');
+      } else {
+        showToast('Chưa có phụ đề nào để đồng bộ.', 'error');
+      }
+    });
+  });
+
+  $('btnImportSrt').addEventListener('click', () => $('srtFileInput').click());
+  $('srtFileInput').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    const items = parseSrt(text);
+    if (items.length === 0) {
+      showToast('File .SRT không hợp lệ hoặc trống.', 'error');
+      return;
+    }
+    applySubtitleItems(items, { style: $('subDefaultStyle').value, position: 'bottom', replaceExisting: true });
+    showToast(`Đã nhập ${items.length} dòng phụ đề từ ${file.name}!`, 'success');
+  });
+
+  $('btnExportSrt').addEventListener('click', () => {
+    const srt = exportSubtitlesToSrt();
+    if (!srt) return showToast('Chưa có phụ đề nào để xuất .SRT.', 'error');
+    const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(store.project.title || 'promptcut').replace(/\s+/g, '_')}.srt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast('Đã tải file phụ đề .SRT!', 'success');
+  });
+
+  $('btnExportAss')?.addEventListener('click', async () => {
+    try {
+      const spec = ASPECT_RATIOS[store.project.aspectRatio] || ASPECT_RATIOS['9:16'];
+      const ass = await exportSubtitlesToAss(spec.width, spec.height);
+      if (!ass) return showToast('Chưa có phụ đề nào để xuất .ASS.', 'error');
+      const blob = new Blob([ass], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(store.project.title || 'promptcut').replace(/\s+/g, '_')}_karaoke.ass`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast('Đã tải file phụ đề Karaoke .ASS!', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('btnTogglePasteSub').addEventListener('click', () => {
+    $('subPasteBox').classList.toggle('hidden');
+  });
+
+  $('btnApplyPasteSub').addEventListener('click', () => {
+    const count = distributeLinesAsSubtitles($('subPasteInput').value, {
+      style: $('subDefaultStyle').value,
+      position: 'bottom'
+    });
+    if (count > 0) {
+      $('subPasteBox').classList.add('hidden');
+      showToast(`Đã chia đều ${count} dòng phụ đề lên Timeline!`, 'success');
+    } else {
+      showToast('Hãy dán ít nhất 1 dòng lời thoại.', 'error');
+    }
+  });
+
+  $('btnAddSubLine').addEventListener('click', () => {
+    store.pushUndo();
+    const style = $('subDefaultStyle').value;
+    const tc = createTextClip({
+      text: 'Nhập phụ đề tại đây...',
+      start: store.currentTime,
+      duration: 2.2,
+      position: 'bottom',
+      style,
+      isSubtitle: true
+    });
+    store.project.textClips.push(tc);
+    store.selected = { track: 'text', id: tc.id };
+    store.emit('subtitles');
+  });
+}
+
+function getTargetVideoClip() {
+  if (store.selected?.track === 'video') {
+    return store.project.videoClips.find((c) => c.id === store.selected.id) || null;
+  }
+  return store.project.videoClips[0] || null;
+}
+
+function highlightActivePresets() {
+  const clip = getTargetVideoClip();
+  document.querySelectorAll('[data-fx]').forEach((el) => el.classList.toggle('active', Boolean(clip && clip.effect === el.dataset.fx)));
+  document.querySelectorAll('[data-filter]').forEach((el) => el.classList.toggle('active', Boolean(clip && clip.filter === el.dataset.filter)));
+  document.querySelectorAll('[data-trans]').forEach((el) => el.classList.toggle('active', Boolean(clip && clip.transitionIn?.type === el.dataset.trans)));
+}
+
+// ---------------- RIGHT INSPECTOR ----------------
+function renderInspector() {
+  const sel = store.selected;
+  const clip = store.getSelectedClip();
+
+  $('inspectorEmpty').classList.toggle('hidden', Boolean(clip));
+  $('inspectorVideo').classList.toggle('hidden', !(clip && sel.track === 'video'));
+  $('inspectorText').classList.toggle('hidden', !(clip && sel.track === 'text'));
+  $('inspectorAudio').classList.toggle('hidden', !(clip && sel.track === 'audio'));
+
+  if (!clip) {
+    $('inspectorClipTag').textContent = 'Chưa chọn';
+    return;
+  }
+
+  if (sel.track === 'video') {
+    const idx = store.project.videoClips.indexOf(clip);
+    $('inspectorClipTag').textContent = `Video #${idx + 1}`;
+    $('insFitMode').value = clip.fitMode || 'cover';
+    $('insScale').value = clip.scale;
+    $('valScale').textContent = `${Math.round(clip.scale * 100)}%`;
+    $('insPosX').value = clip.x;
+    $('valPosX').textContent = `${clip.x}px`;
+    $('insPosY').value = clip.y;
+    $('valPosY').textContent = `${clip.y}px`;
+    $('insRotation').value = clip.rotation;
+    $('valRot').textContent = `${clip.rotation}°`;
+    $('insTrimStart').value = clip.trimStart.toFixed(2);
+    $('insTrimEnd').value = clip.trimEnd.toFixed(2);
+    $('valTrimRange').textContent = `${clip.trimStart.toFixed(1)}s - ${clip.trimEnd.toFixed(1)}s`;
+
+    $('insSpeed').value = clip.speed;
+    $('valSpeed').textContent = `${clip.speed.toFixed(2)}x`;
+    $('insEffect').value = clip.effect;
+    $('insFxIntensity').value = clip.effectIntensity;
+    $('valFxIntensity').textContent = `${Math.round(clip.effectIntensity * 100)}%`;
+    $('insTransition').value = clip.transitionIn?.type || 'none';
+    $('insTransDur').value = clip.transitionIn?.duration || 0.6;
+    $('valTransDur').textContent = `${(clip.transitionIn?.duration || 0.6).toFixed(1)}s`;
+
+    $('insFilter').value = clip.filter;
+    $('insBrightness').value = clip.brightness;
+    $('valBright').textContent = `${Math.round(clip.brightness * 100)}%`;
+    $('insContrast').value = clip.contrast;
+    $('valContrast').textContent = `${Math.round(clip.contrast * 100)}%`;
+    $('insSaturation').value = clip.saturation;
+    $('valSat').textContent = `${Math.round(clip.saturation * 100)}%`;
+    $('insVolume').value = clip.volume;
+    $('valVolume').textContent = `${Math.round(clip.volume * 100)}%`;
+    $('insMuted').checked = Boolean(clip.muted);
+  } else if (sel.track === 'text') {
+    $('inspectorClipTag').textContent = 'Chữ (T1)';
+    $('insTextContent').value = clip.text;
+    $('insTextStyle').value = clip.style === 'subtitle' ? 'capcut_box' : clip.style;
+    $('insTextPos').value = clip.position;
+    $('insTextAnim').value = clip.animation;
+    $('insTextColor').value = clip.color || '#ffffff';
+    $('insTextStart').value = clip.start.toFixed(2);
+    $('insTextDur').value = clip.duration.toFixed(2);
+  } else if (sel.track === 'audio') {
+    $('inspectorClipTag').textContent = 'Nhạc (A1)';
+    $('insAudioVolume').value = clip.volume;
+    $('valAudioVol').textContent = `${Math.round(clip.volume * 100)}%`;
+    $('insAudioStart').value = clip.start.toFixed(2);
+    $('insAudioDur').value = clip.duration.toFixed(2);
+  }
+}
+
+function bindVideoInspector() {
+  const update = (mutator, withUndo = false) => {
+    if (store.selected?.track !== 'video') return;
+    const clip = store.getSelectedClip();
+    if (!clip) return;
+    if (withUndo) store.pushUndo();
+    mutator(clip);
+    store.emit('inspector');
+  };
+
+  $('insFitMode').addEventListener('change', (e) => update((c) => { c.fitMode = e.target.value; }, true));
+  $('insScale').addEventListener('input', (e) => update((c) => { c.scale = Number(e.target.value); }));
+  $('insPosX').addEventListener('input', (e) => update((c) => { c.x = Number(e.target.value); }));
+  $('insPosY').addEventListener('input', (e) => update((c) => { c.y = Number(e.target.value); }));
+  $('insRotation').addEventListener('input', (e) => update((c) => { c.rotation = Number(e.target.value); }));
+  $('btnFlipH').addEventListener('click', () => update((c) => { c.flipH = !c.flipH; }, true));
+  $('btnFlipV').addEventListener('click', () => update((c) => { c.flipV = !c.flipV; }, true));
+  $('btnResetTransform').addEventListener('click', () => update((c) => { c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; c.flipH = false; c.flipV = false; }, true));
+
+  $('insTrimStart').addEventListener('change', (e) => update((c) => {
+    const v = Math.max(0, Number(e.target.value) || 0);
+    c.trimStart = Math.min(v, c.trimEnd - 0.2);
+  }, true));
+  $('insTrimEnd').addEventListener('change', (e) => update((c) => {
+    const media = store.getMediaById(c.mediaId);
+    const maxD = media?.duration || c.trimEnd;
+    const v = Math.min(maxD, Number(e.target.value) || maxD);
+    c.trimEnd = Math.max(c.trimStart + 0.2, v);
+  }, true));
+
+  $('insSpeed').addEventListener('input', (e) => update((c) => { c.speed = Number(e.target.value); }));
+  document.querySelectorAll('.mini-pill[data-speed]').forEach((btn) => {
+    btn.addEventListener('click', () => update((c) => { c.speed = Number(btn.dataset.speed); }, true));
+  });
+
+  $('insEffect').addEventListener('change', (e) => update((c) => { c.effect = e.target.value; }, true));
+  $('insFxIntensity').addEventListener('input', (e) => update((c) => { c.effectIntensity = Number(e.target.value); }));
+  $('insTransition').addEventListener('change', (e) => update((c) => { c.transitionIn.type = e.target.value; }, true));
+  $('insTransDur').addEventListener('input', (e) => update((c) => { c.transitionIn.duration = Number(e.target.value); }));
+
+  $('insFilter').addEventListener('change', (e) => update((c) => { c.filter = e.target.value; }, true));
+  $('insBrightness').addEventListener('input', (e) => update((c) => { c.brightness = Number(e.target.value); }));
+  $('insContrast').addEventListener('input', (e) => update((c) => { c.contrast = Number(e.target.value); }));
+  $('insSaturation').addEventListener('input', (e) => update((c) => { c.saturation = Number(e.target.value); }));
+  $('insVolume').addEventListener('input', (e) => update((c) => { c.volume = Number(e.target.value); }));
+  $('insMuted').addEventListener('change', (e) => update((c) => { c.muted = e.target.checked; }, true));
+
+  // Text inspector
+  const updateText = (mut) => {
+    if (store.selected?.track !== 'text') return;
+    const tc = store.getSelectedClip();
+    if (!tc) return;
+    mut(tc);
+    store.emit('inspector');
+  };
+  $('insTextContent').addEventListener('input', (e) => updateText((t) => { t.text = e.target.value; }));
+  $('insTextStyle').addEventListener('change', (e) => updateText((t) => { t.style = e.target.value; }));
+  $('insTextPos').addEventListener('change', (e) => updateText((t) => { t.position = e.target.value; }));
+  $('insTextAnim').addEventListener('change', (e) => updateText((t) => { t.animation = e.target.value; }));
+  $('insTextColor').addEventListener('input', (e) => updateText((t) => { t.color = e.target.value; }));
+  $('insTextStart').addEventListener('change', (e) => updateText((t) => { t.start = Math.max(0, Number(e.target.value) || 0); }));
+  $('insTextDur').addEventListener('change', (e) => updateText((t) => { t.duration = Math.max(0.2, Number(e.target.value) || 1); }));
+
+  // Audio inspector
+  const updateAudio = (mut) => {
+    if (store.selected?.track !== 'audio') return;
+    const ac = store.getSelectedClip();
+    if (!ac) return;
+    mut(ac);
+    store.emit('inspector');
+  };
+  $('insAudioVolume').addEventListener('input', (e) => updateAudio((a) => { a.volume = Number(e.target.value); }));
+  $('insAudioStart').addEventListener('change', (e) => updateAudio((a) => { a.start = Math.max(0, Number(e.target.value) || 0); }));
+  $('insAudioDur').addEventListener('change', (e) => updateAudio((a) => { a.duration = Math.max(0.5, Number(e.target.value) || 1); }));
+}
+
+// ---------------- NAVIGATION, HEADER & TIMELINE TOOLBAR ----------------
+document.querySelectorAll('.nav-tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.nav-tab').forEach((t) => t.classList.toggle('active', t === tab));
+    document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${tab.dataset.tab}`));
+  });
+});
+
+document.querySelectorAll('.ins-tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.ins-tab').forEach((t) => t.classList.toggle('active', t === tab));
+    document.querySelectorAll('.ins-pane').forEach((p) => p.classList.toggle('active', p.id === `ins-${tab.dataset.ins}`));
+  });
+});
+
+document.querySelectorAll('.ratio-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    store.pushUndo();
+    store.project.aspectRatio = btn.dataset.ratio;
+    store.emit('ratio');
+  });
+});
+
+$('globalFitSelect').addEventListener('change', (e) => {
+  store.pushUndo();
+  store.project.globalFitMode = e.target.value;
+  for (const c of store.project.videoClips) c.fitMode = e.target.value;
+  store.emit('fit');
+});
+
+$('projectTitle').addEventListener('input', (e) => {
+  store.project.title = e.target.value;
+});
+
+$('btnUndo').addEventListener('click', () => {
+  if (store.undo()) showToast('Đã hoàn tác');
+});
+$('btnRedo').addEventListener('click', () => {
+  if (store.redo()) showToast('Đã làm lại');
+});
+
+// Transport controls
+$('btnPlayPause').addEventListener('click', () => engine.togglePlay());
+$('btnJumpStart').addEventListener('click', () => engine.seek(0));
+$('btnStepBack').addEventListener('click', () => engine.seek(store.currentTime - 1 / 30));
+$('btnStepFwd').addEventListener('click', () => engine.seek(store.currentTime + 1 / 30));
+$('btnMuteMaster').addEventListener('click', () => {
+  store.masterMuted = !store.masterMuted;
+  $('btnMuteMaster').style.color = store.masterMuted ? 'var(--danger)' : '';
+  engine.syncElementsAtTime(store.currentTime, store.isPlaying);
+  showToast(store.masterMuted ? 'Đã tắt tiếng Preview' : 'Đã bật tiếng Preview');
+});
+
+// Timeline actions
+function doSplit() {
+  if (splitVideoAtTime(store.currentTime)) {
+    store.emit('timeline');
+    showToast('Đã tách clip tại kim thời gian', 'success');
+  } else {
+    showToast('Đặt kim thời gian vào giữa 1 clip video để tách.', 'error');
+  }
+}
+
+function doDuplicate() {
+  if (!store.selected) return;
+  if (store.selected.track === 'video') {
+    const idx = store.project.videoClips.findIndex((c) => c.id === store.selected.id);
+    if (idx === -1) return;
+    store.pushUndo();
+    const copy = structuredClone(store.project.videoClips[idx]);
+    copy.id = nextId('vclip');
+    store.project.videoClips.splice(idx + 1, 0, copy);
+    store.selected = { track: 'video', id: copy.id };
+    store.emit('timeline');
+    showToast('Đã nhân đôi clip');
+  }
+}
+
+function doDeleteSelected() {
+  if (!store.selected) return;
+  store.pushUndo();
+  if (store.selected.track === 'video') {
+    store.project.videoClips = store.project.videoClips.filter((c) => c.id !== store.selected.id);
+  } else if (store.selected.track === 'text') {
+    store.project.textClips = store.project.textClips.filter((c) => c.id !== store.selected.id);
+  } else if (store.selected.track === 'audio') {
+    store.project.audioClips = store.project.audioClips.filter((c) => c.id !== store.selected.id);
+  }
+  store.ensureValidSelection();
+  store.emit('timeline');
+  showToast('Đã xóa clip');
+}
+
+function moveSelectedVideo(dir) {
+  if (store.selected?.track !== 'video') return;
+  const idx = store.project.videoClips.findIndex((c) => c.id === store.selected.id);
+  const target = idx + dir;
+  if (idx === -1 || target < 0 || target >= store.project.videoClips.length) return;
+  store.pushUndo();
+  const [moved] = store.project.videoClips.splice(idx, 1);
+  store.project.videoClips.splice(target, 0, moved);
+  store.emit('timeline');
+}
+
+function doTrimLeft() {
+  if (trimVideoLeftAtTime(store.currentTime)) {
+    showToast('Đã cắt bỏ phần bên trái kim thời gian!', 'success');
+  } else {
+    showToast('Đặt kim thời gian vào giữa clip video để cắt trái (Q).', 'error');
+  }
+}
+
+function doTrimRight() {
+  if (trimVideoRightAtTime(store.currentTime)) {
+    showToast('Đã cắt bỏ phần bên phải kim thời gian!', 'success');
+  } else {
+    showToast('Đặt kim thời gian vào giữa clip video để cắt phải (W).', 'error');
+  }
+}
+
+$('btnSplit').addEventListener('click', doSplit);
+$('btnTrimLeft')?.addEventListener('click', doTrimLeft);
+$('btnTrimRight')?.addEventListener('click', doTrimRight);
+$('btnDuplicate').addEventListener('click', doDuplicate);
+$('btnDeleteClip').addEventListener('click', doDeleteSelected);
+$('btnMoveLeft').addEventListener('click', () => moveSelectedVideo(-1));
+$('btnMoveRight').addEventListener('click', () => moveSelectedVideo(1));
+$('btnZoomFit')?.addEventListener('click', () => timeline.fitToView());
+$('timelineZoom').addEventListener('input', (e) => {
+  store.pxPerSec = Number(e.target.value);
+  timeline.render();
+});
+
+// ---------------- EXPORT MODAL & PART SELECTOR ----------------
+function formatMmSs(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function buildAutoPartsList(totalDur, partSec) {
+  const step = Math.max(5, Number(partSec) || 60);
+  const parts = [];
+  let idx = 1;
+  for (let start = 0; start < totalDur - 0.1; start += step) {
+    const end = Math.min(totalDur, start + step);
+    if (end - start < 0.25 && parts.length > 0) {
+      parts[parts.length - 1].end = end;
+      break;
+    }
+    parts.push({ index: idx, start, end, label: `Part ${idx}` });
+    idx += 1;
+  }
+  return parts;
+}
+
+function renderExportPartsUI() {
+  const dur = store.getTotalDuration();
+  const scope = $('exportScope')?.value || 'parts';
+  const defaultSpd = Math.max(0.25, Math.min(4, Number($('exportGlobalSpeed')?.value) || 1));
+  $('exportMultiPartsPanel')?.classList.toggle('hidden', scope !== 'multiparts');
+  $('exportPartsPanel')?.classList.toggle('hidden', scope !== 'parts');
+  $('exportClipsPanel')?.classList.toggle('hidden', scope !== 'clips');
+  $('exportRangePanel')?.classList.toggle('hidden', scope !== 'range');
+
+  // Render user-entered Multi-Part AI boxes (exact Từ -> Đến & speed from #multiPartAiList!)
+  const mpListEl = $('exportMultiPartList');
+  if (mpListEl) {
+    const validRows = [];
+    multiPartRows.forEach((r, idx) => {
+      const s = parseFlexibleTimeSec(r.start);
+      const e = parseFlexibleTimeSec(r.end);
+      if (s !== null && e !== null && e > s + 0.2 && s < dur - 0.1) {
+        const clampedS = Math.max(0, s);
+        const clampedE = Math.min(dur, e);
+        validRows.push({
+          idx: idx + 1,
+          start: clampedS,
+          end: clampedE,
+          speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1))
+        });
+      }
+    });
+    if (validRows.length === 0) {
+      mpListEl.innerHTML = '<div class="sub-empty" style="grid-column:1/-1">Chưa có ô Part AI hợp lệ (hãy kiểm tra mốc Từ → Đến trong tab AI Edit).</div>';
+    } else {
+      mpListEl.innerHTML = validRows.map((p) => `
+        <label class="part-check-card checked">
+          <input type="checkbox" value="${p.idx}" data-start="${p.start.toFixed(2)}" data-end="${p.end.toFixed(2)}" checked>
+          <span class="part-check-meta">
+            <strong>Part ${p.idx}</strong>
+            <span>${formatMmSs(p.start)}→${formatMmSs(p.end)} (${Math.round(p.end - p.start)}s)</span>
+          </span>
+          <span class="part-speed-wrap" title="Tốc độ riêng cho Part ${p.idx}">
+            <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${p.speed}">x
+          </span>
+        </label>
+      `).join('');
+    }
+    if ($('exportMultiPartLabel')) {
+      $('exportMultiPartLabel').textContent = `Đã nhận ${validRows.length} ô Part AI (chỉ xuất đúng mốc phút đã nhập):`;
+    }
+  }
+
+  // Auto-split parts list with per-part custom speed input!
+  const partSec = Math.max(5, Number($('exportPartSec')?.value) || 60);
+  document.querySelectorAll('.part-pill').forEach((p) => {
+    p.classList.toggle('active', Number(p.dataset.partsec) === partSec);
+  });
+  const parts = buildAutoPartsList(dur, partSec);
+  const partListEl = $('exportPartList');
+  if (partListEl) {
+    const prevChecked = new Set(
+      [...partListEl.querySelectorAll('input[type="checkbox"]:checked')].map((el) => Number(el.value))
+    );
+    const prevSpeeds = new Map(
+      [...partListEl.querySelectorAll('.part-check-card')].map((card) => {
+        const cb = card.querySelector('input[type="checkbox"]');
+        const sp = card.querySelector('.part-speed-input');
+        return [Number(cb?.value), Number(sp?.value) || defaultSpd];
+      })
+    );
+    const defaultToFirst = prevChecked.size === 0;
+    partListEl.innerHTML = parts.map((p) => {
+      const checked = defaultToFirst ? p.index === 1 : prevChecked.has(p.index);
+      const spdVal = prevSpeeds.has(p.index) ? prevSpeeds.get(p.index) : defaultSpd;
+      return `
+        <label class="part-check-card${checked ? ' checked' : ''}">
+          <input type="checkbox" value="${p.index}" data-start="${p.start.toFixed(2)}" data-end="${p.end.toFixed(2)}" ${checked ? 'checked' : ''}>
+          <span class="part-check-meta">
+            <strong>Part ${p.index}</strong>
+            <span>${formatMmSs(p.start)}→${formatMmSs(p.end)}</span>
+          </span>
+          <span class="part-speed-wrap" title="Nhập tốc độ riêng cho Part ${p.index}">
+            <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${spdVal}">x
+          </span>
+        </label>
+      `;
+    }).join('');
+    if ($('exportPartCountLabel')) {
+      $('exportPartCountLabel').textContent = `Tổng ${parts.length} Part — tích chọn & nhập tốc độ từng Part:`;
+    }
+  }
+
+  // Timeline clips list with per-clip custom speed input!
+  const clipListEl = $('exportClipList');
+  if (clipListEl) {
+    const computed = store.getComputedVideoClips();
+    clipListEl.innerHTML = computed.map((item, idx) => `
+      <label class="part-check-card${idx === 0 ? ' checked' : ''}">
+        <input type="checkbox" value="${idx + 1}" data-start="${item.start.toFixed(2)}" data-end="${item.end.toFixed(2)}" ${idx === 0 ? 'checked' : ''}>
+        <span class="part-check-meta">
+          <strong>Clip #${idx + 1}</strong>
+          <span>${formatMmSs(item.start)}→${formatMmSs(item.end)}</span>
+        </span>
+        <span class="part-speed-wrap" title="Nhập tốc độ xuất thêm cho Clip #${idx + 1}">
+          <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${defaultSpd}">x
+        </span>
+      </label>
+    `).join('');
+  }
+}
+
+// Prevent clicking speed input from toggling checkbox
+['exportMultiPartList', 'exportPartList', 'exportClipList'].forEach((listId) => {
+  $(listId)?.addEventListener('click', (e) => {
+    if (e.target.classList.contains('part-speed-input')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+  $(listId)?.addEventListener('change', (e) => {
+    if (e.target.type === 'checkbox') {
+      e.target.closest('.part-check-card')?.classList.toggle('checked', e.target.checked);
+    }
+  });
+});
+
+// Sync global speed input & quick speed pills to all Part/Clip speed inputs
+const applyGlobalExportSpeed = (val) => {
+  const spd = Math.max(0.25, Math.min(4, Number(val) || 1));
+  if ($('exportGlobalSpeed') && document.activeElement !== $('exportGlobalSpeed')) {
+    $('exportGlobalSpeed').value = String(spd);
+  }
+  document.querySelectorAll('.spd-pill').forEach((b) => {
+    b.classList.toggle('active', Math.abs(Number(b.dataset.expspeed) - spd) < 0.005);
+  });
+  document.querySelectorAll('#exportMultiPartList .part-speed-input, #exportPartList .part-speed-input, #exportClipList .part-speed-input').forEach((inp) => {
+    inp.value = String(spd);
+  });
+};
+
+$('exportGlobalSpeed')?.addEventListener('input', (e) => applyGlobalExportSpeed(e.target.value));
+document.querySelectorAll('.spd-pill').forEach((btn) => {
+  btn.addEventListener('click', () => applyGlobalExportSpeed(btn.dataset.expspeed));
+});
+
+$('exportScope')?.addEventListener('change', renderExportPartsUI);
+$('exportPartSec')?.addEventListener('change', renderExportPartsUI);
+$('exportPartSec')?.addEventListener('input', renderExportPartsUI);
+
+document.querySelectorAll('.part-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if ($('exportPartSec')) $('exportPartSec').value = btn.dataset.partsec;
+    renderExportPartsUI();
+  });
+});
+
+$('exportPartList')?.addEventListener('change', (e) => {
+  if (e.target.type === 'checkbox') {
+    e.target.closest('.part-check-card')?.classList.toggle('checked', e.target.checked);
+  }
+});
+$('exportClipList')?.addEventListener('change', (e) => {
+  if (e.target.type === 'checkbox') {
+    e.target.closest('.part-check-card')?.classList.toggle('checked', e.target.checked);
+  }
+});
+
+$('btnSelectAllParts')?.addEventListener('click', () => {
+  $('exportPartList')?.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+    cb.checked = true;
+    cb.closest('.part-check-card')?.classList.add('checked');
+  });
+});
+
+$('btnSelectFirstPart')?.addEventListener('click', () => {
+  $('exportPartList')?.querySelectorAll('input[type="checkbox"]').forEach((cb, i) => {
+    cb.checked = i === 0;
+    cb.closest('.part-check-card')?.classList.toggle('checked', i === 0);
+  });
+});
+
+$('exportMode')?.addEventListener('change', (e) => {
+  $('exportGpuWorkersGroup')?.classList.toggle('hidden', e.target.value !== 'gpu_ffmpeg');
+});
+
+async function openExportModal(forcedScope = null) {
+  const dur = store.getTotalDuration();
+  if (dur <= 0.05) {
+    return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
+  }
+  const caps = await getSystemCapabilities();
+  const fmt = detectBestExportFormat();
+  const gpuLabel = caps.nvenc
+    ? `FFmpeg NVIDIA NVENC (${caps.gpuName || 'GPU'}) + ASS Karaoke`
+    : caps.ffmpeg
+      ? 'FFmpeg CPU libx264 + ASS Karaoke'
+      : fmt.label;
+
+  $('exportSummary').innerHTML = `
+    <strong>Tỷ lệ khung hình:</strong> ${store.project.aspectRatio} &nbsp;|&nbsp;
+    <strong>Tổng thời lượng:</strong> ${formatMmSs(dur)} (${dur.toFixed(1)}s) &nbsp;|&nbsp;
+    <strong>Clip:</strong> ${store.project.videoClips.length}<br/>
+    <strong>Động cơ xuất:</strong> ${gpuLabel}
+  `;
+
+  if ($('exportRangeStart')) $('exportRangeStart').value = '0';
+  if ($('exportRangeEnd')) $('exportRangeEnd').value = String(Math.min(60, Number(dur.toFixed(1))));
+  if ($('exportScope')) {
+    $('exportScope').value = forcedScope || (dur > 65 ? 'parts' : 'all');
+  }
+  renderExportPartsUI();
+
+  $('exportProgressBox').classList.add('hidden');
+  $('btnStartExport').disabled = false;
+  $('modalExport').classList.remove('hidden');
+}
+
+$('btnExport').addEventListener('click', () => openExportModal(null));
+
+$('btnStartExport').addEventListener('click', async () => {
+  const dur = store.getTotalDuration();
+  const quality = $('exportQuality').value;
+  const fps = Number($('exportFps').value) || 30;
+  const mode = $('exportMode')?.value || 'gpu_ffmpeg';
+  const gpuWorkers = Number($('exportGpuWorkers')?.value) || 5;
+  const scope = $('exportScope')?.value || 'all';
+  const autoPartText = $('exportAutoPartText')?.checked !== false;
+
+  const globalSpeed = Math.max(0.25, Math.min(4, Number($('exportGlobalSpeed')?.value) || 1));
+
+  // Build list of export tasks based on chosen Part/Clip/Range scope + each Part's custom speed!
+  const tasks = [];
+  if (scope === 'multiparts') {
+    const checked = [...($('exportMultiPartList')?.querySelectorAll('input[type="checkbox"]:checked') || [])];
+    if (checked.length === 0) {
+      return showToast('Hãy tích chọn ít nhất 1 ô Part AI để xuất!', 'error');
+    }
+    for (const cb of checked) {
+      const idx = Number(cb.value);
+      const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
+      tasks.push({
+        start: Number(cb.dataset.start),
+        end: Number(cb.dataset.end),
+        speed: Math.max(0.25, Math.min(4, cardSpd)),
+        partLabel: `Part${idx}`,
+        overridePartText: autoPartText ? `PART ${idx}` : ''
+      });
+    }
+  } else if (scope === 'parts') {
+    const checked = [...($('exportPartList')?.querySelectorAll('input[type="checkbox"]:checked') || [])];
+    if (checked.length === 0) {
+      return showToast('Hãy tích chọn ít nhất 1 Part để xuất!', 'error');
+    }
+    for (const cb of checked) {
+      const idx = Number(cb.value);
+      const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
+      tasks.push({
+        start: Number(cb.dataset.start),
+        end: Number(cb.dataset.end),
+        speed: Math.max(0.25, Math.min(4, cardSpd)),
+        partLabel: `Part${idx}`,
+        overridePartText: autoPartText ? `PART ${idx}` : ''
+      });
+    }
+  } else if (scope === 'clips') {
+    const checked = [...($('exportClipList')?.querySelectorAll('input[type="checkbox"]:checked') || [])];
+    if (checked.length === 0) {
+      return showToast('Hãy tích chọn ít nhất 1 Clip để xuất!', 'error');
+    }
+    for (const cb of checked) {
+      const idx = Number(cb.value);
+      const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
+      tasks.push({
+        start: Number(cb.dataset.start),
+        end: Number(cb.dataset.end),
+        speed: Math.max(0.25, Math.min(4, cardSpd)),
+        partLabel: `Part${idx}`,
+        overridePartText: autoPartText ? `PART ${idx}` : ''
+      });
+    }
+  } else if (scope === 'range') {
+    const s = Math.max(0, Number($('exportRangeStart')?.value) || 0);
+    const e = Math.min(dur, Number($('exportRangeEnd')?.value) || dur);
+    if (e - s < 0.2) {
+      return showToast('Khoảng thời gian xuất không hợp lệ (Đến phải lớn hơn Từ).', 'error');
+    }
+    tasks.push({ start: s, end: e, speed: globalSpeed, partLabel: `${Math.round(s)}s-${Math.round(e)}s`, overridePartText: '' });
+  } else {
+    tasks.push({ start: 0, end: dur, speed: globalSpeed, partLabel: '', overridePartText: '' });
+  }
+
+  $('btnStartExport').disabled = true;
+  $('exportProgressBox').classList.remove('hidden');
+  $('exportProgressFill').style.width = '0%';
+  $('exportProgressPct').textContent = '0%';
+
+  try {
+    let lastResult = null;
+    for (let i = 0; i < tasks.length; i++) {
+      const tk = tasks[i];
+      const spdTag = Math.abs(tk.speed - 1) > 0.005 ? ` ${tk.speed}x` : '';
+      const prefix = tasks.length > 1 ? `[${tk.partLabel}${spdTag} (${i + 1}/${tasks.length})] ` : (tk.partLabel ? `[${tk.partLabel}${spdTag}] ` : '');
+      $('exportProgressLabel').textContent = `${prefix}Đang khởi động FFmpeg GPU (${gpuWorkers} luồng NVENC + ASS)...`;
+
+      lastResult = await exporter.exportVideo({
+        quality,
+        fps,
+        mode,
+        gpuWorkers,
+        exportStart: tk.start,
+        exportEnd: tk.end,
+        exportSpeed: tk.speed,
+        partLabel: tk.partLabel,
+        overridePartText: tk.overridePartText,
+        onProgress: (pct, elapsed, total, statusText) => {
+          const overallPct = (i + pct) / tasks.length;
+          const p = Math.round(overallPct * 100);
+          $('exportProgressFill').style.width = `${p}%`;
+          $('exportProgressPct').textContent = `${p}%`;
+          $('exportProgressLabel').textContent = `${prefix}${statusText || `Đang render ${elapsed.toFixed(1)}s / ${total.toFixed(1)}s...`}`;
+        }
+      });
+      if (tasks.length > 1) {
+        showToast(`Đã xuất xong ${lastResult.filename} (${lastResult.sizeMB} MB)!`, 'success');
+      }
+    }
+    if (tasks.length === 1 && lastResult) {
+      showToast(`Xuất xong ${lastResult.filename} (${lastResult.sizeMB} MB • ${lastResult.format})!`, 'success');
+    } else if (tasks.length > 1) {
+      showToast(`Đã xuất xong toàn bộ ${tasks.length} Part đã chọn!`, 'success');
+    }
+    $('modalExport').classList.add('hidden');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    $('btnStartExport').disabled = false;
+  }
+});
+
+$('btnCancelExport').addEventListener('click', () => {
+  exporter.cancel();
+});
+
+// Generic modal close
+document.querySelectorAll('[data-close]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const id = btn.dataset.close;
+    if (id === 'modalExport') exporter.cancel();
+    $(id).classList.add('hidden');
+  });
+});
+
+// ---------------- KEYBOARD SHORTCUTS ----------------
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+  if (e.key === 'Escape') {
+    const openModal = document.querySelector('.modal-backdrop:not(.hidden)');
+    if (openModal) {
+      if (openModal.id === 'modalExport') exporter.cancel();
+      openModal.classList.add('hidden');
+      return;
+    }
+  }
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) {
+    e.preventDefault();
+    store.undo();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) {
+    e.preventDefault();
+    store.redo();
+    return;
+  }
+  if (typing) return;
+
+  if (e.code === 'Space') {
+    e.preventDefault();
+    engine.togglePlay();
+  } else if (e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    doSplit();
+  } else if (e.key.toLowerCase() === 'q') {
+    e.preventDefault();
+    doTrimLeft();
+  } else if (e.key.toLowerCase() === 'w') {
+    e.preventDefault();
+    doTrimRight();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+    e.preventDefault();
+    doDuplicate();
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault();
+    doDeleteSelected();
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    engine.seek(store.currentTime - 0.1);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    engine.seek(store.currentTime + 0.1);
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    engine.seek(0);
+  }
+});
+
+// ---------------- FORM 4:3 VIRAL TEMPLATE CONTROLS ----------------
+function renderTemplateControls() {
+  const tpl = store.project.template;
+  if (!tpl) return;
+
+  const pill = $('btnToggleTemplate');
+  if (pill) {
+    pill.classList.toggle('active', Boolean(tpl.enabled));
+    $('tplPillState').textContent = tpl.enabled ? 'BẬT' : 'TẮT';
+  }
+  if ($('tplEnabled')) $('tplEnabled').checked = Boolean(tpl.enabled);
+  if ($('tplTitleFont')) $('tplTitleFont').value = tpl.titleFont || 'Anton';
+  if ($('tplTitleStyle')) $('tplTitleStyle').value = tpl.titleStyle || 'viral_red_outline';
+  if ($('tplPartStyle')) $('tplPartStyle').value = tpl.partStyle || 'underline';
+  if ($('tplTitleTop') && document.activeElement !== $('tplTitleTop')) $('tplTitleTop').value = tpl.titleTop || '';
+  if ($('tplTitleBottom') && document.activeElement !== $('tplTitleBottom')) $('tplTitleBottom').value = tpl.titleBottom || '';
+  if ($('tplTitleTopColor')) $('tplTitleTopColor').value = tpl.titleTopColor || '#ffffff';
+  if ($('tplPartText') && document.activeElement !== $('tplPartText')) $('tplPartText').value = tpl.partText || '';
+  if ($('tplWatermark') && document.activeElement !== $('tplWatermark')) $('tplWatermark').value = tpl.watermark || '';
+  if ($('tplAccentColor')) $('tplAccentColor').value = tpl.accentColor || '#f02229';
+  const hiColor = (tpl.highlightColor || tpl.accentColor || '#f02229').toLowerCase();
+  if ($('tplHighlightColor')) $('tplHighlightColor').value = hiColor;
+  document.querySelectorAll('#highlightColorSwatches .swatch-btn').forEach((btn) => {
+    btn.classList.toggle('active', (btn.dataset.hicolor || '').toLowerCase() === hiColor);
+  });
+  if ($('tplBgColor')) $('tplBgColor').value = tpl.bgColor || '#09090b';
+  if ($('tplTitleScale')) {
+    $('tplTitleScale').value = tpl.titleScale ?? 1;
+    $('valTplScale').textContent = `${Math.round((tpl.titleScale ?? 1) * 100)}%`;
+  }
+  if ($('tplBoxOffsetY')) {
+    $('tplBoxOffsetY').value = tpl.boxOffsetY ?? 0;
+    $('valTplOffsetY').textContent = `${tpl.boxOffsetY ?? 0}%`;
+  }
+  if ($('tplUnderline')) $('tplUnderline').checked = tpl.showPartUnderline !== false;
+}
+
+function bindTemplateControls() {
+  const updateTpl = (mut, withUndo = false) => {
+    if (withUndo) store.pushUndo();
+    mut(store.project.template);
+    engine.renderCurrentFrame();
+    renderTemplateControls();
+  };
+
+  $('btnToggleTemplate').addEventListener('click', () => {
+    updateTpl((t) => {
+      t.enabled = !t.enabled;
+      if (t.enabled) store.project.aspectRatio = '9:16';
+    }, true);
+    store.emit('template');
+    showToast(store.project.template.enabled ? 'Đã BẬT Form 4:3 Viral mặc định' : 'Đã TẮT Form 4:3 (hiển thị toàn khung)');
+  });
+
+  $('tplEnabled').addEventListener('change', (e) => {
+    updateTpl((t) => {
+      t.enabled = e.target.checked;
+      if (t.enabled) store.project.aspectRatio = '9:16';
+    }, true);
+    store.emit('template');
+  });
+
+  $('btnTplImportVideo').addEventListener('click', () => $('fileInput').click());
+  $('tplTitleFont')?.addEventListener('change', async (e) => {
+    const fontName = e.target.value;
+    updateTpl((t) => { t.titleFont = fontName; }, true);
+    try {
+      await document.fonts?.load(`900 48px "${fontName}"`);
+      engine.renderCurrentFrame();
+    } catch { /* fallback ready */ }
+  });
+  $('tplTitleStyle')?.addEventListener('change', (e) => updateTpl((t) => {
+    t.titleStyle = e.target.value;
+    if (e.target.value === 'yellow_red_3d') {
+      t.titleTopColor = '#ffd400';
+      t.accentColor = '#ffd400';
+    } else if (e.target.value === 'tall_white_outline' || e.target.value === 'white_black_stroke') {
+      t.titleTopColor = '#ffffff';
+      t.accentColor = '#ffffff';
+    } else if (e.target.value === 'viral_red_outline') {
+      t.titleTopColor = '#ffffff';
+      t.accentColor = '#f02229';
+    }
+  }, true));
+  $('tplPartStyle')?.addEventListener('change', (e) => updateTpl((t) => {
+    t.partStyle = e.target.value;
+    t.showPartUnderline = e.target.value === 'underline';
+  }, true));
+  $('tplTitleTop').addEventListener('input', (e) => updateTpl((t) => { t.titleTop = e.target.value; }));
+  $('tplTitleBottom').addEventListener('input', (e) => updateTpl((t) => { t.titleBottom = e.target.value; }));
+  $('tplTitleTopColor')?.addEventListener('input', (e) => updateTpl((t) => { t.titleTopColor = e.target.value; }));
+  $('tplPartText').addEventListener('input', (e) => updateTpl((t) => { t.partText = e.target.value; }));
+  $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => { t.watermark = e.target.value; }));
+  $('tplAccentColor').addEventListener('input', (e) => updateTpl((t) => { t.accentColor = e.target.value; }));
+  $('tplHighlightColor')?.addEventListener('input', (e) => updateTpl((t) => { t.highlightColor = e.target.value; }));
+  $('highlightColorSwatches')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-hicolor]');
+    if (!btn) return;
+    const color = btn.dataset.hicolor;
+    updateTpl((t) => { t.highlightColor = color; }, true);
+  });
+  $('tplBgColor').addEventListener('input', (e) => updateTpl((t) => { t.bgColor = e.target.value; }));
+  $('tplTitleScale').addEventListener('input', (e) => updateTpl((t) => { t.titleScale = Number(e.target.value); }));
+  $('tplBoxOffsetY').addEventListener('input', (e) => updateTpl((t) => { t.boxOffsetY = Number(e.target.value); }));
+  $('tplUnderline').addEventListener('change', (e) => updateTpl((t) => { t.showPartUnderline = e.target.checked; }, true));
+
+  $('btnTplReset').addEventListener('click', () => {
+    store.pushUndo();
+    store.project.template = createDefaultTemplate();
+    store.project.aspectRatio = '9:16';
+    store.emit('template');
+    showToast('Đã khôi phục Form 4:3 về mẫu gốc!');
+  });
+
+  // ---- TEMPLATE PRESET LIBRARY + AUTO TEMPLATE FROM IMAGE/PROMPT ----
+  const CUSTOM_TPL_KEY = 'promptcut_custom_templates_v1';
+  const loadCustomTemplates = () => {
+    try { return JSON.parse(localStorage.getItem(CUSTOM_TPL_KEY) || '[]'); } catch { return []; }
+  };
+  const saveCustomTemplates = (list) => {
+    try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  };
+
+  function applyTemplatePreset(preset) {
+    if (!preset?.template) return;
+    store.pushUndo();
+    store.project.template = { ...createDefaultTemplate(), ...structuredClone(preset.template) };
+    store.project.aspectRatio = '9:16';
+    if (preset.fitMode) {
+      store.project.globalFitMode = preset.fitMode;
+      for (const c of store.project.videoClips) c.fitMode = preset.fitMode;
+    }
+    if (preset.subtitleStyle) {
+      if ($('subDefaultStyle')) $('subDefaultStyle').value = preset.subtitleStyle;
+      applyStyleToAllSubtitles({ style: preset.subtitleStyle });
+    }
+    store.emit('template');
+    showToast(`Đã áp dụng Template "${preset.name}"!`, 'success');
+  }
+
+  function renderTemplatePresetList() {
+    const el = $('templatePresetList');
+    if (!el) return;
+    const customs = loadCustomTemplates();
+    const all = [...BUILTIN_TEMPLATES, ...customs];
+    el.innerHTML = '';
+    for (const preset of all) {
+      const isCustom = customs.some((c) => c.id === preset.id);
+      const row = document.createElement('div');
+      row.className = 'tpl-preset-btn';
+      row.innerHTML = `<span>${escapeHtml(preset.name)}</span>${isCustom ? '<button type="button" class="tpl-preset-del" title="Xóa mẫu">✕</button>' : ''}`;
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.tpl-preset-del')) {
+          const next = loadCustomTemplates().filter((c) => c.id !== preset.id);
+          saveCustomTemplates(next);
+          renderTemplatePresetList();
+          showToast('Đã xóa mẫu Template.');
+          return;
+        }
+        applyTemplatePreset(preset);
+      });
+      el.appendChild(row);
+    }
+  }
+  renderTemplatePresetList();
+
+  $('btnSaveCustomTpl')?.addEventListener('click', () => {
+    const list = loadCustomTemplates();
+    const defaultName = `⭐ Mẫu #${list.length + 1} (${(store.project.template.titleTop || 'Custom').slice(0, 18)})`;
+    const name = window.prompt('Đặt tên cho Template này:', defaultName);
+    if (!name || !name.trim()) return;
+    list.push({
+      id: nextId('tpl'),
+      name: name.trim(),
+      fitMode: store.project.globalFitMode,
+      subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
+      template: structuredClone(store.project.template)
+    });
+    saveCustomTemplates(list);
+    renderTemplatePresetList();
+    showToast(`Đã lưu Template "${name.trim()}"!`, 'success');
+  });
+
+  let pendingSampleImage = null; // { base64, mime, dataUrl }
+  const setSampleFile = async (file) => {
+    if (!file || !file.type.startsWith('image/')) return showToast('Hãy chọn file ảnh mẫu (JPG, PNG, WEBP).', 'error');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.split(',')[1] || '';
+      pendingSampleImage = { base64, mime: file.type || 'image/jpeg', dataUrl };
+      if ($('tplSamplePreviewImg')) $('tplSamplePreviewImg').src = dataUrl;
+      $('tplSamplePreviewWrap')?.classList.remove('hidden');
+      showToast('Đã nạp ảnh mẫu — bấm "✨ Đổi Template" để tự động phân tích!', 'success');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  $('btnPickTplSample')?.addEventListener('click', () => $('tplSampleImgInput')?.click());
+  $('tplSampleImgInput')?.addEventListener('change', (e) => {
+    if (e.target.files?.[0]) setSampleFile(e.target.files[0]);
+    e.target.value = '';
+  });
+  $('btnClearTplSample')?.addEventListener('click', () => {
+    pendingSampleImage = null;
+    $('tplSamplePreviewWrap')?.classList.add('hidden');
+  });
+  const tplDrop = $('tplSampleDropZone');
+  if (tplDrop) {
+    tplDrop.addEventListener('dragover', (e) => { e.preventDefault(); tplDrop.classList.add('dragover'); });
+    tplDrop.addEventListener('dragleave', () => tplDrop.classList.remove('dragover'));
+    tplDrop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      tplDrop.classList.remove('dragover');
+      if (e.dataTransfer?.files?.[0]) setSampleFile(e.dataTransfer.files[0]);
+    });
+  }
+
+  // Offline smart fallback if user creates template by prompt/image without API key
+  function buildOfflineTemplateFromPrompt(rawText) {
+    const p = String(rawText || '').toLowerCase();
+    const tpl = structuredClone(store.project.template);
+    let fitMode = store.project.globalFitMode;
+    let subtitleStyle = $('subDefaultStyle')?.value || 'viral_red';
+
+    if (p.includes('blur') || p.includes('mờ')) {
+      fitMode = 'blur_bg';
+      tpl.outerBlur = true;
+    } else if (p.includes('contain') || p.includes('vừa khung')) {
+      fitMode = 'contain';
+      tpl.outerBlur = false;
+    }
+    if (p.includes('hộp trắng') || p.includes('white box') || p.includes('hình 1')) {
+      tpl.partStyle = 'white_box';
+      tpl.titleStyle = 'white_black_stroke';
+      tpl.accentColor = '#ffffff';
+    } else if (p.includes('viên thuốc') || p.includes('pill') || p.includes('hình 2')) {
+      tpl.partStyle = 'pill_outline';
+      tpl.titleStyle = 'white_black_stroke';
+      tpl.accentColor = '#ffffff';
+    } else if (p.includes('gạch chân') || p.includes('đỏ đen')) {
+      tpl.partStyle = 'underline';
+      tpl.titleStyle = 'viral_red_outline';
+      tpl.accentColor = '#f02229';
+    }
+    if (p.includes('vàng') || p.includes('yellow')) {
+      tpl.highlightColor = '#ffe600';
+      subtitleStyle = 'capcut_yellow';
+    } else if (p.includes('xanh dương') || p.includes('cyan') || p.includes('xanh')) {
+      tpl.highlightColor = '#00e5ff';
+    } else if (p.includes('xanh lá') || p.includes('green')) {
+      tpl.highlightColor = '#22c55e';
+    } else if (p.includes('tím') || p.includes('purple')) {
+      tpl.highlightColor = '#c084fc';
+    } else if (p.includes('đỏ') || p.includes('red')) {
+      tpl.highlightColor = '#f02229';
+    }
+    return { name: 'Template Tự Động', fitMode, subtitleStyle, template: tpl };
+  }
+
+  $('btnAutoTemplate')?.addEventListener('click', async () => {
+    const promptTxt = ($('tplAiPrompt')?.value || '').trim();
+    if (!pendingSampleImage && !promptTxt) {
+      return showToast('Hãy gửi ảnh mẫu hoặc nhập mô tả kiểu Template muốn tạo!', 'error');
+    }
+
+    const btn = $('btnAutoTemplate');
+    const lbl = btn.querySelector('.btn-ai-label');
+    const sp = btn.querySelector('.spinner');
+    btn.disabled = true;
+    if (lbl) lbl.textContent = 'Đang tạo...';
+    sp?.classList.remove('hidden');
+
+    try {
+      let preset;
+      if (store.apiConfig.apiKey) {
+        const res = await fetch('/api/ai/template', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            apiKey: store.apiConfig.apiKey,
+            provider: store.apiConfig.provider,
+            baseUrl: store.apiConfig.baseUrl,
+            imageBase64: pendingSampleImage?.base64 || '',
+            imageMime: pendingSampleImage?.mime || 'image/jpeg',
+            prompt: promptTxt
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Lỗi tạo Template (${res.status})`);
+        preset = {
+          id: nextId('tpl'),
+          name: `🤖 ${data.name || 'Template AI'}`,
+          fitMode: data.fitMode || 'blur_bg',
+          subtitleStyle: data.subtitleStyle || 'viral_red',
+          template: data.template
+        };
+      } else {
+        preset = { id: nextId('tpl'), ...buildOfflineTemplateFromPrompt(promptTxt) };
+      }
+
+      applyTemplatePreset(preset);
+      // Save automatically into custom template library so user can reuse it anytime!
+      const customs = loadCustomTemplates();
+      customs.unshift(preset);
+      saveCustomTemplates(customs.slice(0, 15));
+      renderTemplatePresetList();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      if (lbl) lbl.textContent = '✨ Đổi Template';
+      sp?.classList.add('hidden');
+    }
+  });
+}
+
+// ---------------- CAPCUT-STYLE PREVIEW ZOOM, PAN, SAFE-ZONE & FULLSCREEN ----------------
+let previewZoomMode = 'fit'; // 'fit' | numeric scale (0.5 .. 2.0)
+let previewPanX = 0;
+let previewPanY = 0;
+
+function updatePreviewViewportSize() {
+  const stage = $('previewStage');
+  const wrap = $('canvasWrapper');
+  if (!stage || !wrap) return;
+  const spec = ASPECT_RATIOS[store.project.aspectRatio] || ASPECT_RATIOS['9:16'];
+  const ratio = spec.width / spec.height;
+  const availW = Math.max(120, stage.clientWidth - 28);
+  const availH = Math.max(120, stage.clientHeight - 28);
+
+  let fitW = availW;
+  let fitH = fitW / ratio;
+  if (fitH > availH) {
+    fitH = availH;
+    fitW = fitH * ratio;
+  }
+
+  let scale = 1;
+  if (previewZoomMode === 'fit') {
+    previewPanX = 0;
+    previewPanY = 0;
+    scale = 1;
+  } else {
+    scale = Number(previewZoomMode) || 1;
+  }
+
+  wrap.style.width = `${Math.round(fitW)}px`;
+  wrap.style.height = `${Math.round(fitH)}px`;
+  wrap.style.transform = `translate(${previewPanX}px, ${previewPanY}px) scale(${scale})`;
+  stage.classList.toggle('can-pan', scale > 1.01);
+}
+
+function setPreviewZoom(nextMode) {
+  previewZoomMode = nextMode;
+  if (nextMode === 'fit') {
+    previewPanX = 0;
+    previewPanY = 0;
+  }
+  const sel = $('previewZoomSelect');
+  if (sel) {
+    const valStr = String(nextMode);
+    if ([...sel.options].some((o) => o.value === valStr)) {
+      sel.value = valStr;
+    } else {
+      // Snap display to nearest option or add custom label cleanly
+      const opt = [...sel.options].find((o) => o.dataset.custom);
+      const pct = `${Math.round(Number(nextMode) * 100)}%`;
+      if (opt) {
+        opt.value = valStr;
+        opt.textContent = pct;
+        sel.value = valStr;
+      } else {
+        const o = document.createElement('option');
+        o.value = valStr;
+        o.textContent = pct;
+        o.dataset.custom = '1';
+        sel.appendChild(o);
+        sel.value = valStr;
+      }
+    }
+  }
+  updatePreviewViewportSize();
+}
+
+function bindPreviewControls() {
+  const stage = $('previewStage');
+  if (stage && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => updatePreviewViewportSize()).observe(stage);
+  }
+  window.addEventListener('resize', updatePreviewViewportSize);
+
+  $('previewZoomSelect')?.addEventListener('change', (e) => {
+    setPreviewZoom(e.target.value === 'fit' ? 'fit' : Number(e.target.value));
+  });
+
+  const zoomSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
+  $('btnPreviewZoomIn')?.addEventListener('click', () => {
+    const cur = previewZoomMode === 'fit' ? 1 : Number(previewZoomMode);
+    const next = zoomSteps.find((z) => z > cur + 0.01) || 2;
+    setPreviewZoom(next);
+  });
+  $('btnPreviewZoomOut')?.addEventListener('click', () => {
+    const cur = previewZoomMode === 'fit' ? 1 : Number(previewZoomMode);
+    const prev = [...zoomSteps].reverse().find((z) => z < cur - 0.01) || 0.5;
+    setPreviewZoom(prev);
+  });
+
+  // Mouse wheel over preview stage zooms smoothly!
+  stage?.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const cur = previewZoomMode === 'fit' ? 1 : Number(previewZoomMode);
+    const next = Math.max(0.35, Math.min(2.5, Number((cur * (e.deltaY < 0 ? 1.12 : 0.89)).toFixed(2))));
+    setPreviewZoom(next);
+  }, { passive: false });
+
+  // Double-click preview stage resets back to Fit
+  stage?.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button')) return;
+    setPreviewZoom('fit');
+  });
+
+  // Drag to pan when zoomed in
+  let panDrag = null;
+  stage?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    const scale = previewZoomMode === 'fit' ? 1 : Number(previewZoomMode);
+    if (scale <= 1.01) return;
+    panDrag = { sx: e.clientX, sy: e.clientY, ox: previewPanX, oy: previewPanY };
+    stage.classList.add('panning');
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!panDrag) return;
+    previewPanX = panDrag.ox + (e.clientX - panDrag.sx);
+    previewPanY = panDrag.oy + (e.clientY - panDrag.sy);
+    updatePreviewViewportSize();
+  });
+  window.addEventListener('pointerup', () => {
+    if (!panDrag) return;
+    panDrag = null;
+    stage?.classList.remove('panning');
+  });
+
+  // TikTok Safe-Zone overlay toggle
+  $('btnToggleSafeZone')?.addEventListener('click', () => {
+    const ov = $('tiktokSafeOverlay');
+    if (!ov) return;
+    const nowOn = ov.classList.toggle('hidden') === false;
+    $('btnToggleSafeZone').classList.toggle('active', nowOn);
+    showToast(nowOn ? 'Đã bật khung an toàn TikTok (chỉ hiển thị xem trước)' : 'Đã tắt khung an toàn TikTok');
+  });
+
+  // Fullscreen toggle
+  $('btnPreviewFullscreen')?.addEventListener('click', () => {
+    const panel = $('previewPanel');
+    if (!panel) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      panel.requestFullscreen?.().catch(() => {});
+    }
+  });
+}
+
+// Boot
+initPresetGrids();
+bindPreviewControls();
+bindMultiPartAiCutter();
+bindBgmControls();
+bindVideoInspector();
+bindSubtitleControls();
+bindTemplateControls();
+renderAll('init');
+// Re-render canvas once Google Fonts (Anton, Bebas Neue...) finish loading
+document.fonts?.ready?.then(() => engine.renderCurrentFrame());

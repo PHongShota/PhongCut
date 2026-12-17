@@ -1,0 +1,10 @@
+{
+  "name": "promptcut-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PromptCut Studio — CapCut-style AI Prompt Auto Video Editor",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

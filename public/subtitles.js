@@ -1,0 +1,721 @@
+import { store, createTextClip } from './state.js';
+
+// Encode Float32 mono PCM samples into a compact 16-bit WAV Uint8Array
+function encodeWavMono16(samples, sampleRate) {
+  const numSamples = samples.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+  return new Uint8Array(buffer);
+}
+
+function uint8ToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, slice);
+  }
+  return btoa(binary);
+}
+
+const mediaDecodedAudioCache = new Map(); // mediaId -> AudioBuffer
+
+// Extracts the current timeline's speech tracks into a 16kHz mono Float32 PCM array (speech-grade precision)
+async function renderTimelineMonoAudio() {
+  const totalDuration = store.getTotalDuration();
+  if (totalDuration <= 0.1) {
+    throw new Error('Timeline đang trống, hãy thêm video hoặc audio trước.');
+  }
+
+  const targetRate = 16000;
+  const maxDuration = Math.min(totalDuration, 900); // supports up to 15 minutes cleanly
+  const offlineCtx = new OfflineAudioContext(1, Math.ceil(maxDuration * targetRate), targetRate);
+
+  async function decodeMedia(media) {
+    if (!media) return null;
+    if (mediaDecodedAudioCache.has(media.id)) return mediaDecodedAudioCache.get(media.id);
+    try {
+      const arrayBuf = media.blob ? await media.blob.arrayBuffer() : await (await fetch(media.url)).arrayBuffer();
+      const audioBuf = await offlineCtx.decodeAudioData(arrayBuf.slice(0));
+      mediaDecodedAudioCache.set(media.id, audioBuf);
+      return audioBuf;
+    } catch {
+      mediaDecodedAudioCache.set(media.id, null);
+      return null;
+    }
+  }
+
+  let videoScheduled = 0;
+  const computedVideos = store.getComputedVideoClips();
+  for (const { clip, start, duration } of computedVideos) {
+    if (clip.muted || clip.volume <= 0.01) continue;
+    if (start >= maxDuration) break;
+    const media = store.getMediaById(clip.mediaId);
+    if (!media || media.kind !== 'video') continue;
+    const buf = await decodeMedia(media);
+    if (!buf) continue;
+
+    const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+    const src = offlineCtx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = speed;
+    const gain = offlineCtx.createGain();
+    gain.gain.value = Math.min(2, clip.volume ?? 1);
+    src.connect(gain).connect(offlineCtx.destination);
+
+    const srcOffset = Math.max(0, Math.min(clip.trimStart, buf.duration - 0.05));
+    const maxPlayOut = Math.max(0.05, (buf.duration - srcOffset) / speed);
+    // AudioBufferSourceNode.start(when, offset, duration) takes OUTPUT duration!
+    const playOutDur = Math.max(0.05, Math.min(duration, maxPlayOut, maxDuration - start));
+    src.start(start, srcOffset, playOutDur);
+    videoScheduled += 1;
+  }
+
+  let audioScheduled = 0;
+  for (const aClip of store.project.audioClips) {
+    if (aClip.muted || aClip.volume <= 0.01) continue;
+    // Skip background music when video clips already carry spoken dialogue so BGM doesn't ruin speech sync!
+    if (aClip.isBgm && videoScheduled > 0) continue;
+    if (aClip.start >= maxDuration) continue;
+    const media = store.getMediaById(aClip.mediaId);
+    const buf = await decodeMedia(media);
+    if (!buf) continue;
+
+    const src = offlineCtx.createBufferSource();
+    src.buffer = buf;
+    const gain = offlineCtx.createGain();
+    gain.gain.value = Math.min(2, aClip.volume ?? 0.8);
+    src.connect(gain).connect(offlineCtx.destination);
+
+    const srcOffset = Math.max(0, Math.min(aClip.trimStart || 0, buf.duration - 0.05));
+    const playDur = Math.max(0.05, Math.min(aClip.duration, buf.duration - srcOffset, maxDuration - aClip.start));
+    src.start(aClip.start, srcOffset, playDur);
+    audioScheduled += 1;
+  }
+
+  if (videoScheduled + audioScheduled === 0) {
+    throw new Error('Không tìm thấy âm thanh trong video (video có thể không có tiếng hoặc đang bị tắt tiếng).');
+  }
+
+  const rendered = await offlineCtx.startRendering();
+  return {
+    samples: rendered.getChannelData(0),
+    sampleRate: targetRate,
+    durationSec: maxDuration
+  };
+}
+
+// Compute 20ms RMS energy envelope for voice-activity detection & silence boundary splitting
+function computeRmsEnvelope(samples, sampleRate, frameSec = 0.02) {
+  const frameLen = Math.max(1, Math.floor(sampleRate * frameSec));
+  const numFrames = Math.ceil(samples.length / frameLen);
+  const rms = new Float32Array(numFrames);
+  let peak = 0;
+  for (let i = 0; i < numFrames; i++) {
+    const s0 = i * frameLen;
+    const s1 = Math.min(samples.length, s0 + frameLen);
+    let sumSq = 0;
+    for (let j = s0; j < s1; j++) {
+      const v = samples[j];
+      sumSq += v * v;
+    }
+    const val = Math.sqrt(sumSq / Math.max(1, s1 - s0));
+    rms[i] = val;
+    if (val > peak) peak = val;
+  }
+  return { rms, peak, frameSec };
+}
+
+// Split long audio into ~18-second chunks at actual silence valleys (never cutting mid-word, eliminating Gemini timestamp drift!)
+function computeSilenceAwareChunks(samples, sampleRate, durationSec, targetChunkSec = 18) {
+  if (durationSec <= targetChunkSec + 4) {
+    return [{ startSec: 0, endSec: durationSec }];
+  }
+  const { rms, frameSec } = computeRmsEnvelope(samples, sampleRate, 0.02);
+  const chunks = [];
+  let cursor = 0;
+
+  while (cursor < durationSec - 0.25) {
+    const remaining = durationSec - cursor;
+    if (remaining <= targetChunkSec + 4) {
+      chunks.push({ startSec: cursor, endSec: durationSec });
+      break;
+    }
+
+    // Search for the quietest 60ms valley between [cursor + 14s, cursor + 22s]
+    const searchStart = Math.max(cursor + 12, cursor + targetChunkSec - 4);
+    const searchEnd = Math.min(durationSec - 1, cursor + targetChunkSec + 4);
+    const fStart = Math.floor(searchStart / frameSec);
+    const fEnd = Math.min(rms.length - 2, Math.ceil(searchEnd / frameSec));
+
+    let bestFrame = Math.floor((cursor + targetChunkSec) / frameSec);
+    let bestEnergy = Infinity;
+    for (let f = fStart; f <= fEnd; f++) {
+      const avg3 = (rms[Math.max(0, f - 1)] + rms[f] + rms[Math.min(rms.length - 1, f + 1)]) / 3;
+      if (avg3 < bestEnergy) {
+        bestEnergy = avg3;
+        bestFrame = f;
+      }
+    }
+
+    const splitSec = Math.min(durationSec, Math.max(cursor + 5, Number((bestFrame * frameSec).toFixed(2))));
+    chunks.push({ startSec: cursor, endSec: splitSec });
+    cursor = splitSec;
+  }
+
+  return chunks;
+}
+
+// Calibrate Gemini subtitle timestamps against actual PCM speech onset/offset so subtitles never lag behind voice!
+function calibrateChunkSubtitles(items, slice, sampleRate, segDur, exactTimestamps = false) {
+  if (!items || items.length === 0) return [];
+
+  const cleaned = items
+    .map((it) => {
+      const text = String(it.text || '').trim();
+      if (!text) return null;
+      const start = Math.max(0, Math.min(segDur - 0.1, Number(it.start) || 0));
+      const end = Math.max(start + 0.25, Math.min(segDur, Number(it.end ?? start + 1.8)));
+      return {
+        text,
+        start,
+        end,
+        words: Array.isArray(it.words) ? it.words : null
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.start - b.start);
+
+  if (cleaned.length === 0) return [];
+
+  // OpenAI Whisper word-level timestamps are already forced-aligned; just apply tiny visual lead-in
+  if (exactTimestamps) {
+    return cleaned.map((it) => ({
+      ...it,
+      start: Math.max(0, Number((it.start - 0.04).toFixed(2))),
+      end: Number(it.end.toFixed(2))
+    }));
+  }
+
+  // Analyze actual speech envelope in this chunk
+  const { rms, peak, frameSec } = computeRmsEnvelope(slice, sampleRate, 0.02);
+  let firstSpeech = 0;
+  let lastSpeech = segDur;
+  let foundSpeech = false;
+
+  if (peak > 0.008) {
+    const threshold = Math.max(0.008, peak * 0.11);
+    for (let i = 0; i < rms.length; i++) {
+      if (rms[i] >= threshold) {
+        firstSpeech = Math.max(0, i * frameSec - 0.04);
+        foundSpeech = true;
+        break;
+      }
+    }
+    for (let i = rms.length - 1; i >= 0; i--) {
+      if (rms[i] >= threshold) {
+        lastSpeech = Math.min(segDur, (i + 1) * frameSec + 0.06);
+        break;
+      }
+    }
+  }
+
+  const predFirst = cleaned[0].start;
+  const predLast = cleaned[cleaned.length - 1].end;
+  const predSpan = predLast - predFirst;
+  const actualSpan = lastSpeech - firstSpeech;
+
+  let scale = 1;
+  let shift = 0;
+
+  if (foundSpeech && actualSpan > 1.0 && predSpan > 1.0) {
+    const rawScale = actualSpan / predSpan;
+    // Detect systematic Gemini slowdown/lag (predicted timestamps stretched or shifted late)
+    const startsLate = predFirst - firstSpeech > 0.18;
+    const endsLate = predLast - lastSpeech > 0.22;
+    if (startsLate || endsLate || rawScale < 0.94 || rawScale > 1.08) {
+      scale = Math.max(0.76, Math.min(1.12, rawScale));
+      shift = firstSpeech - predFirst * scale;
+      // Clamp shift safely so partial chunks aren't over-shifted
+      shift = Math.max(-1.6, Math.min(0.6, shift));
+    }
+  }
+
+  // Apply calibration + crisp -0.08s visual lead-in so sub appears the instant the speaker speaks
+  const LEAD_IN = 0.08;
+  return cleaned.map((it, idx) => {
+    let s = it.start * scale + shift - LEAD_IN;
+    let e = it.end * scale + shift - LEAD_IN * 0.5;
+    s = Math.max(0, Math.min(segDur - 0.2, s));
+    e = Math.max(s + 0.28, Math.min(segDur, e));
+    // Prevent overlapping with next caption start
+    if (idx < cleaned.length - 1) {
+      const nextS = Math.max(0, cleaned[idx + 1].start * scale + shift - LEAD_IN);
+      if (e > nextS && nextS > s + 0.25) e = nextS;
+    }
+    return {
+      text: it.text,
+      start: Number(s.toFixed(2)),
+      end: Number(e.toFixed(2)),
+      words: null
+    };
+  });
+}
+
+// Keep every caption concise (max ~6-7 words / ~40 chars) so subtitles stay cleanly on 1 line inside 4:3!
+function splitLongSubtitleItems(items, maxWords = 6, maxChars = 38) {
+  const result = [];
+  for (const item of items) {
+    const text = String(item.text || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const words = text.split(' ').filter(Boolean);
+    if (words.length <= maxWords && text.length <= maxChars) {
+      result.push(item);
+      continue;
+    }
+
+    // Split into balanced chunks
+    const chunks = [];
+    let cur = [];
+    let curLen = 0;
+    for (const w of words) {
+      if (cur.length > 0 && (cur.length >= maxWords || curLen + w.length + 1 > maxChars)) {
+        chunks.push(cur);
+        cur = [];
+        curLen = 0;
+      }
+      cur.push(w);
+      curLen += w.length + 1;
+    }
+    if (cur.length > 0) chunks.push(cur);
+
+    // Distribute duration proportionally by character count (or exact Whisper word timestamps if available!)
+    const totalChars = Math.max(1, chunks.reduce((acc, c) => acc + c.join(' ').length, 0));
+    const span = Math.max(0.3, (item.end ?? item.start + 1.5) - item.start);
+    let tCursor = item.start;
+    let wordOffset = 0;
+
+    for (let i = 0; i < chunks.length; i++) {
+      const cWords = chunks[i];
+      const cText = cWords.join(' ');
+      let cStart = tCursor;
+      let cEnd;
+      let subWords = null;
+
+      if (Array.isArray(item.words) && item.words.length === words.length) {
+        subWords = item.words.slice(wordOffset, wordOffset + cWords.length);
+        cStart = subWords[0].start;
+        cEnd = Math.max(cStart + 0.25, subWords[subWords.length - 1].end);
+      } else {
+        const weight = cText.length / totalChars;
+        const segDur = i === chunks.length - 1 ? Math.max(0.25, item.end - cStart) : Math.max(0.25, span * weight);
+        cEnd = Math.min(item.end, cStart + segDur);
+      }
+
+      result.push({
+        text: cText,
+        start: Number(cStart.toFixed(2)),
+        end: Number(Math.max(cStart + 0.25, cEnd).toFixed(2)),
+        words: subWords
+      });
+      tCursor = cEnd;
+      wordOffset += cWords.length;
+    }
+  }
+  return result;
+}
+
+export async function autoGenerateSubtitles({
+  engine = 'faster_whisper',
+  model = 'small.en',
+  language = 'en',
+  style = 'viral_red',
+  position = 'bottom',
+  onProgress
+} = {}) {
+  // Primary mode: local faster-whisper (CTranslate2 Batched, CPU int8, word_timestamps=True) with LIVE streaming progress!
+  if (engine === 'faster_whisper') {
+    if (onProgress) onProgress('Đang tách âm thanh 16kHz từ video...');
+    const { samples, sampleRate } = await renderTimelineMonoAudio();
+    const wavBytes = encodeWavMono16(samples, sampleRate);
+
+    const effectiveModel = language === 'vi' && model.endsWith('.en') ? model.slice(0, -3) : model;
+    if (onProgress) onProgress(`Đang khởi chạy faster-whisper (${effectiveModel} • Batched int8)...`);
+
+    const qs = new URLSearchParams({
+      model: effectiveModel,
+      language,
+      maxWords: '6',
+      maxChars: '36',
+      stream: '1'
+    });
+    const res = await fetch(`/api/whisper/transcribe?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: wavBytes
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `Lỗi faster-whisper (${res.status})`);
+    }
+
+    store.pushUndo();
+    store.project.textClips = store.project.textClips.filter((t) => !t.isSubtitle);
+    store.emit('subtitles');
+
+    const color = style === 'capcut_yellow' ? '#ffe600' : '#ffffff';
+    let totalAdded = 0;
+    let finalNote = '';
+
+    const pushBatch = (items) => {
+      const fitted = splitLongSubtitleItems(items || [], 6, 36);
+      if (fitted.length === 0) return;
+      for (const item of fitted) {
+        const start = Math.max(0, Number(item.start) || 0);
+        const end = Math.max(start + 0.25, Number(item.end) || start + 1.5);
+        store.project.textClips.push(
+          createTextClip({
+            text: item.text,
+            start: Number(start.toFixed(3)),
+            duration: Number((end - start).toFixed(3)),
+            position,
+            style,
+            animation: 'pop',
+            color,
+            isSubtitle: true,
+            words: Array.isArray(item.words) ? item.words : null
+          })
+        );
+        totalAdded += 1;
+      }
+      store.project.textClips.sort((a, b) => a.start - b.start);
+      store.emit('subtitles');
+    };
+
+    const fmtSec = (sec) => {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    };
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch { continue; }
+
+        if (ev.event === 'status') {
+          if (onProgress && ev.message) onProgress(ev.message);
+        } else if (ev.event === 'progress') {
+          if (Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
+            pushBatch(ev.subtitles);
+          }
+          if (onProgress) {
+            onProgress(`⚡ Sub ${ev.percent ?? 0}% • ${fmtSec(ev.timeSec)}/${fmtSec(ev.duration)} (${totalAdded} câu)...`);
+          }
+        } else if (ev.event === 'error') {
+          throw new Error(ev.error || 'Lỗi faster-whisper.');
+        } else if (ev.event === 'done') {
+          finalNote = ev.note || '';
+          if (totalAdded === 0 && Array.isArray(ev.subtitles) && ev.subtitles.length > 0) {
+            pushBatch(ev.subtitles);
+          }
+        }
+      }
+    }
+
+    return {
+      count: totalAdded,
+      note: finalNote || `Đã tạo ${totalAdded} dòng phụ đề karaoke bằng faster-whisper (${effectiveModel} • int8)!`
+    };
+  }
+
+  // Fallback cloud AI mode (Gemini / OpenAI API)
+  const cfg = store.apiConfig;
+  if (!cfg.apiKey || !cfg.apiKey.trim()) {
+    throw new Error('Bạn chưa nhập API Key (Gemini hoặc OpenAI).');
+  }
+
+  if (onProgress) onProgress('Đang tách âm thanh 16kHz & phân tích nhịp nói...');
+  const { samples, sampleRate, durationSec } = await renderTimelineMonoAudio();
+
+  // Split into short ~18s chunks at actual silence valleys to eliminate AI timestamp lag/drift!
+  const chunks = computeSilenceAwareChunks(samples, sampleRate, durationSec, 18);
+  const totalChunks = chunks.length;
+
+  store.pushUndo();
+  store.project.textClips = store.project.textClips.filter((t) => !t.isSubtitle);
+  store.emit('subtitles');
+
+  let totalAdded = 0;
+  let lastNote = '';
+  const color = style === 'capcut_yellow' ? '#ffe600' : '#ffffff';
+
+  for (let c = 0; c < totalChunks; c++) {
+    const { startSec, endSec } = chunks[c];
+    const segDur = endSec - startSec;
+    if (segDur < 0.25) continue;
+
+    if (onProgress) {
+      const pct = Math.round((c / totalChunks) * 100);
+      onProgress(`Đang tạo Sub đoạn ${c + 1}/${totalChunks} (${pct}%)...`);
+    }
+
+    const startIdx = Math.floor(startSec * sampleRate);
+    const endIdx = Math.min(samples.length, Math.ceil(endSec * sampleRate));
+    const slice = samples.subarray(startIdx, endIdx);
+    const wavBytes = encodeWavMono16(slice, sampleRate);
+    const audioBase64 = uint8ToBase64(wavBytes);
+
+    const res = await fetch('/api/ai/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        apiKey: cfg.apiKey,
+        provider: cfg.provider,
+        baseUrl: cfg.baseUrl,
+        language,
+        audioBase64,
+        mimeType: 'audio/wav',
+        durationSec: segDur
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (totalAdded > 0) {
+        return { count: totalAdded, note: `Đã tạo được ${totalAdded} dòng trước khi gặp lỗi: ${data.error || res.status}` };
+      }
+      throw new Error(data.error || `Lỗi nhận diện phụ đề (${res.status})`);
+    }
+
+    const rawItems = Array.isArray(data.subtitles) ? data.subtitles : [];
+    if (data.note) lastNote = data.note;
+
+    const calibrated = calibrateChunkSubtitles(rawItems, slice, sampleRate, segDur, Boolean(data.exactTimestamps));
+    const fitted = splitLongSubtitleItems(calibrated, 6, 38);
+
+    for (const item of fitted) {
+      const absStart = Number((startSec + item.start).toFixed(2));
+      const absDur = Number(Math.max(0.25, item.end - item.start).toFixed(2));
+      const absWords = Array.isArray(item.words)
+        ? item.words.map((w) => ({
+            word: w.word,
+            start: Number((startSec + w.start).toFixed(2)),
+            end: Number((startSec + w.end).toFixed(2))
+          }))
+        : null;
+
+      store.project.textClips.push(
+        createTextClip({
+          text: item.text,
+          start: absStart,
+          duration: absDur,
+          position,
+          style,
+          animation: 'pop',
+          color,
+          isSubtitle: true,
+          words: absWords
+        })
+      );
+      totalAdded += 1;
+    }
+
+    // Live-stream newly created subtitles onto Timeline & Caption List right away!
+    store.project.textClips.sort((a, b) => a.start - b.start);
+    store.emit('subtitles');
+  }
+
+  return { count: totalAdded, note: lastNote };
+}
+
+export function applySubtitleItems(items, { style = 'viral_red', position = 'bottom', animation = 'pop', replaceExisting = true } = {}) {
+  store.pushUndo();
+  if (replaceExisting) {
+    store.project.textClips = store.project.textClips.filter((t) => !t.isSubtitle);
+  }
+  const fitted = splitLongSubtitleItems(
+    items.map((item) => {
+      const start = Math.max(0, Number(item.start) || 0);
+      const end = Math.max(start + 0.3, Number(item.end ?? start + (Number(item.duration) || 2)));
+      return { text: String(item.text || '').trim(), start, end, words: item.words || null };
+    }),
+    7,
+    42
+  );
+  const color = style === 'capcut_yellow' ? '#ffe600' : '#ffffff';
+  for (const item of fitted) {
+    if (!item.text) continue;
+    store.project.textClips.push(
+      createTextClip({
+        text: item.text,
+        start: item.start,
+        duration: Math.max(0.25, item.end - item.start),
+        position,
+        style,
+        animation,
+        color,
+        isSubtitle: true,
+        words: item.words || null
+      })
+    );
+  }
+  store.project.textClips.sort((a, b) => a.start - b.start);
+  store.emit('subtitles');
+}
+
+export function shiftAllSubtitles(deltaSec) {
+  const subs = store.project.textClips.filter((t) => t.isSubtitle);
+  const targets = subs.length ? subs : store.project.textClips;
+  if (targets.length === 0) return 0;
+
+  store.pushUndo();
+  for (const tc of targets) {
+    const newStart = Math.max(0, Number((tc.start + deltaSec).toFixed(2)));
+    const actualDelta = newStart - tc.start;
+    tc.start = newStart;
+    if (Array.isArray(tc.words)) {
+      tc.words = tc.words.map((w) => ({
+        ...w,
+        start: Math.max(0, Number((w.start + actualDelta).toFixed(2))),
+        end: Math.max(0, Number((w.end + actualDelta).toFixed(2)))
+      }));
+    }
+  }
+  store.project.textClips.sort((a, b) => a.start - b.start);
+  store.emit('subtitles');
+  return targets.length;
+}
+
+export function applyStyleToAllSubtitles({ style, position, color, animation }) {
+  const subs = store.project.textClips.filter((t) => t.isSubtitle);
+  const targets = subs.length ? subs : store.project.textClips;
+  if (targets.length === 0) return 0;
+
+  store.pushUndo();
+  for (const tc of targets) {
+    if (style) tc.style = style;
+    if (position) tc.position = position;
+    if (animation) tc.animation = animation;
+    if (color) tc.color = color;
+    else if (style === 'capcut_yellow') tc.color = '#ffe600';
+    else if (style && tc.color === '#ffe600') tc.color = '#ffffff';
+  }
+  store.emit('subtitles');
+  return targets.length;
+}
+
+// Parse standard .srt subtitle format into [{ start, end, text }]
+function parseSrtTime(ts) {
+  const m = String(ts || '').trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  if (!m) return 0;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4].padEnd(3, '0').slice(0, 3)) / 1000;
+}
+
+export function parseSrt(srtText) {
+  const blocks = String(srtText || '').replace(/\r/g, '').trim().split(/\n\s*\n/);
+  const items = [];
+  for (const block of blocks) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+    const timeIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timeIdx === -1) continue;
+    const [startStr, endStr] = lines[timeIdx].split('-->');
+    const text = lines.slice(timeIdx + 1).join(' ').trim();
+    if (!text) continue;
+    const start = parseSrtTime(startStr);
+    const end = Math.max(start + 0.3, parseSrtTime(endStr));
+    items.push({ start, end, text });
+  }
+  return items;
+}
+
+function formatSrtTime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const whole = Math.floor(s % 60);
+  const ms = Math.round((s - Math.floor(s)) * 1000);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(whole).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+export function exportSubtitlesToSrt() {
+  const clips = [...store.project.textClips].sort((a, b) => a.start - b.start);
+  if (clips.length === 0) return '';
+  return clips
+    .map((c, idx) => `${idx + 1}\n${formatSrtTime(c.start)} --> ${formatSrtTime(c.start + c.duration)}\n${c.text}\n`)
+    .join('\n');
+}
+
+export async function exportSubtitlesToAss(width = 720, height = 1280) {
+  const clips = [...store.project.textClips].sort((a, b) => a.start - b.start);
+  if (clips.length === 0) return '';
+  const res = await fetch('/api/subtitles/ass', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      textClips: clips,
+      width,
+      height,
+      template: store.project.template
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ass) {
+    throw new Error(data.error || 'Không thể tạo file phụ đề ASS.');
+  }
+  return data.ass;
+}
+
+export function distributeLinesAsSubtitles(rawText, { style = 'viral_red', position = 'bottom' } = {}) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return 0;
+
+  const totalDur = Math.max(lines.length * 1.5, store.getTotalDuration() || lines.length * 2.2);
+  const seg = totalDur / lines.length;
+  const items = lines.map((text, idx) => ({
+    start: Number((idx * seg).toFixed(2)),
+    end: Number(((idx + 1) * seg).toFixed(2)),
+    text
+  }));
+  applySubtitleItems(items, { style, position, replaceExisting: true });
+  return items.length;
+}

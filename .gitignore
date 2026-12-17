@@ -1,0 +1,15 @@
+# Dependencies & local environments (auto-installed via Cai_Dat.bat)
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+
+# Large FFmpeg binaries (auto-installed / downloaded locally)
+bin/ffmpeg.exe
+bin/ffprobe.exe
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+*.log
+.env

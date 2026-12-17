@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PromptCut Studio - AI Video Editor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Bangers&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="top-bar">
+      <div class="top-left">
+        <div class="brand"><span class="brand-icon">✂</span><span>PromptCut</span><span class="brand-badge">STUDIO</span></div>
+        <span class="divider-v"></span>
+        <input id="projectTitle" class="project-title-input" value="Untitled Project" aria-label="Tên dự án">
+      </div>
+      <div class="top-center">
+        <div class="ratio-switcher">
+          <button class="ratio-btn" data-ratio="9:16">9:16</button>
+          <button class="ratio-btn" data-ratio="16:9">16:9</button>
+          <button class="ratio-btn" data-ratio="4:3">4:3</button>
+          <button class="ratio-btn" data-ratio="1:1">1:1</button>
+        </div>
+        <span id="resolutionBadge" class="res-badge"></span>
+        <button id="btnToggleTemplate" class="tpl-pill"><span>Form 4:3</span><b id="tplPillState">TẮT</b></button>
+      </div>
+      <div class="top-right">
+        <button id="btnUndo" class="t-btn" title="Undo">↶</button>
+        <button id="btnRedo" class="t-btn" title="Redo">↷</button>
+        <button id="btnApiSettings" class="api-pill"><span class="status-dot"></span><span id="apiStatusLabel">AI chưa kết nối</span></button>
+        <button id="btnExport" class="export-btn">Xuất video</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="left-panel">
+        <nav class="nav-rail">
+          <button class="nav-tab active" data-tab="media"><span>▣</span><span>Media</span></button>
+          <button class="nav-tab" data-tab="template"><span>4:3</span><span>Tiêu đề</span></button>
+          <button class="nav-tab" data-tab="subtitles"><span>CC</span><span>Phụ đề</span></button>
+          <button class="nav-tab" data-tab="ai"><span>✦</span><span>AI Edit</span></button>
+        </nav>
+        <div class="drawer-content">
+          <section id="pane-media" class="tab-pane active">
+            <div class="pane-header"><h3>Media</h3><p class="pane-sub">Import video, ảnh hoặc âm thanh</p></div>
+            <div id="dropZone" class="drop-zone">
+              <strong>Kéo thả video / ảnh vào đây</strong>
+              <span>MP4, MOV, JPG, PNG</span>
+              <div class="drop-actions">
+                <button id="btnPickFiles" class="btn-primary">Chọn file</button>
+                <button id="btnGenDemo" class="btn-secondary">Video demo</button>
+                <button id="btnClearProject" class="btn-secondary" title="Xóa hết clip & sub cũ để làm video mới">🗑 Dự án mới</button>
+              </div>
+            </div>
+            <div id="bgmDropZone" class="bgm-box">
+              <div class="bgm-header">
+                <span class="bgm-title">🎵 Nhạc nền (BGM)</span>
+                <span id="bgmStatusBadge" class="bgm-badge">Chưa có</span>
+              </div>
+              <div id="bgmEmptyState" class="bgm-empty">
+                <span>Kéo thả hoặc chọn file nhạc nền (MP3, WAV, M4A)</span>
+                <button id="btnPickBgm" class="btn-secondary">Chọn nhạc nền</button>
+              </div>
+              <div id="bgmActiveControls" class="bgm-controls hidden">
+                <div class="bgm-file-row">
+                  <span id="bgmFileName" class="bgm-file-name"></span>
+                  <button id="btnChangeBgm" class="bgm-icon-btn" title="Đổi nhạc nền">Đổi</button>
+                  <button id="btnMuteBgm" class="bgm-icon-btn" title="Bật/Tắt tiếng nhạc nền">🔊</button>
+                  <button id="btnRemoveBgm" class="bgm-icon-btn danger" title="Xóa nhạc nền">✕</button>
+                </div>
+                <div class="field-group">
+                  <div class="field-row"><label>Âm lượng nhạc nền</label><span id="valBgmVol">20%</span></div>
+                  <input id="bgmVolume" type="range" min="0" max="1" step="0.02" value="0.2">
+                </div>
+                <label class="checkbox-row"><input id="bgmLoop" type="checkbox" checked> Tự lặp lại theo độ dài video</label>
+              </div>
+              <input id="bgmFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac" hidden>
+            </div>
+            <div id="mediaGrid" class="media-grid"></div>
+            <input id="fileInput" type="file" accept="video/*,image/*,audio/*" multiple hidden>
+          </section>
+
+          <section id="pane-template" class="tab-pane">
+            <div class="pane-header"><h3>Kho Template & Form 4:3</h3><p class="pane-sub">Gửi ảnh mẫu / chọn preset để đổi Template tức thì</p></div>
+            <div class="preset-section tpl-editor-body">
+              <div class="tpl-ai-box" id="tplSampleDropZone">
+                <div class="field-row">
+                  <strong style="font-size:12px">🎨 Tạo Template từ Ảnh mẫu / Mô tả</strong>
+                  <button type="button" id="btnSaveCustomTpl" class="part-link-btn">💾 Lưu mẫu này</button>
+                </div>
+                <div id="tplSamplePreviewWrap" class="tpl-sample-preview hidden">
+                  <img id="tplSamplePreviewImg" alt="Ảnh mẫu template">
+                  <button type="button" id="btnClearTplSample" class="bgm-icon-btn danger" title="Bỏ ảnh mẫu">✕</button>
+                </div>
+                <div class="row-buttons">
+                  <button type="button" id="btnPickTplSample" class="btn-secondary">📷 Gửi ảnh mẫu</button>
+                  <button type="button" id="btnAutoTemplate" class="btn-primary"><span class="btn-ai-label">✨ Đổi Template</span><span class="spinner hidden"></span></button>
+                </div>
+                <input id="tplAiPrompt" class="dark-input" placeholder="Hoặc mô tả: blur nền, chữ trắng viền đen, hộp Part trắng...">
+                <input id="tplSampleImgInput" type="file" accept="image/*" hidden>
+              </div>
+
+              <div class="field-group">
+                <label>Mẫu Template có sẵn (Bấm để đổi ngay)</label>
+                <div id="templatePresetList" class="tpl-preset-list"></div>
+              </div>
+
+              <label class="checkbox-row tpl-toggle-box"><input id="tplEnabled" type="checkbox" checked> <strong>Bật Form 4:3 Viral (9:16)</strong></label>
+
+              <div class="field-group">
+                <label>Phông chữ Title Top & Bottom</label>
+                <select id="tplTitleFont" class="dark-select">
+                  <option value="Anton" selected>Anton (Cao hẹp • Mẫu Boruto / STEALING)</option>
+                  <option value="Bebas Neue">Bebas Neue (Cao gọn siêu nét)</option>
+                  <option value="Impact">Impact (Đậm cổ điển)</option>
+                  <option value="Oswald">Oswald Bold (Hiện đại gọn)</option>
+                  <option value="Bangers">Bangers (Comic / Anime)</option>
+                  <option value="Montserrat">Montserrat Black (Tròn dày)</option>
+                </select>
+              </div>
+
+              <div class="trim-inputs">
+                <label>Kiểu chữ Tiêu đề
+                  <select id="tplTitleStyle" class="dark-select">
+                    <option value="viral_red_outline">Đỏ viền trắng (4:3)</option>
+                    <option value="yellow_red_3d">Vàng bóng đỏ 3D (Mẫu Boruto)</option>
+                    <option value="tall_white_outline">Trắng cao viền đen (STEALING)</option>
+                    <option value="white_black_stroke">Trắng viền đen dày</option>
+                  </select>
+                </label>
+                <label>Kiểu khung Part
+                  <select id="tplPartStyle" class="dark-select">
+                    <option value="underline">Gạch chân màu</option>
+                    <option value="white_box">Hộp trắng chữ đen</option>
+                    <option value="pill_outline">Viên thuốc viền trắng</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Title Top (Dòng trên)</label><input id="tplTitleTopColor" class="color-mini" type="color" value="#ffffff" title="Màu chữ Title Top"></div>
+                <input id="tplTitleTop" class="dark-input" placeholder="VD: HOW *DRAGON BALL*">
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Title Bottom (Dòng dưới)</label><input id="tplAccentColor" class="color-mini" type="color" value="#f02229" title="Màu chữ Title Bottom & gạch chân"></div>
+                <input id="tplTitleBottom" class="dark-input" placeholder="VD: RETCONNED SUPER SAIYAN">
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Màu Highlight chữ (Sub & từ *...*)</label><input id="tplHighlightColor" class="color-mini" type="color" value="#f02229" title="Chọn màu highlight bất kỳ"></div>
+                <div id="highlightColorSwatches" class="color-swatches">
+                  <button type="button" class="swatch-btn" data-hicolor="#f02229" style="background:#f02229" title="Đỏ Viral"></button>
+                  <button type="button" class="swatch-btn" data-hicolor="#ffe600" style="background:#ffe600" title="Vàng TikTok"></button>
+                  <button type="button" class="swatch-btn" data-hicolor="#00e5ff" style="background:#00e5ff" title="Xanh Cyan"></button>
+                  <button type="button" class="swatch-btn" data-hicolor="#22c55e" style="background:#22c55e" title="Xanh Lá"></button>
+                  <button type="button" class="swatch-btn" data-hicolor="#ff6b00" style="background:#ff6b00" title="Cam Nổi"></button>
+                  <button type="button" class="swatch-btn" data-hicolor="#c084fc" style="background:#c084fc" title="Tím Neon"></button>
+                  <button type="button" class="swatch-btn" data-hicolor="#ffffff" style="background:#ffffff" title="Trắng"></button>
+                </div>
+                <span class="tpl-hint">Mẹo: Bọc *từ khóa* trong Title Top/Bottom để tô màu highlight riêng từ đó.</span>
+              </div>
+
+              <div class="trim-inputs">
+                <label>Chữ Part<input id="tplPartText" class="dark-input" placeholder="PART 1"></label>
+                <label>Watermark<input id="tplWatermark" class="dark-input" placeholder="@YourChannel"></label>
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Màu nền khung ngoài</label><input id="tplBgColor" class="color-mini" type="color" value="#09090b"></div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Cỡ chữ tiêu đề</label><span id="valTplScale">100%</span></div>
+                <input id="tplTitleScale" type="range" min="0.65" max="1.4" step="0.05" value="1">
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Vị trí khung 4:3 (lên/xuống)</label><span id="valTplOffsetY">0%</span></div>
+                <input id="tplBoxOffsetY" type="range" min="-100" max="100" value="0">
+              </div>
+
+              <label class="checkbox-row"><input id="tplUnderline" type="checkbox" checked> Hiện gạch chân màu dưới chữ Part</label>
+
+              <div class="row-buttons">
+                <button id="btnTplImportVideo" class="btn-secondary">Import video</button>
+                <button id="btnTplReset" class="btn-secondary">Khôi phục mẫu gốc</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="pane-ai" class="tab-pane">
+            <div class="pane-header"><h3>AI Cắt Nhiều Part & Prompt</h3><p class="pane-sub">Tạo nhiều ô AI để cắt & chỉnh nhiều Part cùng lúc</p></div>
+            <div id="apiWarningCard" class="api-warning-card hidden">
+              <div class="api-warning-text"><strong>Chưa cấu hình API</strong><span>Cắt theo phút/sub chạy offline • Prompt tự do cần API key.</span></div>
+              <button id="btnQuickApiSetup" class="btn-small-accent">Cấu hình</button>
+            </div>
+
+            <div class="multipart-ai-box" id="multiPartAiBox">
+              <div class="multipart-header">
+                <strong>✂ Nhiều ô AI cắt Part</strong>
+                <div class="multipart-head-btns">
+                  <button type="button" id="btnAutoFillAiParts" class="part-link-btn" title="Tự chia video thành nhiều Part theo phút & hết câu sub">⚡ Tự điền Part</button>
+                  <button type="button" id="btnAddAiPartRow" class="part-link-btn">+ Thêm ô Part</button>
+                </div>
+              </div>
+              <div id="multiPartAiList" class="multipart-list"></div>
+              <div class="row-buttons">
+                <button type="button" id="btnRunAllAiParts" class="btn-primary">⚡ Cắt tất cả Part lên Timeline</button>
+                <button type="button" id="btnExportMultiParts" class="btn-secondary">🚀 Xuất các Part này</button>
+              </div>
+            </div>
+
+            <div id="promptHistory" class="prompt-history">
+              <div class="prompt-welcome">
+                <span class="welcome-badge">AI VIDEO EDITOR</span>
+                <p>Nhập yêu cầu để AI tự cắt, ghép, crop, thêm hiệu ứng hoặc phụ đề.</p>
+                <div id="sampleChips" class="sample-chips">
+                  <button class="chip" data-prompt="Cắt 3 giây đầu và crop 9:16 TikTok">Cắt đầu + crop TikTok</button>
+                  <button class="chip" data-prompt="Thêm fade giữa các clip và tăng tốc 1.2x">Fade + tăng tốc</button>
+                  <button class="chip" data-prompt="Tạo subtitle tiếng Việt cho toàn bộ video">Tạo phụ đề tiếng Việt</button>
+                </div>
+              </div>
+            </div>
+            <div class="prompt-composer">
+              <textarea id="promptInput" rows="3" placeholder="Ví dụ: Cắt 2 giây đầu, crop 9:16, thêm fade..."></textarea>
+              <div class="composer-footer">
+                <span class="hint-key">Enter để chạy • Shift+Enter xuống dòng</span>
+                <button id="btnRunPrompt" class="btn-ai-run"><span class="btn-ai-label">Chạy AI Edit</span><span class="spinner hidden"></span></button>
+              </div>
+            </div>
+          </section>
+
+          <section id="pane-subtitles" class="tab-pane">
+            <div class="pane-header"><h3>Phụ đề Siêu tốc</h3><p class="pane-sub">faster-whisper (CTranslate2 • int8 • word_timestamps) + ASS</p></div>
+            <div class="preset-section">
+              <div class="field-group">
+                <label>Động cơ tạo phụ đề</label>
+                <select id="subEngine" class="dark-select">
+                  <option value="faster_whisper" selected>⚡ Siêu tốc: faster-whisper (CPU int8 • Offline)</option>
+                  <option value="cloud">☁️ Cloud AI (Gemini / OpenAI API)</option>
+                </select>
+              </div>
+              <div id="whisperModelGroup" class="field-group">
+                <label>Model Whisper (CTranslate2)</label>
+                <select id="subWhisperModel" class="dark-select">
+                  <option value="small.en" selected>small.en (Mặc định • Tiếng Anh chuẩn)</option>
+                  <option value="base.en">base.en (Siêu nhẹ • Tiếng Anh)</option>
+                  <option value="small">small (Tiếng Việt / Đa ngôn ngữ)</option>
+                  <option value="medium.en">medium.en (Độ chính xác cao • EN)</option>
+                </select>
+              </div>
+              <button id="btnAutoSub" class="btn-primary"><span class="btn-ai-label">⚡ Tạo Sub Karaoke (faster-whisper)</span><span class="spinner hidden"></span></button>
+              <div class="field-group"><label>Ngôn ngữ</label><select id="subLanguage" class="dark-select"><option value="en" selected>English (small.en)</option><option value="vi">Tiếng Việt (small)</option><option value="auto">Tự nhận diện</option></select></div>
+              <div class="field-group"><label>Kiểu phụ đề (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>Viral Trắng Đỏ (4:3 Karaoke)</option><option value="capcut_karaoke">Karaoke Từng Từ</option><option value="capcut_yellow">TikTok Vàng</option><option value="capcut_box">CapCut Box</option></select></div>
+              <div id="subStylePills" class="speed-pills"></div>
+              <div class="sub-sync-box">
+                <div class="field-row"><label>Đồng bộ Sub với giọng nói</label><span id="subOffsetHint">Dịch sớm/trễ</span></div>
+                <div class="sub-sync-row">
+                  <button class="sub-sync-btn" data-subshift="-0.5" title="Cho sub hiện sớm hơn 0.5 giây">-0.5s</button>
+                  <button class="sub-sync-btn" data-subshift="-0.15" title="Cho sub hiện sớm hơn 0.15 giây">-0.15s</button>
+                  <button class="sub-sync-btn" data-subshift="0.15" title="Cho sub hiện trễ hơn 0.15 giây">+0.15s</button>
+                  <button class="sub-sync-btn" data-subshift="0.5" title="Cho sub hiện trễ hơn 0.5 giây">+0.5s</button>
+                </div>
+              </div>
+              <div class="row-buttons">
+                <button id="btnImportSrt" class="btn-secondary">Import SRT</button>
+                <button id="btnExportSrt" class="btn-secondary">Export SRT</button>
+                <button id="btnExportAss" class="btn-secondary">Export ASS</button>
+              </div>
+              <input id="srtFileInput" type="file" accept=".srt" hidden>
+              <span id="subCount"></span>
+              <button id="btnTogglePasteSub" class="btn-secondary">Dán nhiều dòng</button>
+              <div id="subPasteBox" class="hidden"><textarea id="subPasteInput" class="dark-input"></textarea><button id="btnApplyPasteSub" class="btn-primary">Áp dụng</button></div>
+              <button id="btnAddSubLine" class="btn-secondary">Thêm dòng phụ đề</button>
+              <div id="subtitleList"></div>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <section class="preview-panel" id="previewPanel">
+        <div class="player-topbar">
+          <span class="player-title">Trình phát • PromptCut Studio</span>
+          <div class="player-zoom-controls">
+            <button id="btnPreviewZoomOut" class="pz-btn" title="Thu nhỏ khung xem">−</button>
+            <select id="previewZoomSelect" class="pz-select" title="Tỷ lệ thu phóng khung xem">
+              <option value="fit" selected>Vừa khung</option>
+              <option value="0.5">50%</option>
+              <option value="0.75">75%</option>
+              <option value="1">100%</option>
+              <option value="1.25">125%</option>
+              <option value="1.5">150%</option>
+              <option value="2">200%</option>
+            </select>
+            <button id="btnPreviewZoomIn" class="pz-btn" title="Phóng to khung xem">+</button>
+          </div>
+        </div>
+        <div id="previewStage" class="preview-stage">
+          <div id="canvasWrapper" class="canvas-wrapper">
+            <canvas id="previewCanvas" width="720" height="1280"></canvas>
+            <div id="tiktokSafeOverlay" class="tiktok-safe-overlay hidden" aria-hidden="true">
+              <div class="tt-grid"></div>
+              <div class="tt-status-bar"><span>9:41</span><span>▮▮▮ ◉</span></div>
+              <div class="tt-top-nav"><span>Explore</span><span>Following</span><span class="tt-active">For You</span><span class="tt-search">⌕</span></div>
+              <div class="tt-right-icons">
+                <div class="tt-ico">♥<span>2.8M</span></div>
+                <div class="tt-ico">💬<span>18K</span></div>
+                <div class="tt-ico">🔖<span>2.8M</span></div>
+                <div class="tt-ico">↪<span>2.8M</span></div>
+                <div class="tt-disc">♪</div>
+              </div>
+              <div class="tt-bottom-meta">
+                <strong>Your name</strong>
+                <span>Here are some descriptions about videos</span>
+                <span class="tt-orig">♪ See original</span>
+              </div>
+            </div>
+            <div id="emptyStage" class="empty-stage"><div class="empty-icon">＋</div><h3>Bắt đầu dự án</h3><p>Import video hoặc tạo video demo để bắt đầu chỉnh sửa.</p><div class="empty-actions"><button id="btnEmptyUpload" class="btn-primary">Import media</button><button id="btnEmptyDemo" class="btn-secondary">Tạo video demo</button></div></div>
+          </div>
+          <div id="liveHud" class="live-hud hidden"></div>
+        </div>
+        <div class="quick-ai-bar">
+          <div class="quick-ai-top">
+            <button id="quickAiModelBadge" class="quick-ai-badge">✦ <span id="quickAiModelText">AI tự cắt</span></button>
+            <div id="quickAiPresets" class="quick-ai-presets">
+              <button type="button" id="btnOpenMultiPartTab" class="qa-chip qa-chip-accent">✂ Mở nhiều ô cắt Part</button>
+              <button class="qa-chip" data-prompt="Cắt video thành các Part 1 phút theo đúng hết câu sub">Cắt Part 1 phút theo Sub</button>
+              <button class="qa-chip" data-prompt="Cắt bỏ các đoạn im lặng không có sub">Cắt đoạn im lặng</button>
+              <button class="qa-chip" data-prompt="Giữ lại đoạn từ 00:30 đến 01:30 và thêm chuyển cảnh">Cắt theo phút</button>
+            </div>
+          </div>
+          <div class="quick-ai-form">
+            <input id="quickAiInput" class="quick-ai-input" placeholder="VD: Cắt từ phút 1:00 đến 2:00, hoặc cắt bỏ câu có từ 'subscribe', hoặc chia Part 60s theo sub...">
+            <button id="btnQuickAiRun" class="btn-ai-run quick-ai-btn"><span class="btn-ai-label">AI Tự Cắt</span><span class="spinner hidden"></span></button>
+          </div>
+        </div>
+        <div class="transport-bar">
+          <div class="transport-left">
+            <span id="timecodeCurrent" class="timecode current">00:00.00</span>
+            <span class="timecode-sep">/</span>
+            <span id="timecodeTotal" class="timecode total">00:00.00</span>
+            <button id="btnMuteMaster" class="t-btn" title="Bật/Tắt tiếng Preview">🔊</button>
+          </div>
+          <div class="transport-center">
+            <button id="btnJumpStart" class="t-btn" title="Về đầu">|‹</button>
+            <button id="btnStepBack" class="t-btn" title="Lùi 1 frame">‹</button>
+            <button id="btnPlayPause" class="play-btn" title="Phát / Tạm dừng (Space)"><span id="iconPlay">▶</span><span id="iconPause" class="hidden">Ⅱ</span></button>
+            <button id="btnStepFwd" class="t-btn" title="Tiến 1 frame">›</button>
+          </div>
+          <div class="transport-right">
+            <button id="btnToggleSafeZone" class="t-btn safe-btn" title="Bật/Tắt khung an toàn TikTok (giống CapCut)">♪</button>
+            <select id="globalFitSelect" class="dark-select compact-fit" title="Chế độ vừa khung"><option value="cover">Cover</option><option value="contain">Contain</option><option value="blur_bg">Blur nền</option></select>
+            <button id="btnPreviewFullscreen" class="t-btn" title="Xem toàn màn hình">⛶</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="inspector-panel">
+        <div class="inspector-header"><h3>Chỉnh sửa</h3><span id="inspectorClipTag" class="clip-tag">Chưa chọn</span></div>
+        <div id="inspectorEmpty" class="inspector-empty"><p>Chọn clip trên timeline để chỉnh sửa.</p></div>
+        <div class="inspector-body">
+          <div class="ins-tabs"><button class="ins-tab active" data-ins="video">Video</button><button class="ins-tab" data-ins="text">Chữ</button><button class="ins-tab" data-ins="audio">Âm thanh</button></div>
+          <div id="ins-video" class="ins-pane active">
+            <div id="inspectorVideo" class="hidden">
+              <div class="field-group"><label>Fit mode</label><select id="insFitMode" class="dark-select"><option value="cover">Cover</option><option value="contain">Contain</option><option value="blur_bg">Blur nền</option></select></div>
+              <div class="field-group"><div class="field-row"><label>Scale</label><span id="valScale"></span></div><input id="insScale" type="range" min=".5" max="3" step=".01"></div>
+              <div class="field-group"><div class="field-row"><label>X</label><span id="valPosX"></span></div><input id="insPosX" type="range" min="-500" max="500"></div>
+              <div class="field-group"><div class="field-row"><label>Y</label><span id="valPosY"></span></div><input id="insPosY" type="range" min="-500" max="500"></div>
+              <div class="field-group"><div class="field-row"><label>Xoay</label><span id="valRot"></span></div><input id="insRotation" type="range" min="-180" max="180"></div>
+              <div class="row-buttons"><button id="btnFlipH" class="btn-secondary">Lật ngang</button><button id="btnFlipV" class="btn-secondary">Lật dọc</button><button id="btnResetTransform" class="btn-secondary">Reset</button></div>
+              <div class="trim-inputs"><label>Trim đầu<input id="insTrimStart" class="dark-input" type="number"></label><label>Trim cuối<input id="insTrimEnd" class="dark-input" type="number"></label></div>
+              <span id="valTrimRange"></span>
+              <div class="field-group"><div class="field-row"><label>Tốc độ</label><span id="valSpeed"></span></div><input id="insSpeed" type="range" min=".25" max="4" step=".05"></div>
+              <div class="field-group"><label>Hiệu ứng</label><select id="insEffect" class="dark-select"><option value="none">Không có</option></select><input id="insFxIntensity" type="range" min=".1" max="1" step=".05"><span id="valFxIntensity"></span></div>
+              <div class="field-group"><label>Chuyển cảnh</label><select id="insTransition" class="dark-select"><option value="none">Cắt thẳng</option></select><input id="insTransDur" type="range" min=".2" max="2" step=".1"><span id="valTransDur"></span></div>
+              <div class="field-group"><label>Bộ lọc</label><select id="insFilter" class="dark-select"><option value="none">Gốc</option></select></div>
+              <div class="field-group"><div class="field-row"><label>Độ sáng</label><span id="valBright"></span></div><input id="insBrightness" type="range" min=".5" max="1.5" step=".05"></div>
+              <div class="field-group"><div class="field-row"><label>Tương phản</label><span id="valContrast"></span></div><input id="insContrast" type="range" min=".5" max="1.5" step=".05"></div>
+              <div class="field-group"><div class="field-row"><label>Bão hòa</label><span id="valSat"></span></div><input id="insSaturation" type="range" min="0" max="2" step=".05"></div>
+              <div class="field-group"><div class="field-row"><label>Âm lượng</label><span id="valVolume"></span></div><input id="insVolume" type="range" min="0" max="2" step=".05"><label class="checkbox-row"><input id="insMuted" type="checkbox"> Tắt tiếng</label></div>
+            </div>
+          </div>
+          <div id="ins-text" class="ins-pane">
+            <div id="inspectorText" class="hidden">
+              <div class="field-group"><label>Nội dung</label><input id="insTextContent" class="dark-input"></div>
+              <div class="field-group"><label>Kiểu chữ</label><select id="insTextStyle" class="dark-select"><option value="capcut_bold">Bold</option></select></div>
+              <div class="field-group"><label>Vị trí</label><select id="insTextPos" class="dark-select"><option value="center">Giữa</option><option value="top">Trên</option><option value="bottom">Dưới</option></select></div>
+              <div class="field-group"><label>Animation</label><select id="insTextAnim" class="dark-select"><option value="pop">Pop</option><option value="fade">Fade</option><option value="slide_up">Slide up</option><option value="none">None</option></select></div>
+              <div class="field-group"><label>Màu</label><input id="insTextColor" class="color-input" type="color"></div>
+              <div class="trim-inputs"><label>Bắt đầu<input id="insTextStart" class="dark-input" type="number"></label><label>Thời lượng<input id="insTextDur" class="dark-input" type="number"></label></div>
+            </div>
+          </div>
+          <div id="ins-audio" class="ins-pane">
+            <div id="inspectorAudio" class="hidden">
+              <div class="field-group"><div class="field-row"><label>Âm lượng</label><span id="valAudioVol"></span></div><input id="insAudioVolume" type="range" min="0" max="2" step=".05"></div>
+              <div class="trim-inputs"><label>Bắt đầu<input id="insAudioStart" class="dark-input" type="number"></label><label>Thời lượng<input id="insAudioDur" class="dark-input" type="number"></label></div>
+            </div>
+          </div>
+          <div id="motionFxGrid" class="preset-grid"></div><div id="filterPresetGrid" class="preset-grid"></div><div id="transitionGrid" class="preset-grid"></div><div id="textStyleGrid" class="preset-grid"></div>
+          <input id="quickTextContent" class="dark-input" value="PROMPTCUT PRO"><input id="quickTransDur" type="range" min=".2" max="2" step=".1"><span id="quickTransDurVal"></span><button id="btnApplyTransAll" class="btn-secondary">Áp dụng transition</button>
+        </div>
+      </aside>
+    </main>
+
+    <section class="timeline-panel">
+      <div class="timeline-toolbar">
+        <div class="tl-tools-left">
+          <button id="btnSplit" class="tl-btn" title="Tách clip tại kim thời gian (Phím S)">✂ Cắt (S)</button>
+          <button id="btnTrimLeft" class="tl-btn" title="Cắt bỏ đoạn bên trái kim thời gian (Phím Q)">⇤ Cắt trái (Q)</button>
+          <button id="btnTrimRight" class="tl-btn" title="Cắt bỏ đoạn bên phải kim thời gian (Phím W)">⇥ Cắt phải (W)</button>
+          <button id="btnDuplicate" class="tl-btn">⧉ Nhân bản</button>
+          <button id="btnDeleteClip" class="tl-btn danger">⌫ Xóa</button>
+        </div>
+        <div class="tl-tools-right">
+          <button id="btnMoveLeft" class="tl-btn" title="Đẩy clip sang trái">←</button>
+          <button id="btnMoveRight" class="tl-btn" title="Đẩy clip sang phải">→</button>
+          <button id="btnZoomFit" class="tl-btn" title="Thu gọn toàn bộ video vừa màn hình">Vừa khung</button>
+          <span class="zoom-label">Zoom</span>
+          <input id="timelineZoom" type="range" min="4" max="180" value="40">
+        </div>
+      </div>
+      <div class="timeline-body">
+        <div class="track-headers"><div class="ruler-corner">TIME</div><div class="track-header main-track"><span>V1</span> Video</div><div class="track-header"><span>T1</span> Chữ</div><div class="track-header"><span>A1</span> Audio</div></div>
+        <div class="timeline-scroll"><div id="timelineCanvas" class="timeline-canvas"><div id="timeRuler" class="time-ruler"></div><div id="trackVideo" class="track-lane main-track"></div><div id="trackText" class="track-lane"></div><div id="trackAudio" class="track-lane"></div><div id="playhead" class="playhead"><div class="playhead-head"></div><div class="playhead-line"></div></div></div></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="modalApi" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header"><h3>Cấu hình AI API</h3><button class="modal-close" data-close="modalApi" title="Đóng">&times;</button></div>
+      <div class="modal-body">
+        <div class="field-group"><label>API Key (Gemini hoặc OpenAI sk-...)</label><input id="apiKeyInput" class="dark-input" type="password" placeholder="Nhập API key"></div>
+        <div class="row-buttons"><button id="btnToggleKeyVis" class="btn-secondary">Hiện</button><button id="btnTestApi" class="btn-secondary">Kiểm tra</button></div>
+        <div id="apiTestStatus" class="api-test-status hidden"></div>
+      </div>
+      <div class="modal-footer"><button class="btn-secondary" data-close="modalApi">Hủy</button><button id="btnSaveApi" class="btn-primary">Lưu</button></div>
+    </div>
+  </div>
+  <div id="modalExport" class="modal-backdrop hidden">
+    <div class="modal-card modal-export-card">
+      <div class="modal-header"><h3>Xác nhận xuất video</h3><button class="modal-close" data-close="modalExport" title="Đóng">&times;</button></div>
+      <div class="modal-body modal-export-body">
+        <div id="exportSummary" class="export-summary"></div>
+
+        <div class="export-part-box">
+          <div class="field-group">
+            <label>Phạm vi xuất video (Chọn Part)</label>
+            <select id="exportScope" class="dark-select">
+              <option value="multiparts">⚡ Các ô Part AI đã nhập (Từ → Đến)</option>
+              <option value="parts" selected>✂ Chọn theo Part (Chia tự động theo giây)</option>
+              <option value="all">🎞 Xuất toàn bộ video</option>
+              <option value="clips">🎬 Chọn theo Clip đã cắt trên Timeline</option>
+              <option value="range">⏱ Khoảng thời gian tùy chỉnh (Từ → Đến)</option>
+            </select>
+          </div>
+
+          <div id="exportMultiPartsPanel" class="export-subpanel hidden">
+            <div class="part-list-actions">
+              <span id="exportMultiPartLabel">Các ô Part AI đã nhập:</span>
+            </div>
+            <div id="exportMultiPartList" class="export-part-list"></div>
+          </div>
+
+          <div id="exportPartsPanel" class="export-subpanel">
+            <div class="part-dur-row">
+              <label>Độ dài mỗi Part (giây)</label>
+              <input id="exportPartSec" class="dark-input part-sec-input" type="number" min="5" max="600" value="60">
+              <div class="part-quick-pills">
+                <button type="button" class="part-pill" data-partsec="30">30s</button>
+                <button type="button" class="part-pill" data-partsec="45">45s</button>
+                <button type="button" class="part-pill active" data-partsec="60">60s</button>
+                <button type="button" class="part-pill" data-partsec="90">90s</button>
+              </div>
+            </div>
+            <div class="part-list-actions">
+              <span id="exportPartCountLabel">Chọn các Part muốn xuất:</span>
+              <div>
+                <button type="button" id="btnSelectAllParts" class="part-link-btn">Chọn hết</button>
+                <button type="button" id="btnSelectFirstPart" class="part-link-btn">Chỉ Part 1</button>
+              </div>
+            </div>
+            <div id="exportPartList" class="export-part-list"></div>
+            <label class="checkbox-row"><input id="exportAutoPartText" type="checkbox" checked> Tự đổi chữ <b>PART X</b> trên khung 4:3 theo Part đang xuất</label>
+          </div>
+
+          <div id="exportClipsPanel" class="export-subpanel hidden">
+            <div id="exportClipList" class="export-part-list"></div>
+          </div>
+
+          <div id="exportRangePanel" class="export-subpanel hidden">
+            <div class="trim-inputs">
+              <label>Từ giây<input id="exportRangeStart" class="dark-input" type="number" min="0" step="0.5" value="0"></label>
+              <label>Đến giây<input id="exportRangeEnd" class="dark-input" type="number" min="0.5" step="0.5" value="60"></label>
+            </div>
+          </div>
+
+          <div class="export-speed-box">
+            <div class="part-dur-row">
+              <label>⚡ Tốc độ xuất chung (tự nhập):</label>
+              <input id="exportGlobalSpeed" class="dark-input part-sec-input" type="number" min="0.25" max="4" step="0.05" value="1">
+              <span style="font-size:11px;color:var(--text-secondary)">x</span>
+              <div class="part-quick-pills">
+                <button type="button" class="spd-pill active" data-expspeed="1">1x</button>
+                <button type="button" class="spd-pill" data-expspeed="1.1">1.1x</button>
+                <button type="button" class="spd-pill" data-expspeed="1.15">1.15x</button>
+                <button type="button" class="spd-pill" data-expspeed="1.2">1.2x</button>
+                <button type="button" class="spd-pill" data-expspeed="1.3">1.3x</button>
+                <button type="button" class="spd-pill" data-expspeed="1.5">1.5x</button>
+              </div>
+            </div>
+            <span class="tpl-hint">Có thể nhập tốc độ riêng cho từng Part/Clip ngay ở ô <b>x</b> bên trên (giữ nguyên cao độ giọng + tự đồng bộ khớp sub ASS).</span>
+          </div>
+        </div>
+
+        <div class="field-group"><label>Chế độ Render</label><select id="exportMode" class="dark-select"><option value="gpu_ffmpeg" selected>🚀 Siêu tốc GPU (FFmpeg NVENC + ASS Karaoke)</option><option value="webcodecs">⚡ Trình duyệt (WebCodecs)</option></select></div>
+        <div class="field-group" id="exportGpuWorkersGroup"><label>Tải GPU song song (NVENC)</label><select id="exportGpuWorkers" class="dark-select"><option value="5" selected>5 luồng (~70–80% GPU • Khuyên dùng)</option><option value="6">6 luồng (~90% GPU • Tối đa)</option><option value="4">4 luồng (~55–65% GPU)</option><option value="2">2 luồng (~35% GPU)</option><option value="1">1 luồng (Tiết kiệm)</option></select></div>
+        <div class="trim-inputs">
+          <label>Chất lượng<select id="exportQuality" class="dark-select"><option value="720p">720p</option><option value="1080p">1080p</option></select></label>
+          <label>FPS<input id="exportFps" class="dark-input" type="number" value="30"></label>
+        </div>
+        <div id="exportProgressBox" class="export-progress hidden">
+          <div class="progress-row"><span id="exportProgressLabel"></span><span id="exportProgressPct"></span></div>
+          <div class="progress-bar"><div id="exportProgressFill" class="progress-fill"></div></div>
+        </div>
+      </div>
+      <div class="modal-footer"><button id="btnCancelExport" class="btn-secondary" data-close="modalExport">Hủy</button><button id="btnStartExport" class="btn-primary">Bắt đầu xuất</button></div>
+    </div>
+  </div>
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

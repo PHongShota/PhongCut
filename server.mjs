@@ -1,0 +1,967 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isFasterWhisperAvailable, transcribeWithFasterWhisper } from './lib/whisper_bridge.mjs';
+import { buildAssSubtitles } from './lib/ass_builder.mjs';
+import {
+  checkNvencSupport,
+  saveUploadedMedia,
+  checkUploadedMediaIds,
+  startGpuExportJob,
+  getExportJobStatus,
+  getExportJobFile,
+  cancelExportJob,
+  getTempDir
+} from './lib/ffmpeg_gpu.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const PORT = Number(process.env.PORT || 3456);
+const HOST = process.env.HOST || '127.0.0.1';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2'
+};
+
+const SYSTEM_PROMPT = `You are PromptCut AI, an expert CapCut-style video editing director.
+Your job is to convert the user's natural language editing prompt (in Vietnamese or English) into a precise JSON plan of timeline editing operations.
+
+ALWAYS respond with ONLY valid JSON matching this exact schema (no markdown fences, no extra text):
+{
+  "summary": "Short, clear Vietnamese summary of every edit applied (1-3 sentences)",
+  "operations": [
+    // ordered array of operations to execute sequentially
+  ]
+}
+
+CRITICAL RULES:
+1. Operations execute SEQUENTIALLY in order. Keep track of how clip indices change after split_clip, split_equal, cut_range, delete_clip, or duplicate_clip!
+   - Example: If there is 1 clip (index 0) and you run split_equal(parts: 3), there are now 3 clips at indices 0, 1, 2.
+   - Example: If you cut_range(from: 4, to: 6) on clip 0 (duration 10s), it removes seconds 4..6 and produces 2 clips at indices 0 and 1.
+2. Target selection:
+   - "target": "all" applies to every video clip currently on the timeline.
+   - "target": 0 (0-based integer) applies to clip at index 0. Negative index like -1 means the last clip.
+   - "target": [0, 2] applies to specific clip indices.
+3. For "crop 9:16 TikTok/Reels/Shorts" -> use set_aspect_ratio { "ratio": "9:16", "fitMode": "cover" }.
+   For "crop 16:9 YouTube" -> use set_aspect_ratio { "ratio": "16:9", "fitMode": "cover" }.
+   For "4:3" -> use set_aspect_ratio { "ratio": "4:3", "fitMode": "cover" }.
+   For "1:1" or "4:5" -> use set_aspect_ratio accordingly.
+4. For transitions between clips ("chuyển cảnh"):
+   - Transitions are stored on the INCOMING clip (transitionIn). Setting transition on target "all" automatically applies transitions to clips index >= 1 (or clip 0 fade-in if type is "fade").
+   - If the user asks for transitions on a single-clip video without splitting, split it smartly OR apply fade in, and explain clearly in summary.
+5. Respect actual clip durations from the provided timeline state. Never produce invalid negative trims.
+6. If the timeline is empty and media exists in mediaPool, first emit { "op": "add_media_to_timeline", "mediaIndex": 0 } (or all media if requested) before editing.
+7. TIMESTAMPS & CUT-LISTS: When the user provides timestamps like "00:05:55 -> 00:07:14" or "5:55 - 7:14" (HH:MM:SS or MM:SS), convert them accurately to seconds (e.g. 00:05:55 = 355, 00:07:14 = 434) and emit { "op": "trim_clip", "target": 0, "start": 355, "end": 434 }.
+   - If the user provides "TITLE: ..." split it nicely into 2 balanced uppercase lines for set_template { "enabled": true, "titleTop": "...", "titleBottom": "..." }.
+   - If the user provides "Part 1" / "Part 2" etc., set set_template { "partText": "PART 1" }.
+   - If the user provides a speed like "1.1x", emit { "op": "set_speed", "target": "all", "speed": 1.1 }.
+   - If the user pastes multiple Parts (Part 1, Part 2, ...) for a single source video: if they didn't specify which single part, keep all requested parts in order by duplicating clip 0 as needed and trimming each clip to its corresponding [start, end] range and speed!
+
+SUPPORTED OPERATIONS:
+- { "op": "add_media_to_timeline", "mediaIndex": 0 } // mediaIndex or "all"
+- { "op": "set_aspect_ratio", "ratio": "9:16" | "16:9" | "4:3" | "1:1" | "4:5", "fitMode": "cover" | "contain" | "blur_bg" }
+- { "op": "cut_start", "target": 0, "seconds": 3.0 } // cuts N seconds from start of clip (timeline seconds)
+- { "op": "cut_end", "target": -1, "seconds": 2.0 } // cuts N seconds from end of clip (timeline seconds)
+- { "op": "trim_clip", "target": 0, "start": 2.0, "end": 10.0 } // keeps only source range [start, end] in seconds
+- { "op": "cut_range", "from": 4.0, "to": 6.5 } // removes global timeline time range [from, to] and automatically resyncs subtitles
+- { "op": "keep_ranges", "ranges": [[30.0, 90.0], [120.0, 180.0]] } // keeps ONLY these timeline [start, end] ranges (great for keeping highlight moments from subtitles!) and resyncs subtitles
+- { "op": "split_by_subtitles", "partSeconds": 60 } // splits video into ~partSeconds Parts snapped cleanly to subtitle sentence ends (never cuts mid-sentence!)
+- { "op": "remove_silence_by_subs", "minGap": 0.65 } // jump-cuts silent gaps (>minGap sec) between subtitles and compacts timeline
+- { "op": "cut_by_sub_keyword", "keyword": "subscribe", "mode": "remove" | "keep" } // removes or keeps segments whose subtitle contains keyword
+- { "op": "split_clip", "atTime": 5.0 } // splits whatever video clip is at global timeline second 5.0
+- { "op": "split_equal", "target": 0, "parts": 3 } // splits clip into N equal segments
+- { "op": "delete_clip", "target": 1 } // removes clip at index
+- { "op": "duplicate_clip", "target": 0 } // duplicates clip right after itself
+- { "op": "reorder_clips", "order": [1, 0, 2] } // reorders video clips by current indices
+- { "op": "set_speed", "target": "all" | 0 | -1 | [0,1], "speed": 1.5 } // range 0.25 to 4.0
+- { "op": "set_transform", "target": "all" | 0, "scale": 1.2, "x": 0, "y": 0, "rotation": 0, "flipH": false, "flipV": false, "fitMode": "cover" | "contain" | "blur_bg" } // scale 0.5 to 3.0, x/y in -500..500 px
+- { "op": "set_effect", "target": "all" | 0, "effect": "none" | "zoom_in" | "zoom_out" | "zoom_punch" | "ken_burns" | "shake_light" | "shake_heavy" | "handheld" | "pulse_beat", "intensity": 0.7 } // intensity 0.1 to 1.0
+- { "op": "set_transition", "target": "all" | 1, "type": "none" | "fade" | "dissolve" | "zoom_in" | "zoom_out" | "slide_left" | "slide_right" | "wipe_left" | "flash_white" | "glitch", "duration": 0.6 } // duration 0.2 to 2.0 seconds
+- { "op": "set_filter", "target": "all" | 0, "filter": "none" | "cinematic" | "vibrant" | "vintage" | "bw" | "warm" | "cool" | "cyberpunk", "brightness": 1.0, "contrast": 1.0, "saturation": 1.0 }
+- { "op": "set_audio", "target": "all" | 0, "volume": 1.0, "muted": false } // volume 0.0 to 2.0
+- { "op": "mute_ranges", "target": 0, "ranges": [[5.0, 6.8], [50.0, 51.8]] } // mutes specific source-video timestamp ranges [startSec, endSec] (great for censoring/muting words like Mute: "..." (~00:02:57) -> mute [176.2, 177.8])
+- { "op": "set_template", "enabled": true, "titleTop": "HOW DRAGON BALL", "titleBottom": "RETCONNED SUPER SAIYAN", "partText": "PART 3", "watermark": "@FonggMONKEY", "accentColor": "#f02229", "titleScale": 1.0 } // controls the built-in 9:16 Viral 4:3 Center-Box Frame template (white top header, red-with-white-outline 2nd header, 4:3 centered video window, PART + red bar + watermark footer)
+- { "op": "add_text", "text": "TITLE HERE", "start": 0.0, "duration": 3.0, "position": "top" | "center" | "bottom", "style": "viral_red" | "capcut_bold" | "capcut_yellow" | "capcut_box" | "capcut_karaoke" | "neon" | "subtitle" | "minimal", "animation": "pop" | "fade" | "slide_up" | "none", "color": "#ffffff", "isSubtitle": false }
+- { "op": "set_subtitles", "items": [{ "start": 0.0, "end": 2.5, "text": "Dòng sub 1" }], "style": "viral_red" | "capcut_yellow" | "capcut_box" | "capcut_karaoke" | "capcut_bold" | "subtitle", "position": "bottom" | "center" | "top", "animation": "pop" | "fade" | "slide_up" | "none" } // replaces all subtitles (great for adding, rewriting, or translating subtitles!)
+- { "op": "style_all_subtitles", "style": "viral_red" | "capcut_yellow" | "capcut_box" | "capcut_karaoke" | "capcut_bold" | "subtitle" | "neon", "position": "bottom" | "center" | "top", "color": "#ffe600", "animation": "pop" | "fade" | "slide_up" | "none" } // restyles all existing subtitles at once
+- { "op": "clear_texts" }
+- { "op": "reset_edits" } // resets speed/effects/transitions/filters/transforms on all clips`;
+
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      raw += chunk.toString('utf8');
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, data) {
+  const payload = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(payload);
+}
+
+function extractJsonObject(text) {
+  const trimmed = String(text || '').trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Strip markdown code blocks if model wrapped JSON
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) {
+      return JSON.parse(fenced[1].trim());
+    }
+    const firstBrace = trimmed.indexOf('{');
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('Model did not return valid JSON.');
+  }
+}
+
+const keyModelCache = new Map(); // apiKeyTail -> { workingModel, discoveredModels, expiresAt }
+
+function detectProvider(apiKey, providerHint = 'auto') {
+  const key = String(apiKey || '').trim();
+  if (key.startsWith('sk-')) return 'openai';
+  if (key.startsWith('AIza')) return 'gemini';
+  return providerHint === 'openai' ? 'openai' : 'gemini';
+}
+
+function cacheKeyOf(apiKey) {
+  const s = String(apiKey || '').trim();
+  return `${s.slice(0, 8)}_${s.slice(-6)}_${s.length}`;
+}
+
+async function callGeminiSingle({ apiKey, model, body, timeoutMs = 25000, useVertexExpress = false }) {
+  const cleanModel = (model || 'gemini-3.5-flash-lite').trim().replace(/^models\//, '');
+  const url = useVertexExpress
+    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(cleanModel)}:generateContent`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'x-goog-api-key': apiKey
+  };
+
+  // Only disable thinking on non-lite 3.6+/3.7+/3.8+ thinking models; flash-lite is already instant
+  const tryDisableThinking = !cleanModel.includes('lite') && !useVertexExpress;
+  const firstBody = structuredClone(body);
+  if (tryDisableThinking) {
+    firstBody.generationConfig = {
+      ...(firstBody.generationConfig || {}),
+      thinkingConfig: { thinkingBudget: 0 }
+    };
+  }
+
+  let response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(firstBody),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  let data = await response.json().catch(() => ({}));
+
+  // If HTTP 400 when thinkingConfig was attached, immediately retry clean body without thinkingConfig
+  if (!response.ok && response.status === 400 && tryDisableThinking) {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    data = await response.json().catch(() => ({}));
+  }
+
+  return { response, data, cleanModel, useVertexExpress };
+}
+
+async function discoverGeminiModels(apiKey) {
+  const ck = cacheKeyOf(apiKey);
+  const cached = keyModelCache.get(ck);
+  if (cached && cached.expiresAt > Date.now() && cached.discoveredModels?.length) {
+    return cached.discoveredModels;
+  }
+
+  try {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models';
+    const res = await fetch(url, {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    const models = Array.isArray(data.models) ? data.models : [];
+
+    const valid = models
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter(
+        (name) =>
+          name.startsWith('gemini-') &&
+          !name.includes('image') &&
+          !name.includes('tts') &&
+          !name.includes('audio') &&
+          !name.includes('embedding') &&
+          !name.includes('live') &&
+          !name.includes('robotics') &&
+          !name.includes('computer-use') &&
+          !name.includes('2.0') &&
+          !name.includes('1.5') &&
+          !name.includes('1.0')
+      );
+
+    const score = (name) => {
+      let s = 0;
+      if (name === 'gemini-3.5-flash-lite') s += 100;
+      else if (name === 'gemini-3.5-flash') s += 90;
+      else if (name.includes('flash-lite')) s += 70;
+      else if (name.includes('flash')) s += 55;
+      else if (name.includes('neon')) s += 10;
+      if (!name.includes('preview') && !name.includes('exp')) s += 15;
+      const ver = name.match(/gemini-(\d+(?:\.\d+)?)/);
+      if (ver) s += parseFloat(ver[1]) * 2;
+      return s;
+    };
+
+    const sorted = [...new Set(valid)].sort((a, b) => score(b) - score(a)).slice(0, 6);
+    console.log('[AI] Discovered Gemini models:', sorted.join(', '));
+    keyModelCache.set(ck, {
+      ...(cached || {}),
+      discoveredModels: sorted,
+      expiresAt: Date.now() + 10 * 60 * 1000
+    });
+    return sorted;
+  } catch {
+    return [];
+  }
+}
+
+async function callGeminiWithFallback({ apiKey, body, timeoutMs = 25000 }) {
+  const ck = cacheKeyOf(apiKey);
+  const cached = keyModelCache.get(ck);
+  const isAQKey = String(apiKey || '').trim().startsWith('AQ.');
+  const discovered = cached?.useVertexExpress === true ? [] : await discoverGeminiModels(apiKey);
+
+  const candidates = [];
+  const add = (m) => { if (m && !candidates.includes(m) && candidates.length < 6) candidates.push(m); };
+  if (cached?.workingModel) add(cached.workingModel);
+  add('gemini-3.5-flash-lite');
+  add('gemini-3.1-flash-lite');
+  add('gemini-3.5-flash');
+  for (const m of discovered) add(m);
+  add('gemini-3.8-flash');
+
+  // Respect cached endpoint mode accurately (boolean false must NOT fall back to trying Vertex again!)
+  let modes;
+  if (cached?.useVertexExpress === false) modes = [false];
+  else if (cached?.useVertexExpress === true) modes = [true, false];
+  else modes = isAQKey ? [false, true] : [false];
+
+  let lastResult = null;
+  let lastErrorMsg = '';
+
+  for (const useVertexExpress of modes) {
+    for (let i = 0; i < candidates.length; i++) {
+      const modelName = candidates[i];
+      // Retry up to 2 times on transient 503 high-demand spikes
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const t0 = Date.now();
+        try {
+          const result = await callGeminiSingle({ apiKey, model: modelName, body, timeoutMs, useVertexExpress });
+          lastResult = result;
+          const errDetail = result.data?.error?.message || '';
+          console.log(
+            `[AI] ${useVertexExpress ? 'Vertex' : 'Gemini'} ${modelName} -> HTTP ${result.response.status} (${Date.now() - t0}ms)${errDetail ? ' | ' + errDetail.slice(0, 140) : ''}`
+          );
+          if (result.response.ok) {
+            keyModelCache.set(ck, {
+              ...(keyModelCache.get(ck) || {}),
+              workingModel: modelName,
+              useVertexExpress,
+              expiresAt: Date.now() + 30 * 60 * 1000
+            });
+            return result;
+          }
+
+          lastErrorMsg = errDetail;
+          if (result.response.status === 503 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 1400));
+            continue;
+          }
+
+          const isAuthFail = result.response.status === 401 || result.response.status === 403 || errDetail.toLowerCase().includes('api key not valid');
+          if (isAuthFail) {
+            i = candidates.length; // break inner model loop to try alternate endpoint mode
+            break;
+          }
+
+          const isRecoverable =
+            result.response.status === 404 ||
+            result.response.status === 410 ||
+            result.response.status === 503 ||
+            result.response.status === 429 ||
+            errDetail.includes('no longer available');
+
+          if (!isRecoverable) {
+            i = candidates.length;
+          }
+          break;
+        } catch (err) {
+          lastErrorMsg = err?.message || 'Timeout';
+          console.log(`[AI] ${useVertexExpress ? 'Vertex' : 'Gemini'} ${modelName} -> ERR (${Date.now() - t0}ms): ${err?.name || lastErrorMsg}`);
+          break;
+        }
+      }
+    }
+  }
+
+  if (lastResult?.response?.status === 429) {
+    throw new Error('API Key Gemini hiện đang hết lượt tạm thời (429). Thử đợi chút hoặc kiểm tra quota.');
+  }
+  throw new Error(lastErrorMsg ? lastErrorMsg.slice(0, 260) : `Lỗi kết nối Gemini (${lastResult?.response?.status || 'timeout'}).`);
+}
+
+async function callGemini({ apiKey, userContent, isTest = false }) {
+  const body = isTest
+    ? {
+        contents: [{ role: 'user', parts: [{ text: 'Reply with JSON: {"ok": true, "message": "Gemini connected"}' }] }],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          maxOutputTokens: 64
+        }
+      }
+    : {
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: 'user', parts: [{ text: userContent }] }],
+        generationConfig: {
+          temperature: 0.15,
+          responseMimeType: 'application/json'
+        }
+      };
+
+  const { data, cleanModel } = await callGeminiWithFallback({ apiKey, body, timeoutMs: isTest ? 15000 : 28000 });
+
+  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  if (!text) {
+    throw new Error('AI không trả về nội dung hợp lệ (có thể bị bộ lọc an toàn chặn từ ngữ nhạy cảm).');
+  }
+  const parsed = extractJsonObject(text);
+  if (parsed && typeof parsed === 'object') {
+    parsed._usedModel = cleanModel;
+  }
+  return parsed;
+}
+
+async function callOpenAI({ apiKey, model, baseUrl, userContent, isTest = false }) {
+  const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+  const cleanModel = (model || 'gpt-4o-mini').trim();
+  const url = `${cleanBase}/chat/completions`;
+
+  const messages = isTest
+    ? [
+        { role: 'system', content: 'Respond only in valid JSON.' },
+        { role: 'user', content: 'Return {"ok": true, "message": "OpenAI connected"}' }
+      ]
+    : [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: userContent }
+      ];
+
+  const payload = {
+    model: cleanModel,
+    messages,
+    temperature: isTest ? 0 : 0.2,
+    response_format: { type: 'json_object' }
+  };
+  if (isTest) payload.max_tokens = 64;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify(payload)
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const errMsg = data?.error?.message || `OpenAI API error (${response.status})`;
+    throw new Error(errMsg);
+  }
+
+  const text = data?.choices?.[0]?.message?.content || '';
+  if (!text) {
+    throw new Error('OpenAI returned an empty response.');
+  }
+  return extractJsonObject(text);
+}
+
+async function transcribeWithGemini({ apiKey, audioBase64, mimeType = 'audio/wav', language = 'auto', durationSec = 0 }) {
+  const langHint =
+    language === 'vi'
+      ? 'Transcribe accurately in Vietnamese.'
+      : language === 'en'
+        ? 'Transcribe accurately in English.'
+        : 'Transcribe accurately in the spoken language (Vietnamese or English as spoken).';
+
+  const promptText = `You are a professional CapCut/TikTok subtitle generator with frame-accurate audio timing.
+Listen VERY carefully to this audio clip (exact total duration: ${Number(durationSec || 0).toFixed(2)} seconds) and generate tightly synchronized timed subtitles.
+${langHint}
+
+Strict Rules:
+1. SHORT 1-LINE CAPTIONS: Break speech into crisp, punchy segments of 3 to 6 words (maximum ~36 characters per segment) so each caption fits cleanly on ONE single line in a 4:3 frame.
+2. EXACT TIMING (NO LAG): Set "start" to the EXACT second the speaker begins the first syllable of that segment (do NOT add delay or lag behind the voice!). Set "end" right when the last syllable finishes (or when the next segment starts).
+3. NO DRIFT: Every timestamp must be a float in seconds strictly inside [0, ${Math.max(1, Number(durationSec || 60)).toFixed(2)}], with end > start, matching the actual audio clock from start to end without drifting late.
+4. If the audio has only music/beats and no clear speech, return {"subtitles": [], "note": "Không phát hiện giọng nói rõ trong audio."}.
+5. Return ONLY valid JSON matching:
+{
+  "subtitles": [
+    { "start": 0.05, "end": 1.35, "text": "..." }
+  ],
+  "note": "Optional short Vietnamese status note"
+}`;
+
+  const body = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: promptText },
+          { inlineData: { mimeType, data: audioBase64 } }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.05,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  const { data } = await callGeminiWithFallback({ apiKey, body, timeoutMs: 45000 });
+
+  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  if (!text) throw new Error('Gemini không trả về dữ liệu phụ đề.');
+  const parsed = extractJsonObject(text);
+  return {
+    subtitles: Array.isArray(parsed.subtitles) ? parsed.subtitles : [],
+    note: parsed.note || '',
+    exactTimestamps: false
+  };
+}
+
+function groupWhisperWordsIntoCaptions(words, maxWords = 6, maxChars = 36) {
+  const captions = [];
+  let bucket = [];
+  let charCount = 0;
+
+  const flush = () => {
+    if (bucket.length === 0) return;
+    const text = bucket.map((w) => w.word).join(' ').trim();
+    if (text) {
+      const start = Math.max(0, Number(bucket[0].start) || 0);
+      const end = Math.max(start + 0.25, Number(bucket[bucket.length - 1].end) || start + 0.4);
+      captions.push({
+        start: Number(start.toFixed(2)),
+        end: Number(end.toFixed(2)),
+        text,
+        words: bucket.map((w) => ({
+          word: w.word,
+          start: Number((Number(w.start) || start).toFixed(2)),
+          end: Number((Number(w.end) || end).toFixed(2))
+        }))
+      });
+    }
+    bucket = [];
+    charCount = 0;
+  };
+
+  for (let i = 0; i < words.length; i++) {
+    const raw = words[i];
+    const word = String(raw.word || '').trim();
+    if (!word) continue;
+    const wStart = Number(raw.start) || 0;
+    const prevEnd = bucket.length ? (Number(bucket[bucket.length - 1].end) || wStart) : wStart;
+    const pauseGap = wStart - prevEnd;
+
+    if (bucket.length > 0 && (pauseGap > 0.35 || bucket.length >= maxWords || charCount + word.length + 1 > maxChars)) {
+      flush();
+    }
+
+    bucket.push({ word, start: wStart, end: Number(raw.end) || wStart + 0.2 });
+    charCount += word.length + 1;
+
+    if (/[.!?。！？]$/.test(word) && bucket.length >= 2) {
+      flush();
+    }
+  }
+  flush();
+  return captions;
+}
+
+async function transcribeWithOpenAI({ apiKey, baseUrl, audioBase64, mimeType = 'audio/wav', language = 'auto' }) {
+  const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+  const url = `${cleanBase}/audio/transcriptions`;
+  const audioBuffer = Buffer.from(audioBase64, 'base64');
+
+  const form = new FormData();
+  form.append('file', new Blob([audioBuffer], { type: mimeType }), 'audio.wav');
+  form.append('model', 'whisper-1');
+  form.append('response_format', 'verbose_json');
+  form.append('timestamp_granularities[]', 'word');
+  form.append('timestamp_granularities[]', 'segment');
+  if (language === 'vi' || language === 'en') {
+    form.append('language', language);
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data?.error?.message || `OpenAI Whisper error (${response.status})`);
+  }
+
+  let subtitles = [];
+  if (Array.isArray(data.words) && data.words.length > 0) {
+    subtitles = groupWhisperWordsIntoCaptions(data.words, 6, 36);
+  } else {
+    const segments = Array.isArray(data.segments) ? data.segments : [];
+    subtitles = segments
+      .map((s) => ({
+        start: Number(s.start) || 0,
+        end: Math.max((Number(s.start) || 0) + 0.3, Number(s.end) || 0),
+        text: String(s.text || '').trim()
+      }))
+      .filter((s) => s.text.length > 0);
+  }
+
+  if (subtitles.length === 0 && data.text && String(data.text).trim()) {
+    subtitles.push({ start: 0, end: 3, text: String(data.text).trim() });
+  }
+
+  return {
+    subtitles,
+    note: subtitles.length ? '' : 'Không phát hiện lời nói trong audio.',
+    exactTimestamps: true
+  };
+}
+
+function readRawBody(req, maxBytes = 1500 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('File tải lên quá lớn.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function handleApi(req, res, pathname, url) {
+  try {
+    // 1. System capabilities (faster-whisper + FFmpeg NVENC GPU)
+    if (pathname === '/api/system/capabilities' && req.method === 'GET') {
+      const gpu = await checkNvencSupport();
+      return sendJson(res, 200, {
+        ok: true,
+        fasterWhisper: isFasterWhisperAvailable(),
+        defaultWhisperModel: 'small.en',
+        whisperComputeType: 'int8',
+        ffmpeg: gpu.ffmpeg,
+        nvenc: gpu.nvenc,
+        gpuName: gpu.gpuName
+      });
+    }
+
+    // 2. Local faster-whisper (CTranslate2 CPU int8 + Batched + word_timestamps=True) — supports live NDJSON streaming & NO timeout!
+    if (pathname === '/api/whisper/transcribe' && req.method === 'POST') {
+      if (!isFasterWhisperAvailable()) {
+        return sendJson(res, 503, { error: 'Môi trường faster-whisper (.venv) chưa sẵn sàng.' });
+      }
+      // Disable Node HTTP timeout for long 10-30 minute videos
+      req.setTimeout(0);
+      res.setTimeout(0);
+
+      const isBinary = (req.headers['content-type'] || '').includes('application/octet-stream') || (req.headers['content-type'] || '').includes('audio/');
+      const wantsStream = url.searchParams.get('stream') === '1';
+      let wavBuffer;
+      let model = 'small.en';
+      let language = 'en';
+      let maxWords = 6;
+      let maxChars = 36;
+
+      if (isBinary) {
+        wavBuffer = await readRawBody(req, 250 * 1024 * 1024);
+        model = url.searchParams.get('model') || 'small.en';
+        language = url.searchParams.get('language') || 'en';
+        maxWords = Number(url.searchParams.get('maxWords')) || 6;
+        maxChars = Number(url.searchParams.get('maxChars')) || 36;
+      } else {
+        const body = await readJsonBody(req, 150 * 1024 * 1024);
+        if (!body.audioBase64) return sendJson(res, 400, { error: 'Không có dữ liệu âm thanh.' });
+        wavBuffer = Buffer.from(body.audioBase64, 'base64');
+        model = body.model || 'small.en';
+        language = body.language || 'en';
+        maxWords = Number(body.maxWords) || 6;
+        maxChars = Number(body.maxChars) || 36;
+      }
+
+      const wavPath = path.join(getTempDir(), `fw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.wav`);
+      await fs.writeFile(wavPath, wavBuffer);
+
+      const abortController = new AbortController();
+      req.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
+
+      if (wantsStream) {
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'X-Accel-Buffering': 'no'
+        });
+        const writeLine = (obj) => {
+          if (!res.writableEnded) {
+            res.write(JSON.stringify(obj) + '\n');
+          }
+        };
+        try {
+          const result = await transcribeWithFasterWhisper({
+            audioPath: wavPath,
+            model,
+            language,
+            device: 'cpu',
+            computeType: 'int8',
+            maxWords,
+            maxChars,
+            stream: true,
+            signal: abortController.signal,
+            onProgress: (ev) => writeLine(ev)
+          });
+          writeLine({ event: 'done', ...result });
+        } catch (err) {
+          writeLine({ event: 'error', ok: false, error: err?.message || 'Lỗi faster-whisper.' });
+        } finally {
+          if (!res.writableEnded) res.end();
+          fs.unlink(wavPath).catch(() => {});
+        }
+        return;
+      }
+
+      try {
+        const result = await transcribeWithFasterWhisper({
+          audioPath: wavPath,
+          model,
+          language,
+          device: 'cpu',
+          computeType: 'int8',
+          maxWords,
+          maxChars,
+          stream: false,
+          signal: abortController.signal
+        });
+        return sendJson(res, 200, result);
+      } finally {
+        fs.unlink(wavPath).catch(() => {});
+      }
+    }
+
+    // 3. Build ASS Karaoke subtitle file
+    if (pathname === '/api/subtitles/ass' && req.method === 'POST') {
+      const body = await readJsonBody(req, 5 * 1024 * 1024);
+      const ass = buildAssSubtitles({
+        textClips: body.textClips || [],
+        width: Number(body.width) || 720,
+        height: Number(body.height) || 1280,
+        template: body.template || null
+      });
+      return sendJson(res, 200, { ok: true, ass });
+    }
+
+    // 4a. Check which mediaIds are currently cached on server (prevents stale cache after restart)
+    if (pathname === '/api/media/check' && req.method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      const present = checkUploadedMediaIds(Array.isArray(body.mediaIds) ? body.mediaIds : []);
+      return sendJson(res, 200, { ok: true, present });
+    }
+
+    // 4b. Upload local media file (binary stream) for FFmpeg GPU render
+    if (pathname === '/api/media/upload' && req.method === 'POST') {
+      const mediaId = String(req.headers['x-media-id'] || url.searchParams.get('mediaId') || '');
+      const filename = decodeURIComponent(String(req.headers['x-media-name'] || url.searchParams.get('name') || 'media.mp4'));
+      const kind = String(req.headers['x-media-kind'] || url.searchParams.get('kind') || 'video');
+      if (!mediaId) return sendJson(res, 400, { error: 'Thiếu mediaId.' });
+      const buffer = await readRawBody(req, 1500 * 1024 * 1024);
+      const saved = await saveUploadedMedia({ mediaId, filename, kind, buffer });
+      return sendJson(res, 200, { ok: true, mediaId: saved.mediaId, hasAudio: saved.hasAudio });
+    }
+
+    // 5. Start FFmpeg NVIDIA GPU Export job (with ASS karaoke burn-in + parallel NVENC)
+    if (pathname === '/api/export/start' && req.method === 'POST') {
+      const body = await readJsonBody(req, 25 * 1024 * 1024);
+      const started = await startGpuExportJob(body);
+      return sendJson(res, 200, { ok: true, ...started });
+    }
+
+    // 6. Export status poll
+    if (pathname.startsWith('/api/export/status/') && req.method === 'GET') {
+      const jobId = pathname.slice('/api/export/status/'.length);
+      const status = getExportJobStatus(jobId);
+      if (!status) return sendJson(res, 404, { error: 'Không tìm thấy tiến trình xuất video.' });
+      return sendJson(res, 200, { ok: true, ...status });
+    }
+
+    // 7. Cancel GPU export
+    if (pathname.startsWith('/api/export/cancel/') && req.method === 'POST') {
+      const jobId = pathname.slice('/api/export/cancel/'.length);
+      cancelExportJob(jobId);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // 8. Download finished MP4
+    if (pathname.startsWith('/api/export/download/') && req.method === 'GET') {
+      const jobId = pathname.slice('/api/export/download/'.length);
+      const fileInfo = getExportJobFile(jobId);
+      if (!fileInfo) return sendJson(res, 404, { error: 'File xuất chưa sẵn sàng hoặc đã bị xóa.' });
+      const stat = await fs.stat(fileInfo.filePath);
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(fileInfo.filename)}"`
+      });
+      fsSync.createReadStream(fileInfo.filePath).pipe(res);
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+
+    const maxBytes = pathname === '/api/ai/transcribe' ? 30 * 1024 * 1024 : 2 * 1024 * 1024;
+    const body = await readJsonBody(req, maxBytes);
+    const { apiKey = '', baseUrl = '', prompt = '', projectState = null, history = [] } = body;
+
+    if (!apiKey || !String(apiKey).trim()) {
+      return sendJson(res, 400, { error: 'Vui lòng nhập API Key (Gemini hoặc OpenAI) trong phần Cài đặt API.' });
+    }
+
+    const cleanKey = String(apiKey).trim();
+    const provider = detectProvider(cleanKey, body.provider);
+
+    if (pathname === '/api/ai/transcribe') {
+      const { audioBase64 = '', mimeType = 'audio/wav', language = 'auto', durationSec = 0 } = body;
+      if (!audioBase64) {
+        return sendJson(res, 400, { error: 'Không có dữ liệu âm thanh để nhận diện phụ đề.' });
+      }
+      const result =
+        provider === 'openai'
+          ? await transcribeWithOpenAI({ apiKey: cleanKey, baseUrl, audioBase64, mimeType, language })
+          : await transcribeWithGemini({ apiKey: cleanKey, audioBase64, mimeType, language, durationSec });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (pathname === '/api/ai/test') {
+      const result =
+        provider === 'openai'
+          ? await callOpenAI({ apiKey: cleanKey, model: 'gpt-4o-mini', baseUrl, isTest: true })
+          : await callGemini({ apiKey: cleanKey, isTest: true });
+      return sendJson(res, 200, { ok: true, provider, model: result?._usedModel || 'gpt-4o-mini', result });
+    }
+
+    if (pathname === '/api/ai/template') {
+      const { imageBase64 = '', imageMime = 'image/jpeg', prompt: tplPrompt = '' } = body;
+      const instruction = `You are a viral TikTok/Shorts video template designer.
+Analyze the provided reference screenshot (if given) and/or the user's description, and output ONLY valid JSON describing a PromptCut 4:3 viral template that matches its visual style:
+{
+  "name": "Short Vietnamese template name",
+  "fitMode": "cover" | "contain" | "blur_bg",
+  "subtitleStyle": "viral_red" | "capcut_yellow" | "capcut_karaoke" | "capcut_box",
+  "template": {
+    "enabled": true,
+    "titleTop": "UPPERCASE LINE 1 (or keep sample)",
+    "titleBottom": "UPPERCASE LINE 2",
+    "titleTopColor": "#ffffff",
+    "accentColor": "#f02229",
+    "highlightColor": "#f02229",
+    "titleStyle": "viral_red_outline" | "white_black_stroke",
+    "partText": "PART 1",
+    "partStyle": "underline" | "white_box" | "pill_outline",
+    "watermark": "@Channel",
+    "bgColor": "#09090b",
+    "outerBlur": true | false,
+    "titleScale": 1.0,
+    "boxOffsetY": 0,
+    "showPartUnderline": true | false
+  }
+}
+Guidelines:
+- If the reference has blurred video behind top/bottom titles and/or blurred sides inside the middle box, set "fitMode": "blur_bg" and "outerBlur": true.
+- If the Part badge is a solid white rounded rectangle with black text, set "partStyle": "white_box".
+- If the Part badge is a dark rounded pill with white outline border, set "partStyle": "pill_outline".
+- If the Part badge is plain white text with colored underline bar, set "partStyle": "underline" and "showPartUnderline": true.
+- If titles are bold white with thick black outline, set "titleStyle": "white_black_stroke" and "accentColor": "#ffffff".
+- Return ONLY the JSON object.`;
+
+      let parsed;
+      if (provider === 'openai') {
+        const content = [{ type: 'text', text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
+        if (imageBase64) {
+          content.push({ type: 'image_url', image_url: { url: `data:${imageMime};base64,${imageBase64}` } });
+        }
+        const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+        const r = await fetch(`${cleanBase}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cleanKey}` },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            messages: [{ role: 'user', content }],
+            temperature: 0.1,
+            response_format: { type: 'json_object' }
+          })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || `OpenAI error (${r.status})`);
+        parsed = extractJsonObject(d?.choices?.[0]?.message?.content || '');
+      } else {
+        const parts = [{ text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
+        if (imageBase64) {
+          parts.push({ inlineData: { mimeType: imageMime, data: imageBase64 } });
+        }
+        const { data } = await callGeminiWithFallback({
+          apiKey: cleanKey,
+          body: {
+            contents: [{ role: 'user', parts }],
+            generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+          },
+          timeoutMs: 30000
+        });
+        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        parsed = extractJsonObject(text);
+      }
+
+      if (!parsed || !parsed.template) {
+        return sendJson(res, 502, { error: 'AI không trả về dữ liệu Template hợp lệ.' });
+      }
+      return sendJson(res, 200, { ok: true, ...parsed });
+    }
+
+    if (pathname === '/api/ai/edit') {
+      if (!prompt || !String(prompt).trim()) {
+        return sendJson(res, 400, { error: 'Prompt không được để trống.' });
+      }
+
+      const recentHistory = Array.isArray(history) ? history.slice(-4) : [];
+      const userContent = [
+        'CURRENT TIMELINE STATE (JSON):',
+        JSON.stringify(projectState || {}, null, 2),
+        recentHistory.length
+          ? `\nRECENT CONVERSATION CONTEXT:\n${recentHistory.map((h) => `- User: ${h.prompt}\n  Applied: ${h.summary}`).join('\n')}`
+          : '',
+        `\nUSER EDITING PROMPT:\n${prompt.trim()}`,
+        '\nReturn ONLY the JSON object with "summary" and "operations".'
+      ].join('\n');
+
+      const plan =
+        provider === 'openai'
+          ? await callOpenAI({ apiKey: cleanKey, model: 'gpt-4o-mini', baseUrl, userContent, isTest: false })
+          : await callGemini({ apiKey: cleanKey, userContent, isTest: false });
+
+      if (!plan || !Array.isArray(plan.operations)) {
+        return sendJson(res, 502, { error: 'AI không trả về danh sách operations hợp lệ.', raw: plan });
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        summary: String(plan.summary || 'Đã áp dụng chỉnh sửa từ prompt.'),
+        operations: plan.operations,
+        provider,
+        usedModel: plan._usedModel || 'gpt-4o-mini'
+      });
+    }
+
+    return sendJson(res, 404, { error: 'Unknown API endpoint' });
+  } catch (err) {
+    return sendJson(res, 500, { error: err?.message || 'Lỗi máy chủ khi gọi AI API.' });
+  }
+}
+
+async function serveStatic(res, pathname) {
+  const safePath = path.normalize(pathname === '/' ? '/index.html' : pathname).replace(/^(\.\.(\/|\\|$))+/, '');
+  let filePath = path.join(PUBLIC_DIR, safePath);
+
+  try {
+    const stat = await fs.stat(filePath);
+    if (stat.isDirectory()) {
+      filePath = path.join(filePath, 'index.html');
+    }
+    const content = await fs.readFile(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache'
+    });
+    res.end(content);
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404 Not Found');
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname.startsWith('/api/')) {
+    return handleApi(req, res, url.pathname, url);
+  }
+  return serveStatic(res, url.pathname);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`\n  PromptCut Studio đang chạy tại: http://${HOST}:${PORT}\n`);
+});

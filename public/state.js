@@ -1,0 +1,523 @@
+// Central Project State, Undo/Redo History, and Preset Catalogs
+
+export const ASPECT_RATIOS = {
+  '9:16': { width: 720, height: 1280, hdWidth: 1080, hdHeight: 1920, label: '9:16 TikTok' },
+  '16:9': { width: 1280, height: 720, hdWidth: 1920, hdHeight: 1080, label: '16:9 YouTube' },
+  '4:3': { width: 960, height: 720, hdWidth: 1440, hdHeight: 1080, label: '4:3 Classic' },
+  '1:1': { width: 1080, height: 1080, hdWidth: 1080, hdHeight: 1080, label: '1:1 Vuông' },
+  '4:5': { width: 864, height: 1080, hdWidth: 1080, hdHeight: 1350, label: '4:5 Instagram' }
+};
+
+export const MOTION_EFFECTS = [
+  { id: 'none', name: 'Không có', icon: '○', desc: 'Giữ nguyên khung' },
+  { id: 'zoom_in', name: 'Zoom In', icon: '🔍', desc: 'Phóng to mượt dần' },
+  { id: 'zoom_out', name: 'Zoom Out', icon: '🔎', desc: 'Thu nhỏ mượt dần' },
+  { id: 'zoom_punch', name: 'Zoom Punch', icon: '💥', desc: 'Giật zoom đầu clip' },
+  { id: 'ken_burns', name: 'Ken Burns', icon: '🎥', desc: 'Zoom + lia chéo' },
+  { id: 'shake_light', name: 'Shake Nhẹ', icon: '〰️', desc: 'Rung camera nhẹ' },
+  { id: 'shake_heavy', name: 'Shake Mạnh', icon: '⚡', desc: 'Rung mạnh giật beat' },
+  { id: 'handheld', name: 'Handheld', icon: '📹', desc: 'Cầm tay tự nhiên' },
+  { id: 'pulse_beat', name: 'Pulse Beat', icon: '🎵', desc: 'Nhún theo nhịp 120BPM' }
+];
+
+export const COLOR_FILTERS = [
+  { id: 'none', name: 'Gốc', icon: '🎨', desc: 'Không lọc màu', css: '' },
+  { id: 'cinematic', name: 'Cinematic', icon: '🎬', desc: 'Tương phản điện ảnh', css: 'contrast(1.18) saturate(0.88) sepia(0.12)' },
+  { id: 'vibrant', name: 'Vibrant', icon: '🌈', desc: 'Rực rỡ nổi bật', css: 'saturate(1.45) contrast(1.08)' },
+  { id: 'vintage', name: 'Vintage', icon: '🎞️', desc: 'Phim cổ ấm áp', css: 'sepia(0.35) contrast(1.05) brightness(0.96)' },
+  { id: 'bw', name: 'Trắng Đen', icon: '⬛', desc: 'Mono nghệ thuật', css: 'grayscale(1) contrast(1.25)' },
+  { id: 'warm', name: 'Warm Sunset', icon: '🌅', desc: 'Ánh vàng ấm', css: 'sepia(0.22) saturate(1.25) brightness(1.04)' },
+  { id: 'cool', name: 'Cool Teal', icon: '❄️', desc: 'Tông lạnh hiện đại', css: 'hue-rotate(15deg) saturate(1.12) contrast(1.08)' },
+  { id: 'cyberpunk', name: 'Cyberpunk', icon: '💜', desc: 'Neon tương phản cao', css: 'contrast(1.28) saturate(1.6) hue-rotate(-14deg)' }
+];
+
+export const TRANSITIONS = [
+  { id: 'none', name: 'Cắt thẳng', icon: '✂️', desc: 'Không chuyển cảnh' },
+  { id: 'fade', name: 'Fade Đen', icon: '🌑', desc: 'Mờ dần qua đen' },
+  { id: 'dissolve', name: 'Dissolve', icon: '✨', desc: 'Hòa tan mượt' },
+  { id: 'zoom_in', name: 'Zoom In', icon: '🚀', desc: 'Phóng vào clip sau' },
+  { id: 'zoom_out', name: 'Zoom Out', icon: '🌀', desc: 'Thu ra clip sau' },
+  { id: 'slide_left', name: 'Trượt Trái', icon: '⬅️', desc: 'Đẩy ngang sang trái' },
+  { id: 'slide_right', name: 'Trượt Phải', icon: '➡️', desc: 'Đẩy ngang sang phải' },
+  { id: 'wipe_left', name: 'Wipe Ngang', icon: '🪟', desc: 'Quét rèm ngang' },
+  { id: 'flash_white', name: 'Flash Trắng', icon: '⚡', desc: 'Chớp trắng kiểu CapCut' },
+  { id: 'glitch', name: 'Glitch', icon: '📺', desc: 'Nhiễu kỹ thuật số' }
+];
+
+export const TEXT_STYLES = [
+  { id: 'viral_red', name: 'Viral Trắng Đỏ', icon: '🔥', desc: 'Trắng + Đỏ viền đen' },
+  { id: 'capcut_bold', name: 'CapCut Bold', icon: 'Aa', desc: 'Chữ trắng viền đen' },
+  { id: 'capcut_yellow', name: 'TikTok Vàng', icon: '🌟', desc: 'Vàng đậm viền đen' },
+  { id: 'capcut_karaoke', name: 'Karaoke Highlight', icon: '🎤', desc: 'Chạy nổi từng từ' },
+  { id: 'capcut_box', name: 'Hộp Nền Đen', icon: '💬', desc: 'Sub nền hộp gọn đẹp' },
+  { id: 'neon', name: 'Neon Glow', icon: '✨', desc: 'Phát sáng cyan' },
+  { id: 'minimal', name: 'Minimal', icon: '▫️', desc: 'Thanh mảnh tinh tế' }
+];
+
+export const SUBTITLE_PRESETS = [
+  { id: 'viral_red', name: 'Viral Trắng Đỏ', icon: '🔥', desc: 'Chuẩn form mẫu (Trắng + Đỏ)', color: '#ffffff' },
+  { id: 'capcut_yellow', name: 'TikTok Vàng', icon: '🌟', desc: 'Vàng nổi viền đen', color: '#ffe600' },
+  { id: 'capcut_karaoke', name: 'Karaoke Pop', icon: '🎤', desc: 'Nổi bật theo từng từ', color: '#ffffff' },
+  { id: 'capcut_box', name: 'Hộp Phụ Đề', icon: '💬', desc: 'Trắng trên nền đen mờ', color: '#ffffff' },
+  { id: 'capcut_bold', name: 'Trắng Viền Đen', icon: 'Aa', desc: 'Chuẩn CapCut cổ điển', color: '#ffffff' },
+  { id: 'neon', name: 'Neon Glow', icon: '✨', desc: 'Phát sáng hiện đại', color: '#ffffff' }
+];
+
+export const API_MODELS = {
+  gemini: [
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Khuyên dùng - Free Tier chạy ngon)' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Cần Billing / Trả phí)' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }
+  ],
+  openai: [
+    { id: 'gpt-4o-mini', label: 'GPT-4o Mini (Khuyên dùng - Nhanh & Rẻ)' },
+    { id: 'gpt-4o', label: 'GPT-4o' },
+    { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
+    { id: 'gpt-4.1', label: 'GPT-4.1' }
+  ]
+};
+
+let uidCounter = 1;
+export function nextId(prefix = 'id') {
+  uidCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${uidCounter}`;
+}
+
+export function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+export function formatTime(sec) {
+  const safe = Math.max(0, Number(sec) || 0);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const cs = Math.floor((safe - Math.floor(safe)) * 100);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+export function getClipDuration(clip) {
+  const sourceSpan = Math.max(0.1, (clip.trimEnd ?? 5) - (clip.trimStart ?? 0));
+  const speed = clamp(Number(clip.speed) || 1, 0.25, 4);
+  return sourceSpan / speed;
+}
+
+export function createVideoClipFromMedia(media, fitMode = 'cover') {
+  return {
+    id: nextId('vclip'),
+    mediaId: media.id,
+    name: media.name,
+    kind: media.kind, // 'video' | 'image'
+    trimStart: 0,
+    trimEnd: media.duration || 5,
+    speed: 1,
+    fitMode,
+    scale: 1,
+    x: 0,
+    y: 0,
+    rotation: 0,
+    flipH: false,
+    flipV: false,
+    effect: 'none',
+    effectIntensity: 0.7,
+    transitionIn: { type: 'none', duration: 0.6 },
+    filter: 'none',
+    brightness: 1,
+    contrast: 1,
+    saturation: 1,
+    volume: 1,
+    muted: false,
+    muteRanges: []
+  };
+}
+
+export function createTextClip(opts = {}) {
+  const style = opts.style || 'capcut_bold';
+  const defaultColor = style === 'capcut_yellow' ? '#ffe600' : '#ffffff';
+  return {
+    id: nextId('tclip'),
+    text: opts.text || 'PROMPTCUT PRO',
+    start: Math.max(0, Number(opts.start) || 0),
+    duration: Math.max(0.25, Number(opts.duration) || 3),
+    position: opts.position || (opts.isSubtitle ? 'bottom' : 'center'),
+    style,
+    animation: opts.animation || 'pop',
+    color: opts.color || defaultColor,
+    isSubtitle: Boolean(opts.isSubtitle),
+    words: Array.isArray(opts.words) ? opts.words : null
+  };
+}
+
+export function createAudioClipFromMedia(media, start = 0, opts = {}) {
+  const isBgm = Boolean(opts.isBgm);
+  return {
+    id: nextId('aclip'),
+    mediaId: media.id,
+    name: media.name,
+    start: Math.max(0, Number(start) || 0),
+    trimStart: Math.max(0, Number(opts.trimStart) || 0),
+    duration: Math.max(0.5, Number(opts.duration) || media.duration || 10),
+    volume: opts.volume !== undefined ? clamp(Number(opts.volume), 0, 2) : (isBgm ? 0.2 : 0.8),
+    muted: Boolean(opts.muted),
+    isBgm,
+    loop: opts.loop !== undefined ? Boolean(opts.loop) : isBgm
+  };
+}
+
+const API_STORAGE_KEY = 'promptcut_api_config_v1';
+
+export function loadApiConfig() {
+  try {
+    const raw = localStorage.getItem(API_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        provider: parsed.provider === 'openai' ? 'openai' : 'gemini',
+        apiKey: String(parsed.apiKey || ''),
+        model: String(parsed.model || (parsed.provider === 'openai' ? 'gpt-4o-mini' : 'gemini-3.8-flash')),
+        baseUrl: String(parsed.baseUrl || 'https://api.openai.com/v1')
+      };
+    }
+  } catch { /* ignore */ }
+  return {
+    provider: 'gemini',
+    apiKey: '',
+    model: 'gemini-3.8-flash',
+    baseUrl: 'https://api.openai.com/v1'
+  };
+}
+
+export function saveApiConfig(cfg) {
+  try {
+    localStorage.setItem(API_STORAGE_KEY, JSON.stringify(cfg));
+  } catch { /* ignore */ }
+}
+
+export function createDefaultTemplate() {
+  return {
+    enabled: true,
+    videoBoxRatio: '4:3',
+    titleTop: 'HOW DRAGON BALL',
+    titleBottom: 'RETCONNED SUPER SAIYAN',
+    titleTopColor: '#ffffff',
+    titleBottomStroke: '#ffffff',
+    titleFont: 'Anton', // 'Anton' | 'Bebas Neue' | 'Impact' | 'Oswald' | 'Bangers' | 'Montserrat'
+    titleStyle: 'viral_red_outline', // 'viral_red_outline' | 'white_black_stroke' | 'yellow_red_3d' | 'tall_white_outline'
+    partText: 'PART 3',
+    partStyle: 'underline', // 'underline' | 'white_box' | 'pill_outline'
+    watermark: '@FonggMONKEY',
+    accentColor: '#f02229',
+    highlightColor: '#f02229',
+    bgColor: '#09090b',
+    outerBlur: false,
+    titleScale: 1.0,
+    boxOffsetY: 0,
+    showPartUnderline: true
+  };
+}
+
+export const TITLE_FONTS = [
+  { id: 'Anton', label: 'Anton (Cao hẹp • Mẫu Boruto/STEALING)', css: '"Anton", Impact, "Arial Black", sans-serif' },
+  { id: 'Bebas Neue', label: 'Bebas Neue (Cao gọn siêu nét)', css: '"Bebas Neue", "Anton", Impact, sans-serif' },
+  { id: 'Impact', label: 'Impact (Đậm cổ điển)', css: 'Impact, "Arial Black", "Segoe UI", sans-serif' },
+  { id: 'Oswald', label: 'Oswald Bold (Hiện đại gọn)', css: '"Oswald", Impact, sans-serif' },
+  { id: 'Bangers', label: 'Bangers (Comic / Anime)', css: '"Bangers", Impact, sans-serif' },
+  { id: 'Montserrat', label: 'Montserrat Black (Tròn dày)', css: '"Montserrat", "Arial Black", sans-serif' }
+];
+
+export const BUILTIN_TEMPLATES = [
+  {
+    id: 'dragonball_43',
+    name: '🔥 Viral Đỏ Đen (4:3)',
+    fitMode: 'cover',
+    subtitleStyle: 'viral_red',
+    template: createDefaultTemplate()
+  },
+  {
+    id: 'boruto_yellow_3d',
+    name: '💛 Vàng Bóng Đỏ 3D (Mẫu Boruto/Anton)',
+    fitMode: 'cover',
+    subtitleStyle: 'viral_red',
+    template: {
+      enabled: true,
+      videoBoxRatio: '4:3',
+      titleTop: 'WHY SEQUELS RUIN HEROES',
+      titleBottom: 'BORUTO DID NARUTO DIRTY! 😭 🔥',
+      titleTopColor: '#ffd400',
+      titleBottomStroke: '#dc2626',
+      titleFont: 'Anton',
+      titleStyle: 'yellow_red_3d',
+      partText: 'PART 1',
+      partStyle: 'underline',
+      watermark: '@FonggMONKEY',
+      accentColor: '#ffd400',
+      highlightColor: '#dc2626',
+      bgColor: '#141210',
+      outerBlur: false,
+      titleScale: 1.0,
+      boxOffsetY: 0,
+      showPartUnderline: true
+    }
+  },
+  {
+    id: 'tiktok_blur_box',
+    name: '✨ Blur Nền + Hộp Trắng (Hình 1)',
+    fitMode: 'blur_bg',
+    subtitleStyle: 'capcut_yellow',
+    template: {
+      enabled: true,
+      videoBoxRatio: '4:3',
+      titleTop: 'TIKTOK FEMINISTS',
+      titleBottom: 'ARE UNHINGED',
+      titleTopColor: '#ffffff',
+      titleBottomStroke: '#000000',
+      titleFont: 'Anton',
+      titleStyle: 'tall_white_outline',
+      partText: 'Part 2',
+      partStyle: 'white_box',
+      watermark: '@NOEL',
+      accentColor: '#ffffff',
+      highlightColor: '#ffe600',
+      bgColor: '#09090b',
+      outerBlur: true,
+      titleScale: 1.0,
+      boxOffsetY: 0,
+      showPartUnderline: false
+    }
+  },
+  {
+    id: 'capcut_pill_dark',
+    name: '⚡ CapCut Pill Đen Trắng (Hình 2)',
+    fitMode: 'cover',
+    subtitleStyle: 'viral_red',
+    template: {
+      enabled: true,
+      videoBoxRatio: '4:3',
+      titleTop: "CHINA'S IKEA TURNED",
+      titleBottom: 'INTO A PUBLIC BEDROOM',
+      titleTopColor: '#ffffff',
+      titleBottomStroke: '#000000',
+      titleFont: 'Anton',
+      titleStyle: 'tall_white_outline',
+      partText: 'PART 1',
+      partStyle: 'pill_outline',
+      watermark: '@FonggSenpai',
+      accentColor: '#ffffff',
+      highlightColor: '#00e5ff',
+      bgColor: '#09090b',
+      outerBlur: false,
+      titleScale: 0.92,
+      boxOffsetY: 0,
+      showPartUnderline: false
+    }
+  }
+];
+
+class StudioStore {
+  constructor() {
+    this.listeners = new Set();
+    this.mediaPool = []; // { id, name, kind: 'video'|'image'|'audio', url, duration, width, height, thumbnail }
+    this.project = {
+      title: 'Dự án Video 4:3 Viral',
+      aspectRatio: '9:16',
+      globalFitMode: 'cover',
+      template: createDefaultTemplate(),
+      videoClips: [],
+      textClips: [],
+      audioClips: []
+    };
+    this.selected = null; // { track: 'video'|'text'|'audio', id }
+    this.currentTime = 0;
+    this.isPlaying = false;
+    this.masterMuted = false;
+    this.pxPerSec = 70;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.promptHistory = [];
+    this.apiConfig = loadApiConfig();
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  emit(reason = 'change') {
+    if (reason !== 'playback') {
+      this.syncBgmDurations();
+    }
+    for (const fn of this.listeners) {
+      fn(reason);
+    }
+  }
+
+  snapshot() {
+    return JSON.stringify({
+      aspectRatio: this.project.aspectRatio,
+      globalFitMode: this.project.globalFitMode,
+      template: this.project.template,
+      videoClips: this.project.videoClips,
+      textClips: this.project.textClips,
+      audioClips: this.project.audioClips
+    });
+  }
+
+  pushUndo() {
+    this.undoStack.push(this.snapshot());
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.redoStack.length = 0;
+  }
+
+  undo() {
+    if (!this.undoStack.length) return false;
+    this.redoStack.push(this.snapshot());
+    const prev = JSON.parse(this.undoStack.pop());
+    Object.assign(this.project, prev);
+    this.ensureValidSelection();
+    this.currentTime = Math.min(this.currentTime, this.getTotalDuration());
+    this.emit('undo');
+    return true;
+  }
+
+  redo() {
+    if (!this.redoStack.length) return false;
+    this.undoStack.push(this.snapshot());
+    const next = JSON.parse(this.redoStack.pop());
+    Object.assign(this.project, next);
+    this.ensureValidSelection();
+    this.currentTime = Math.min(this.currentTime, this.getTotalDuration());
+    this.emit('redo');
+    return true;
+  }
+
+  ensureValidSelection() {
+    if (!this.selected) return;
+    if (this.selected.track === 'video' && !this.project.videoClips.some((c) => c.id === this.selected.id)) {
+      this.selected = this.project.videoClips[0] ? { track: 'video', id: this.project.videoClips[0].id } : null;
+    } else if (this.selected.track === 'text' && !this.project.textClips.some((c) => c.id === this.selected.id)) {
+      this.selected = null;
+    } else if (this.selected.track === 'audio' && !this.project.audioClips.some((c) => c.id === this.selected.id)) {
+      this.selected = null;
+    }
+  }
+
+  getMediaById(id) {
+    return this.mediaPool.find((m) => m.id === id) || null;
+  }
+
+  // Returns video clips with computed sequential timelineStart & timelineEnd
+  getComputedVideoClips() {
+    let cursor = 0;
+    return this.project.videoClips.map((clip, index) => {
+      const duration = getClipDuration(clip);
+      const start = cursor;
+      const end = cursor + duration;
+      cursor = end;
+      return { clip, index, start, end, duration };
+    });
+  }
+
+  getVideoDuration() {
+    let maxEnd = 0;
+    for (const item of this.getComputedVideoClips()) {
+      if (item.end > maxEnd) maxEnd = item.end;
+    }
+    return maxEnd;
+  }
+
+  getBgmClip() {
+    return this.project.audioClips.find((a) => a.isBgm) || null;
+  }
+
+  syncBgmDurations() {
+    const videoDur = this.getVideoDuration();
+    if (videoDur <= 0.05) return;
+    for (const a of this.project.audioClips) {
+      if (!a.isBgm) continue;
+      const media = this.getMediaById(a.mediaId);
+      const rawDur = Math.max(0.5, media?.duration || a.duration || 10);
+      a.start = 0;
+      a.duration = a.loop ? videoDur : Math.min(rawDur, videoDur);
+    }
+  }
+
+  getTotalDuration() {
+    let maxEnd = this.getVideoDuration();
+    const hasVideo = maxEnd > 0.05;
+    for (const t of this.project.textClips) {
+      if (t.start + t.duration > maxEnd) maxEnd = t.start + t.duration;
+    }
+    for (const a of this.project.audioClips) {
+      // Background music should fit the video length and never inflate export duration with black screen
+      if (hasVideo && a.isBgm) continue;
+      if (a.start + a.duration > maxEnd) maxEnd = a.start + a.duration;
+    }
+    return maxEnd;
+  }
+
+  getSelectedClip() {
+    if (!this.selected) return null;
+    if (this.selected.track === 'video') {
+      return this.project.videoClips.find((c) => c.id === this.selected.id) || null;
+    }
+    if (this.selected.track === 'text') {
+      return this.project.textClips.find((c) => c.id === this.selected.id) || null;
+    }
+    if (this.selected.track === 'audio') {
+      return this.project.audioClips.find((c) => c.id === this.selected.id) || null;
+    }
+    return null;
+  }
+
+  // Compact state representation sent to Gemini / OpenAI
+  getAiContextSnapshot() {
+    const computed = this.getComputedVideoClips();
+    return {
+      aspectRatio: this.project.aspectRatio,
+      globalFitMode: this.project.globalFitMode,
+      template: this.project.template,
+      playheadTime: Number(this.currentTime.toFixed(2)),
+      totalDuration: Number(this.getTotalDuration().toFixed(2)),
+      mediaPool: this.mediaPool.map((m, i) => ({
+        mediaIndex: i,
+        name: m.name,
+        kind: m.kind,
+        duration: Number((m.duration || 0).toFixed(2)),
+        width: m.width || 0,
+        height: m.height || 0
+      })),
+      videoClips: computed.map(({ clip, index, start, end, duration }) => ({
+        clipIndex: index,
+        name: clip.name,
+        timelineStart: Number(start.toFixed(2)),
+        timelineEnd: Number(end.toFixed(2)),
+        timelineDuration: Number(duration.toFixed(2)),
+        sourceTrimStart: Number(clip.trimStart.toFixed(2)),
+        sourceTrimEnd: Number(clip.trimEnd.toFixed(2)),
+        speed: clip.speed,
+        fitMode: clip.fitMode,
+        scale: clip.scale,
+        effect: clip.effect,
+        effectIntensity: clip.effectIntensity,
+        transitionIn: clip.transitionIn,
+        filter: clip.filter,
+        volume: clip.volume,
+        muted: clip.muted
+      })),
+      textClips: this.project.textClips.map((t, i) => ({
+        index: i,
+        text: t.text,
+        start: Number(t.start.toFixed(2)),
+        end: Number((t.start + t.duration).toFixed(2)),
+        duration: Number(t.duration.toFixed(2)),
+        position: t.position,
+        style: t.style,
+        color: t.color,
+        isSubtitle: Boolean(t.isSubtitle)
+      }))
+    };
+  }
+}
+
+export const store = new StudioStore();
