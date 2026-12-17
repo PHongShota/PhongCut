@@ -1,4 +1,3 @@
-import inspect
 import json
 import os
 import sys
@@ -16,27 +15,35 @@ os.environ.setdefault("OMP_NUM_THREADS", str(max(2, (os.cpu_count() or 4))))
 
 
 def patch_pyav_compat():
-    # faster-whisper passes metadata_errors="ignore" to av.open(), which only
-    # exists in PyAV >= 12. Older PyAV installs raise TypeError at transcribe time.
+    # faster-whisper 1.2.x always passes metadata_errors="ignore" to av.open(),
+    # but PyAV 19+ removed that keyword, raising TypeError at transcribe time.
     try:
         import av
-        params = inspect.signature(av.open).parameters
-        if "metadata_errors" in params:
-            return
-        orig_open = av.open
-
-        def compat_open(*args, **kwargs):
-            kwargs.pop("metadata_errors", None)
-            return orig_open(*args, **kwargs)
-
-        av.open = compat_open
-        sys.stderr.write(
-            f"[faster-whisper] PyAV {getattr(av, '__version__', '?')} is older than 12; "
-            "enabled metadata_errors compatibility shim. Run 'pip install -U av' to update.\n"
-        )
-        sys.stderr.flush()
     except Exception:
-        pass
+        return
+    if getattr(av.open, "_phongcut_compat", False):
+        return
+    orig_open = av.open
+    warned = [False]
+
+    def compat_open(*args, **kwargs):
+        try:
+            return orig_open(*args, **kwargs)
+        except TypeError as exc:
+            if "metadata_errors" in kwargs and "metadata_errors" in str(exc):
+                kwargs.pop("metadata_errors", None)
+                if not warned[0]:
+                    warned[0] = True
+                    sys.stderr.write(
+                        f"[faster-whisper] PyAV {getattr(av, '__version__', '?')} dropped metadata_errors; "
+                        "compatibility shim active. Pin av<19 or upgrade faster-whisper.\n"
+                    )
+                    sys.stderr.flush()
+                return orig_open(*args, **kwargs)
+            raise
+
+    compat_open._phongcut_compat = True
+    av.open = compat_open
 
 
 patch_pyav_compat()
