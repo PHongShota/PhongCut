@@ -45,16 +45,19 @@ function uint8ToBase64(bytes) {
 
 const mediaDecodedAudioCache = new Map(); // mediaId -> AudioBuffer
 
-// Extracts the current timeline's speech tracks into a 16kHz mono Float32 PCM array (speech-grade precision)
-async function renderTimelineMonoAudio() {
+// Extracts a timeline window [startSec, endSec] into speech-grade 16kHz mono Float32 PCM.
+// Rendering small windows keeps both browser and server memory low (works for long videos on 512MB hosts).
+async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requireAudio = false } = {}) {
   const totalDuration = store.getTotalDuration();
   if (totalDuration <= 0.1) {
     throw new Error('Timeline đang trống, hãy thêm video hoặc audio trước.');
   }
 
   const targetRate = 16000;
-  const maxDuration = Math.min(totalDuration, 900); // supports up to 15 minutes cleanly
-  const offlineCtx = new OfflineAudioContext(1, Math.ceil(maxDuration * targetRate), targetRate);
+  const winStart = Math.max(0, Math.min(startSec, totalDuration));
+  const winEnd = Math.max(winStart + 0.05, Math.min(endSec ?? totalDuration, totalDuration));
+  const winDur = winEnd - winStart;
+  const offlineCtx = new OfflineAudioContext(1, Math.max(1, Math.ceil(winDur * targetRate)), targetRate);
 
   async function decodeMedia(media) {
     if (!media) return null;
@@ -70,64 +73,98 @@ async function renderTimelineMonoAudio() {
     }
   }
 
-  let videoScheduled = 0;
   const computedVideos = store.getComputedVideoClips();
+  const hasVideoAudio = computedVideos.some(({ clip }) => !clip.muted && (clip.volume ?? 1) > 0.01);
+
+  let videoScheduled = 0;
   for (const { clip, start, duration } of computedVideos) {
-    if (clip.muted || clip.volume <= 0.01) continue;
-    if (start >= maxDuration) break;
+    if (clip.muted || (clip.volume ?? 1) <= 0.01) continue;
+    const clipEnd = start + duration;
+    if (clipEnd <= winStart || start >= winEnd) continue;
     const media = store.getMediaById(clip.mediaId);
     if (!media || media.kind !== 'video') continue;
     const buf = await decodeMedia(media);
     if (!buf) continue;
 
     const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+    const overlapStart = Math.max(start, winStart);
+    const overlapEnd = Math.min(clipEnd, winEnd);
+    if (overlapEnd <= overlapStart) continue;
+
+    const when = Math.max(0, overlapStart - winStart);
+    const elapsedInClip = overlapStart - start;
+    const trimStart = Math.max(0, Number(clip.trimStart) || 0);
+    const srcOffset = Math.max(0, Math.min(trimStart + elapsedInClip * speed, buf.duration - 0.02));
+    const outDur = Math.max(0.02, Math.min(overlapEnd - overlapStart, winDur - when));
+    // AudioBufferSourceNode.start(when, offset, duration): duration is in SOURCE-buffer seconds,
+    // so multiply by playbackRate to cover the desired output/timeline duration.
+    const srcDur = Math.min(outDur * speed, Math.max(0, buf.duration - srcOffset));
+    if (srcDur <= 0.001) continue;
+
     const src = offlineCtx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = speed;
     const gain = offlineCtx.createGain();
     gain.gain.value = Math.min(2, clip.volume ?? 1);
     src.connect(gain).connect(offlineCtx.destination);
-
-    const srcOffset = Math.max(0, Math.min(clip.trimStart, buf.duration - 0.05));
-    const maxPlayOut = Math.max(0.05, (buf.duration - srcOffset) / speed);
-    // AudioBufferSourceNode.start(when, offset, duration) takes OUTPUT duration!
-    const playOutDur = Math.max(0.05, Math.min(duration, maxPlayOut, maxDuration - start));
-    src.start(start, srcOffset, playOutDur);
+    src.start(when, srcOffset, srcDur);
     videoScheduled += 1;
   }
 
   let audioScheduled = 0;
   for (const aClip of store.project.audioClips) {
-    if (aClip.muted || aClip.volume <= 0.01) continue;
+    if (aClip.muted || (aClip.volume ?? 0.8) <= 0.01) continue;
     // Skip background music when video clips already carry spoken dialogue so BGM doesn't ruin speech sync!
-    if (aClip.isBgm && videoScheduled > 0) continue;
-    if (aClip.start >= maxDuration) continue;
+    if (aClip.isBgm && hasVideoAudio) continue;
+    const clipStart = aClip.start;
+    const clipEnd = aClip.start + aClip.duration;
+    if (clipEnd <= winStart || clipStart >= winEnd) continue;
     const media = store.getMediaById(aClip.mediaId);
     const buf = await decodeMedia(media);
     if (!buf) continue;
+
+    const overlapStart = Math.max(clipStart, winStart);
+    const overlapEnd = Math.min(clipEnd, winEnd);
+    if (overlapEnd <= overlapStart) continue;
+
+    const when = Math.max(0, overlapStart - winStart);
+    const elapsedInClip = overlapStart - clipStart;
+    const trimStart = Math.max(0, Number(aClip.trimStart) || 0);
+    const srcOffset = Math.max(0, Math.min(trimStart + elapsedInClip, buf.duration - 0.02));
+    const playDur = Math.max(0.02, Math.min(overlapEnd - overlapStart, buf.duration - srcOffset, winDur - when));
 
     const src = offlineCtx.createBufferSource();
     src.buffer = buf;
     const gain = offlineCtx.createGain();
     gain.gain.value = Math.min(2, aClip.volume ?? 0.8);
     src.connect(gain).connect(offlineCtx.destination);
-
-    const srcOffset = Math.max(0, Math.min(aClip.trimStart || 0, buf.duration - 0.05));
-    const playDur = Math.max(0.05, Math.min(aClip.duration, buf.duration - srcOffset, maxDuration - aClip.start));
-    src.start(aClip.start, srcOffset, playDur);
+    src.start(when, srcOffset, playDur);
     audioScheduled += 1;
   }
 
   if (videoScheduled + audioScheduled === 0) {
-    throw new Error('Không tìm thấy âm thanh trong video (video có thể không có tiếng hoặc đang bị tắt tiếng).');
+    if (requireAudio) {
+      throw new Error('Không tìm thấy âm thanh trong video (video có thể không có tiếng hoặc đang bị tắt tiếng).');
+    }
+    return { samples: new Float32Array(0), sampleRate: targetRate, durationSec: 0, scheduled: 0 };
   }
 
   const rendered = await offlineCtx.startRendering();
   return {
     samples: rendered.getChannelData(0),
     sampleRate: targetRate,
-    durationSec: maxDuration
+    durationSec: winDur,
+    scheduled: videoScheduled + audioScheduled
   };
+}
+
+async function renderTimelineMonoAudio() {
+  const totalDuration = store.getTotalDuration();
+  if (totalDuration <= 0.1) {
+    throw new Error('Timeline đang trống, hãy thêm video hoặc audio trước.');
+  }
+  const maxDuration = Math.min(totalDuration, 900);
+  return renderTimelineMonoAudioRange(0, maxDuration, { requireAudio: true });
 }
 
 // Compute 20ms RMS energy envelope for voice-activity detection & silence boundary splitting
@@ -358,42 +395,25 @@ export async function autoGenerateSubtitles({
   position = 'bottom',
   onProgress
 } = {}) {
-  // Primary mode: local faster-whisper (CTranslate2 Batched, CPU int8, word_timestamps=True) with LIVE streaming progress!
+  // Primary mode: local faster-whisper (CTranslate2 Batched, CPU int8, word_timestamps=True) with LIVE progress!
+  // The timeline audio is rendered + transcribed in short chunks (~90s) so long videos stay well inside
+  // low-RAM cloud hosts (Render Free 512MB) and are no longer cut off at 15 minutes.
   if (engine === 'faster_whisper') {
-    if (onProgress) onProgress('Đang tách âm thanh 16kHz từ video...');
-    const { samples, sampleRate } = await renderTimelineMonoAudio();
-    const wavBytes = encodeWavMono16(samples, sampleRate);
+    const totalDuration = store.getTotalDuration();
+    if (totalDuration <= 0.1) {
+      throw new Error('Timeline đang trống, hãy thêm video hoặc audio trước.');
+    }
 
     const effectiveModel = language === 'vi' && model.endsWith('.en') ? model.slice(0, -3) : model;
-    if (onProgress) onProgress(`Đang khởi chạy faster-whisper (${effectiveModel} • Batched int8)...`);
-
-    const qs = new URLSearchParams({
-      model: effectiveModel,
-      language,
-      maxWords: '6',
-      maxChars: '36',
-      job: '1'
-    });
-    const res0 = await fetch(`/api/whisper/transcribe?${qs.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: wavBytes
-    }).catch(() => null);
-    const startRes = res0;
-    let initialData = {};
-    if (startRes) initialData = await startRes.json().catch(() => ({}));
-    if (!startRes || !startRes.ok || !initialData.jobId) {
-      const errStatus = startRes?.status || 0;
-      if (errStatus === 502 || errStatus === 503 || errStatus === 504) {
-        // Transient cloud restart — fall through to retry loop below
-      } else if (startRes && !startRes.ok) {
-        throw new Error(initialData.error || `Lỗi faster-whisper (${startRes.status})`);
-      } else if (!startRes) {
-        // network error — retry loop below
-      } else {
-        throw new Error(initialData.error || 'Không khởi động được tiến trình faster-whisper.');
-      }
+    const CHUNK_SEC = 90;
+    const PAD_SEC = 1.0;
+    const cores = [];
+    for (let s = 0; s < totalDuration - 0.05; s += CHUNK_SEC) {
+      cores.push({ start: s, end: Math.min(totalDuration, s + CHUNK_SEC) });
     }
+    if (cores.length === 0) cores.push({ start: 0, end: totalDuration });
+
+    if (onProgress) onProgress(`Đang tách âm thanh 16kHz từ video (${cores.length} đoạn)...`);
 
     store.pushUndo();
     store.project.textClips = store.project.textClips.filter((t) => !t.isSubtitle);
@@ -401,7 +421,7 @@ export async function autoGenerateSubtitles({
 
     const color = style === 'capcut_yellow' ? '#ffe600' : '#ffffff';
     let totalAdded = 0;
-    let finalNote = '';
+    let anyAudioFound = false;
 
     const pushBatch = (items) => {
       const fitted = splitLongSubtitleItems(items || [], 6, 36);
@@ -434,7 +454,15 @@ export async function autoGenerateSubtitles({
     };
 
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const startJob = async () => {
+    const qs = new URLSearchParams({
+      model: effectiveModel,
+      language,
+      maxWords: '6',
+      maxChars: '36',
+      job: '1'
+    });
+
+    const startJob = async (wavBytes, chunkIndex) => {
       let lastErr = null;
       for (let attempt = 0; attempt < 6; attempt++) {
         try {
@@ -449,94 +477,144 @@ export async function autoGenerateSubtitles({
           if (![502, 503, 504].includes(res.status)) throw lastErr;
         } catch (err) {
           lastErr = err;
-          if (err?.message && !/fetch|network|failed|load/i.test(err.message)) throw err;
+          if (!(err instanceof TypeError) && err?.message && !/fetch|network|failed|load/i.test(err.message)) throw err;
         }
-        if (onProgress) onProgress(`Máy chủ đang khởi động lại, thử lại (${attempt + 1}/6)...`);
+        if (onProgress) {
+          onProgress(`Máy chủ đang khởi động lại, thử lại (${attempt + 1}/6)...`);
+        }
         await sleep(3000);
       }
       throw lastErr || new Error('Không khởi động được tiến trình faster-whisper.');
     };
 
-    let cursor = 0;
-    let completed = false;
-    let jobId = initialData.jobId || null;
-    let restarts = 0;
-    let pollFails = 0;
-    const deadline = Date.now() + 35 * 60 * 1000;
+    const runChunkJob = async (wavBytes, ci, core, sliceStart) => {
+      let jobId = null;
+      let restarts = 0;
+      let pollFails = 0;
+      const deadline = Date.now() + 15 * 60 * 1000;
 
-    while (Date.now() < deadline) {
-      if (!jobId) {
-        jobId = await startJob();
-        cursor = 0;
+      while (Date.now() < deadline) {
+        if (!jobId) {
+          jobId = await startJob(wavBytes, ci);
+          pollFails = 0;
+        }
+        let pollRes = null;
+        let data = null;
+        try {
+          pollRes = await fetch(`/api/whisper/job?id=${encodeURIComponent(jobId)}&cursor=0`, { cache: 'no-store' });
+          data = await pollRes.json().catch(() => ({}));
+        } catch {
+          pollRes = null;
+          data = null;
+        }
+
+        if (!pollRes || !pollRes.ok) {
+          const status = pollRes?.status || 0;
+          if (status === 404 && restarts < 3) {
+            restarts += 1;
+            jobId = null;
+            if (onProgress) onProgress('Máy chủ vừa khởi động lại, tự động chạy lại đoạn phụ đề...');
+            await sleep(2000);
+            continue;
+          }
+          const retryable = status === 0 || status === 502 || status === 503 || status === 504;
+          if (retryable && pollFails < 60) {
+            pollFails += 1;
+            if (onProgress) {
+              onProgress(`Máy chủ đang bận/khởi động lại, thử kết nối lại (${pollFails}/60)...`);
+            }
+            await sleep(1500);
+            continue;
+          }
+          if (status === 404) {
+            throw new Error('Máy chủ đã khởi động lại giữa chừng. Hãy bấm tạo phụ đề lại.');
+          }
+          throw new Error(data?.error || `Mất kết nối tiến trình faster-whisper (${status || 'lỗi mạng'}).`);
+        }
         pollFails = 0;
-      }
-      let pollRes = null;
-      let data = null;
-      try {
-        pollRes = await fetch(`/api/whisper/job?id=${encodeURIComponent(jobId)}&cursor=${cursor}`, { cache: 'no-store' });
-        data = await pollRes.json().catch(() => ({}));
-      } catch (err) {
-        pollRes = null;
-        data = null;
-      }
 
-      if (!pollRes || !pollRes.ok) {
-        const status = pollRes?.status || 0;
-        if (status === 404 && restarts < 2 && totalAdded === 0) {
-          restarts += 1;
-          jobId = null;
-          if (onProgress) onProgress('Máy chủ vừa khởi động lại, tự động chạy lại tiến trình phụ đề...');
-          await sleep(2000);
-          continue;
+        if (data.status === 'done') {
+          const subtitles = Array.isArray(data.result?.subtitles)
+            ? data.result.subtitles
+            : Array.isArray(data.subtitles)
+              ? data.subtitles
+              : [];
+          return { note: data.note || '', subtitles };
         }
-        const retryable = status === 0 || status === 502 || status === 503 || status === 504;
-        if (retryable && pollFails < 60) {
-          pollFails += 1;
-          if (onProgress) onProgress(`Máy chủ đang bận/khởi động lại, thử kết nối lại (${pollFails}/60)...`);
-          await sleep(1500);
-          continue;
+        if (data.status === 'error') {
+          throw new Error(data.error || 'Lỗi faster-whisper.');
         }
-        if (status === 404) {
-          throw new Error('Máy chủ đã khởi động lại giữa chừng. Hãy bấm tạo phụ đề lại.');
+        if (onProgress) {
+          const chunkPct = Math.max(0, Math.min(100, Number(data.percent) || 0));
+          const overallPct = Math.min(99, Math.round(((ci + chunkPct / 100) / cores.length) * 100));
+          const absTime = sliceStart + (Number(data.timeSec) || 0);
+          if (Number(data.percent) > 0 && Number(data.duration) > 0) {
+            onProgress(`⚡ Sub ${overallPct}% • Đoạn ${ci + 1}/${cores.length} • ${fmtSec(absTime)}/${fmtSec(totalDuration)} (${totalAdded} câu)...`);
+          } else if (data.message) {
+            onProgress(`${data.message} • Đoạn ${ci + 1}/${cores.length}`);
+          }
         }
-        throw new Error(data?.error || `Mất kết nối tiến trình faster-whisper (${status || 'lỗi mạng'}).`);
+        await sleep(1000);
       }
-      pollFails = 0;
+      throw new Error('Tiến trình faster-whisper chạy quá lâu. Hãy thử video ngắn hơn hoặc chọn model nhẹ hơn (tiny.en).');
+    };
 
-      if (Array.isArray(data.subtitles) && data.subtitles.length > 0) {
-        cursor = Number.isFinite(Number(data.cursor)) ? Number(data.cursor) : cursor + data.subtitles.length;
-        pushBatch(data.subtitles);
-      } else if (Number.isFinite(Number(data.cursor))) {
-        cursor = Number(data.cursor);
-      }
-      if (data.status === 'done') {
-        completed = true;
-        finalNote = data.note || '';
-        if (totalAdded === 0 && Array.isArray(data.result?.subtitles) && data.result.subtitles.length > 0) {
-          pushBatch(data.result.subtitles);
-        }
-        break;
-      }
-      if (data.status === 'error') {
-        throw new Error(data.error || 'Lỗi faster-whisper.');
-      }
+    for (let ci = 0; ci < cores.length; ci++) {
+      const core = cores[ci];
+      const sliceStart = Math.max(0, core.start - PAD_SEC);
+      const sliceEnd = Math.min(totalDuration, core.end + PAD_SEC);
+
       if (onProgress) {
-        if (data.percent > 0 && data.duration > 0) {
-          onProgress(`⚡ Sub ${data.percent}% • ${fmtSec(data.timeSec)}/${fmtSec(data.duration)} (${totalAdded} câu)...`);
-        } else if (data.message) {
-          onProgress(data.message);
-        }
+        onProgress(`Đang tách âm thanh đoạn ${ci + 1}/${cores.length} (${fmtSec(core.start)}/${fmtSec(totalDuration)})...`);
       }
-      await sleep(1000);
+      const sliceAudio = await renderTimelineMonoAudioRange(sliceStart, sliceEnd);
+      if (!sliceAudio.samples || sliceAudio.samples.length === 0) continue;
+      anyAudioFound = true;
+
+      const wavBytes = encodeWavMono16(sliceAudio.samples, sliceAudio.sampleRate);
+      if (onProgress) {
+        onProgress(`Đang khởi chạy faster-whisper đoạn ${ci + 1}/${cores.length} (${effectiveModel} • Batched int8)...`);
+      }
+      const result = await runChunkJob(wavBytes, ci, core, sliceStart);
+
+      const isLast = ci === cores.length - 1;
+      const mapped = [];
+      for (const item of result.subtitles || []) {
+        const relStart = Number(item.start) || 0;
+        const relEnd = Math.max(Number(item.end) || 0, relStart + 0.2);
+        const absStart = sliceStart + relStart;
+        const absEnd = sliceStart + relEnd;
+        const mid = (absStart + absEnd) / 2;
+        const inCore = mid >= core.start - 0.05 && (isLast ? mid <= core.end + 0.3 : mid < core.end);
+        if (!inCore) continue;
+        const words = Array.isArray(item.words)
+          ? item.words.map((w) => ({
+              word: w.word,
+              start: Number((sliceStart + (Number(w.start) || 0)).toFixed(3)),
+              end: Number((sliceStart + (Number(w.end) || 0)).toFixed(3))
+            }))
+          : null;
+        mapped.push({
+          text: item.text,
+          start: Number(Math.max(0, absStart).toFixed(3)),
+          end: Number(Math.max(0, absEnd).toFixed(3)),
+          words
+        });
+      }
+
+      if (mapped.length > 0) pushBatch(mapped);
+      await sleep(30);
     }
 
-    if (!completed) {
-      throw new Error('Tiến trình faster-whisper chạy quá lâu. Hãy thử video ngắn hơn hoặc chọn model nhẹ hơn (tiny.en).');
+    if (!anyAudioFound) {
+      throw new Error('Không tìm thấy âm thanh trong video (video có thể không có tiếng hoặc đang bị tắt tiếng).');
     }
 
     return {
       count: totalAdded,
-      note: finalNote || `Đã tạo ${totalAdded} dòng phụ đề karaoke bằng faster-whisper (${effectiveModel} • int8)!`
+      note: totalAdded > 0
+        ? `Đã tạo ${totalAdded} dòng phụ đề karaoke bằng faster-whisper (${effectiveModel} • int8)!`
+        : 'Không phát hiện giọng nói rõ trong audio.'
     };
   }
 

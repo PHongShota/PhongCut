@@ -685,6 +685,7 @@ async function handleApi(req, res, pathname, url) {
 
       const wavPath = path.join(getTempDir(), `fw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.wav`);
       await fs.writeFile(wavPath, wavBuffer);
+      wavBuffer = null;
 
       if (wantsJob) {
         const jobId = `wj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
