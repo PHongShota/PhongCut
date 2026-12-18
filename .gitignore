@@ -13,3 +13,5 @@ bin/ffprobe.exe
 Thumbs.db
 *.log
 .env
+.export-config.json
+.saved-templates.json

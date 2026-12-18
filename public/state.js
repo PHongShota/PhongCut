@@ -60,7 +60,15 @@ export const SUBTITLE_PRESETS = [
   { id: 'capcut_karaoke', name: 'Karaoke Pop', icon: '🎤', desc: 'Nổi bật theo từng từ', color: '#ffffff' },
   { id: 'capcut_box', name: 'Hộp Phụ Đề', icon: '💬', desc: 'Trắng trên nền đen mờ', color: '#ffffff' },
   { id: 'capcut_bold', name: 'Trắng Viền Đen', icon: 'Aa', desc: 'Chuẩn CapCut cổ điển', color: '#ffffff' },
-  { id: 'neon', name: 'Neon Glow', icon: '✨', desc: 'Phát sáng hiện đại', color: '#ffffff' }
+  { id: 'neon', name: 'Neon Glow', icon: '✨', desc: 'Phát sáng hiện đại', color: '#ffffff' },
+  { id: 'cc_red_glow', name: 'THE Đỏ Glow', icon: '🔴', desc: 'Đỏ nghiêng viền trắng phát sáng', color: '#ff1e1e' },
+  { id: 'cc_white_stroke', name: 'quick Trắng Đen', icon: '⚪', desc: 'Trắng đậm viền đen dày', color: '#ffffff' },
+  { id: 'cc_cyan_hi', name: 'Cao Hẹp Cyan', icon: '🔵', desc: 'Trắng cao hẹp nổi xanh Cyan', color: '#00c8ff' },
+  { id: 'cc_yellow_hi', name: 'THE QUICK Vàng', icon: '🟡', desc: 'Chữ nổi Vàng + Trắng viền đen', color: '#ffe600' },
+  { id: 'cc_green_hi', name: 'THE QUICK Xanh', icon: '🟢', desc: 'Chữ nổi Xanh lá + Trắng viền đen', color: '#4ade80' },
+  { id: 'cc_gold_bold', name: 'The Vàng Kem', icon: '✨', desc: 'Vàng kem đậm đổ bóng đen', color: '#ffe45e' },
+  { id: 'cc_lemon_stroke', name: 'quick Vàng Chanh', icon: '⚡', desc: 'Vàng chanh viền đen dày', color: '#f2ff00' },
+  { id: 'cc_mint_italic', name: 'QUICK Xanh Ngọc', icon: '💚', desc: 'Xanh ngọc nghiêng viền đen dày', color: '#2ee89a' }
 ];
 
 export const API_MODELS = {
@@ -223,14 +231,37 @@ export function createDefaultTemplate() {
   };
 }
 
+export const TITLE_STYLE_PRESETS = [
+  { id: 'viral_red_outline', name: 'Đỏ viền trắng', sample: 'VIRAL', cls: 'cc-pv-viral-red', desc: 'Đỏ viền trắng (4:3)' },
+  { id: 'yellow_red_3d', name: 'Vàng bóng đỏ 3D', sample: 'BORUTO', cls: 'cc-pv-yellow-3d', desc: 'Vàng bóng đỏ 3D (Mẫu Boruto)' },
+  { id: 'tall_white_outline', name: 'Trắng cao viền đen', sample: 'STEALING', cls: 'cc-pv-tall-white', desc: 'Trắng cao viền đen' },
+  { id: 'white_black_stroke', name: 'Trắng viền đen dày', sample: 'BOLD', cls: 'cc-pv-white-stroke', desc: 'Trắng viền đen dày' },
+  { id: 'cc_red_glow', name: 'THE Đỏ Glow', sample: 'THE', cls: 'cc-pv-red-glow', desc: 'Đỏ nghiêng viền trắng phát sáng (Hình 2 #1)' },
+  { id: 'cc_white_stroke', name: 'quick Trắng Đậm', sample: 'quick', cls: 'cc-pv-white-stroke', desc: 'Trắng đậm viền đen đổ bóng (Hình 2 #2)' },
+  { id: 'cc_cyan_hi', name: 'Cao Hẹp Cyan', sample: 'COKELAT <em>YANG</em>', cls: 'cc-pv-cyan-hi', desc: 'Cao hẹp trắng + nổi xanh Cyan (Hình 2 #3)' },
+  { id: 'cc_yellow_hi', name: 'THE QUICK Vàng', sample: '<em>THE</em> QUICK', cls: 'cc-pv-yellow-hi', desc: 'Chữ nổi Vàng + Trắng viền đen (Hình 2 #4)' },
+  { id: 'cc_green_hi', name: 'THE QUICK Xanh', sample: '<em>THE</em> QUICK', cls: 'cc-pv-green-hi', desc: 'Chữ nổi Xanh lá + Trắng viền đen (Hình 2 #5)' },
+  { id: 'cc_gold_bold', name: 'The Vàng Kem', sample: 'The', cls: 'cc-pv-gold-bold', desc: 'Vàng kem đậm đổ bóng đen (Hình 2 #6)' },
+  { id: 'cc_lemon_stroke', name: 'quick Vàng Chanh', sample: 'quick', cls: 'cc-pv-lemon-stroke', desc: 'Vàng chanh viền đen dày (Hình 2 #7)' },
+  { id: 'cc_mint_italic', name: 'QUICK Xanh Ngọc', sample: 'QUICK', cls: 'cc-pv-mint-italic', desc: 'Xanh ngọc nghiêng viền đen dày (Hình 2 #8)' }
+];
+
 export const SUBTITLE_STYLE_PRESETS = [
-  { id: 'viral_red', name: '🔥 Viral Trắng Đỏ', desc: 'Chữ trắng viền đen, từ đang nói đỏ' },
-  { id: 'capcut_karaoke', name: '🎤 Karaoke Từng Từ', desc: 'Từ đang đọc có hộp màu nổi bật' },
-  { id: 'capcut_yellow', name: '💛 TikTok Vàng', desc: 'Chữ vàng viền đen kiểu CapCut' },
-  { id: 'capcut_box', name: '⬛ CapCut Box', desc: 'Hộp đen mờ sau chữ trắng' },
-  { id: 'minimal', name: '✨ Minimal Trắng', desc: 'Chữ trắng mảnh bóng mờ tinh tế' },
-  { id: 'neon', name: '💡 Neon Cyan', desc: 'Chữ trắng phát sáng neon' },
-  { id: 'capcut_bold', name: '🔠 Bold Viền Đen', desc: 'Chữ in đậm viền đen cổ điển' }
+  { id: 'viral_red', name: '🔥 Viral Trắng Đỏ', sample: 'VIRAL <em>RED</em>', cls: 'cc-pv-viral-red', desc: 'Chữ trắng viền đen, từ đang nói đỏ' },
+  { id: 'capcut_karaoke', name: '🎤 Karaoke Từng Từ', sample: 'KARAOKE', cls: 'cc-pv-karaoke', desc: 'Từ đang đọc có hộp màu nổi bật' },
+  { id: 'capcut_yellow', name: '💛 TikTok Vàng', sample: 'TikTok', cls: 'cc-pv-gold-bold', desc: 'Chữ vàng viền đen kiểu CapCut' },
+  { id: 'capcut_box', name: '⬛ CapCut Box', sample: 'Subtitle', cls: 'cc-pv-box', desc: 'Hộp đen mờ sau chữ trắng' },
+  { id: 'minimal', name: '✨ Minimal Trắng', sample: 'Minimal', cls: 'cc-pv-minimal', desc: 'Chữ trắng mảnh bóng mờ tinh tế' },
+  { id: 'neon', name: '💡 Neon Cyan', sample: 'NEON', cls: 'cc-pv-neon', desc: 'Chữ trắng phát sáng neon' },
+  { id: 'capcut_bold', name: '🔠 Bold Viền Đen', sample: 'BOLD', cls: 'cc-pv-white-stroke', desc: 'Chữ in đậm viền đen cổ điển' },
+  { id: 'cc_red_glow', name: '🔴 THE Đỏ Glow', sample: 'THE', cls: 'cc-pv-red-glow', desc: 'Đỏ nghiêng viền trắng phát sáng (Hình 2 #1)' },
+  { id: 'cc_white_stroke', name: '⚪ quick Trắng Đen', sample: 'quick', cls: 'cc-pv-white-stroke', desc: 'Trắng đậm viền đen đổ bóng (Hình 2 #2)' },
+  { id: 'cc_cyan_hi', name: '🔵 Cao Hẹp Cyan', sample: 'COKELAT <em>YANG</em>', cls: 'cc-pv-cyan-hi', desc: 'Cao hẹp trắng nổi xanh Cyan từng từ (Hình 2 #3)' },
+  { id: 'cc_yellow_hi', name: '🟡 THE QUICK Vàng', sample: '<em>THE</em> QUICK', cls: 'cc-pv-yellow-hi', desc: 'Chữ trắng nổi từ Vàng viền đen (Hình 2 #4)' },
+  { id: 'cc_green_hi', name: '🟢 THE QUICK Xanh', sample: '<em>THE</em> QUICK', cls: 'cc-pv-green-hi', desc: 'Chữ trắng nổi từ Xanh lá viền đen (Hình 2 #5)' },
+  { id: 'cc_gold_bold', name: '✨ The Vàng Kem', sample: 'The', cls: 'cc-pv-gold-bold', desc: 'Vàng kem đậm đổ bóng đen (Hình 2 #6)' },
+  { id: 'cc_lemon_stroke', name: '⚡ quick Vàng Chanh', sample: 'quick', cls: 'cc-pv-lemon-stroke', desc: 'Vàng chanh viền đen dày (Hình 2 #7)' },
+  { id: 'cc_mint_italic', name: '💚 QUICK Xanh Ngọc', sample: 'QUICK', cls: 'cc-pv-mint-italic', desc: 'Xanh ngọc nghiêng viền đen dày (Hình 2 #8)' }
 ];
 
 export const TITLE_FONTS = [
@@ -243,6 +274,36 @@ export const TITLE_FONTS = [
 ];
 
 export const BUILTIN_TEMPLATES = [
+  {
+    id: 'teke_teke_form',
+    name: '👻 Mẹ Teke Teke (Form Hình 1)',
+    fitMode: 'blur_bg',
+    subtitleStyle: 'cc_white_stroke',
+    template: {
+      enabled: true,
+      videoBoxRatio: '4:3',
+      titleTop: 'WHAT IF TEKE TEKE WAS YOUR',
+      titleBottom: 'MOM? (SHE HAS NO LEGS)',
+      titleTopX: 0.5,
+      titleTopY: 0.18,
+      titleBottomX: 0.5,
+      titleBottomY: 0.228,
+      titleTopColor: '#ffffff',
+      titleBottomStroke: '#ffffff',
+      titleFont: 'Bebas Neue',
+      titleStyle: 'viral_red_outline',
+      partText: 'Part 1',
+      partStyle: 'white_box',
+      watermark: '@Fonggcauca',
+      accentColor: '#f02229',
+      highlightColor: '#f02229',
+      bgColor: '#09090b',
+      outerBlur: true,
+      titleScale: 1.0,
+      boxOffsetY: 0,
+      showPartUnderline: false
+    }
+  },
   {
     id: 'dragonball_43',
     name: '🔥 Viral Đỏ Đen (4:3)',

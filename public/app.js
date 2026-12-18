@@ -11,6 +11,7 @@ import {
   createTextClip,
   createDefaultTemplate,
   BUILTIN_TEMPLATES,
+  TITLE_STYLE_PRESETS,
   SUBTITLE_STYLE_PRESETS,
   saveApiConfig
 } from './state.js';
@@ -233,6 +234,9 @@ function renderApiBadge() {
 
 function openApiModal() {
   $('apiKeyInput').value = store.apiConfig.apiKey || '';
+  $('apiKeyInput').placeholder = store.serverCapabilities?.serverHasApiKey
+    ? 'Đã gắn sẵn API Key trên Server (.env) — để trống để dùng mặc định'
+    : 'Nhập API key';
   $('apiTestStatus').classList.add('hidden');
   $('modalApi').classList.remove('hidden');
 }
@@ -331,7 +335,7 @@ async function runPromptText(rawPrompt, sourceInputEl = null) {
       engine.seek(0);
       return;
     }
-    if (!store.apiConfig.apiKey) {
+    if (!store.apiConfig.apiKey && !store.serverCapabilities?.serverHasApiKey) {
       showToast('Chưa tìm thấy phụ đề / đoạn phù hợp để cắt tự động (hãy tạo phụ đề faster-whisper trước nhé).', 'error');
       return;
     }
@@ -421,14 +425,346 @@ let multiPartRows = [
   { id: 'mp_2', start: '1:00', end: '2:00', speed: 1.0, prompt: '' },
   { id: 'mp_3', start: '2:00', end: '3:00', speed: 1.0, prompt: '' }
 ];
-// Set by "Cắt tất cả Part lên Timeline": maps each Part idx -> its range on the NEW concatenated timeline
+// Set by "Cắt tất cả Part lên Timeline" / single Part run: maps each Part row -> its range on the cut timeline
 let multiPartCutRanges = null;
+// Preserves the original uncut timeline + full subtitles so users can cut/export ANY number of Parts repeatedly!
+let multiPartSourceSnapshot = null;
+
+function computeVideoClipLayout(videoClips) {
+  let cursor = 0;
+  return (videoClips || []).map((clip) => {
+    const speed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
+    const span = Math.max(0.1, (Number(clip.trimEnd) || 1) - (Number(clip.trimStart) || 0));
+    const duration = span / speed;
+    const start = cursor;
+    const end = cursor + duration;
+    cursor = end;
+    return { clip, start, end, duration, speed };
+  });
+}
+
+function getPrimarySourceVideoMedia() {
+  for (const clip of store.project.videoClips) {
+    const m = store.getMediaById(clip.mediaId);
+    if (m && m.kind === 'video') return m;
+  }
+  return store.mediaPool.find((m) => m.kind === 'video') || store.mediaPool[0] || null;
+}
+
+function isSnapshotValidForCurrentProject() {
+  if (!multiPartSourceSnapshot || !Array.isArray(multiPartSourceSnapshot.videoClips) || multiPartSourceSnapshot.videoClips.length === 0) {
+    return false;
+  }
+  const snapIds = new Set(multiPartSourceSnapshot.videoClips.map((c) => c.mediaId));
+  for (const id of snapIds) {
+    if (!store.getMediaById(id)) return false;
+  }
+  if (store.project.videoClips.length > 0) {
+    const hasCommon = store.project.videoClips.some((c) => snapIds.has(c.mediaId));
+    if (!hasCommon) return false;
+  }
+  return true;
+}
+
+function isCurrentTimelineFromPartCut() {
+  const clips = store.project.videoClips;
+  if (clips.length === 0) return false;
+  if (clips.some((c) => c.partMeta || /^PART\s+\d+\s*•/i.test(String(c.name || '')))) return true;
+  if (isSnapshotValidForCurrentProject() && store.getVideoDuration() < multiPartSourceSnapshot.duration - 1) return true;
+  // Also detect single trimmed clip starting well into a longer source video
+  if (clips.length === 1) {
+    const m = store.getMediaById(clips[0].mediaId);
+    if (m && m.kind === 'video' && (Number(clips[0].trimStart) || 0) > 1 && m.duration > store.getVideoDuration() + 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function ensureSourceSnapshotBeforePartCut() {
+  if (isSnapshotValidForCurrentProject()) return;
+  if (store.project.videoClips.length === 0) return;
+  if (!isCurrentTimelineFromPartCut()) {
+    multiPartSourceSnapshot = {
+      videoClips: structuredClone(store.project.videoClips),
+      textClips: structuredClone(store.project.textClips),
+      duration: store.getVideoDuration()
+    };
+  }
+}
+
+function buildFullSourceClipFromMedia(media, styleRefClip = null) {
+  const base = styleRefClip ? structuredClone(styleRefClip) : {
+    fitMode: store.project.globalFitMode || 'cover',
+    scale: 1,
+    x: 0,
+    y: 0,
+    rotation: 0,
+    flipH: false,
+    flipV: false,
+    filter: 'none',
+    brightness: 1,
+    contrast: 1,
+    saturation: 1,
+    effect: 'none',
+    effectIntensity: 0.7,
+    transitionIn: { type: 'none', duration: 0.6 },
+    volume: 1,
+    muted: false,
+    muteRanges: []
+  };
+  delete base.partMeta;
+  return {
+    ...base,
+    id: nextId('vclip'),
+    mediaId: media.id,
+    name: media.name,
+    trimStart: 0,
+    trimEnd: Math.max(0.5, Number(media.duration) || 10),
+    speed: 1
+  };
+}
+
+function getBaseSourceForParts() {
+  if (isSnapshotValidForCurrentProject()) {
+    const computed = computeVideoClipLayout(multiPartSourceSnapshot.videoClips);
+    return {
+      computed,
+      origSubs: structuredClone(multiPartSourceSnapshot.textClips),
+      total: multiPartSourceSnapshot.duration,
+      fromSnapshot: true,
+      fromSourceMedia: false
+    };
+  }
+  const primaryMedia = getPrimarySourceVideoMedia();
+  const curDur = store.getVideoDuration();
+  if (isCurrentTimelineFromPartCut() && primaryMedia && primaryMedia.duration > curDur + 1) {
+    const fullClip = buildFullSourceClipFromMedia(primaryMedia, store.project.videoClips[0] || null);
+    return {
+      computed: computeVideoClipLayout([fullClip]),
+      origSubs: [],
+      total: primaryMedia.duration,
+      fromSnapshot: false,
+      fromSourceMedia: true
+    };
+  }
+  return {
+    computed: store.getComputedVideoClips(),
+    origSubs: structuredClone(store.project.textClips),
+    total: curDur,
+    fromSnapshot: false,
+    fromSourceMedia: false
+  };
+}
+
+function getMaxAvailableVideoDuration() {
+  const cur = store.getVideoDuration();
+  const snap = isSnapshotValidForCurrentProject() ? multiPartSourceSnapshot.duration : 0;
+  const media = getPrimarySourceVideoMedia();
+  const mediaDur = media ? (Number(media.duration) || 0) : 0;
+  return Math.max(cur, snap, mediaDur);
+}
+
+function slicePartFromBase(base, startSec, endSec, partSpd = 1, partMeta = null, partLabelPrefix = '') {
+  const newVideoClips = [];
+  const newSubs = [];
+  const spd = Math.max(0.25, Math.min(4, Number(partSpd) || 1));
+  for (const item of base.computed) {
+    const ovS = Math.max(startSec, item.start);
+    const ovE = Math.min(endSec, item.end);
+    if (ovE - ovS < 0.08) continue;
+    const copy = structuredClone(item.clip);
+    copy.id = nextId('vclip');
+    if (partLabelPrefix) {
+      const cleanName = String(item.clip.name || 'Clip').replace(/^PART\s+\d+\s*•\s*/i, '');
+      copy.name = `${partLabelPrefix} • ${cleanName}`;
+    }
+    copy.trimStart = Number((item.clip.trimStart + (ovS - item.start) * item.speed).toFixed(3));
+    copy.trimEnd = Number((item.clip.trimStart + (ovE - item.start) * item.speed).toFixed(3));
+    copy.speed = Number(Math.max(0.25, Math.min(4, (item.speed || 1) * spd)).toFixed(2));
+    if (partMeta) copy.partMeta = structuredClone(partMeta);
+    newVideoClips.push(copy);
+  }
+  for (const tc of (base.origSubs || [])) {
+    const ts = Number(tc.start) || 0;
+    const te = ts + Math.max(0.1, Number(tc.duration) || 1);
+    const ovS = Math.max(startSec, ts);
+    const ovE = Math.min(endSec, te);
+    if (ovE - ovS < 0.08) continue;
+    const subCopy = structuredClone(tc);
+    subCopy.id = nextId('tclip');
+    subCopy.start = Number(((ovS - startSec) / spd).toFixed(3));
+    subCopy.duration = Number(((ovE - ovS) / spd).toFixed(3));
+    if (Array.isArray(tc.words)) {
+      subCopy.words = tc.words
+        .filter((w) => (Number(w.end) || 0) > ovS && (Number(w.start) || 0) < ovE)
+        .map((w) => ({
+          word: w.word,
+          start: Number(Math.max(subCopy.start, ((Number(w.start) || ovS) - startSec) / spd).toFixed(3)),
+          end: Number(Math.min(subCopy.start + subCopy.duration, ((Number(w.end) || ovE) - startSec) / spd).toFixed(3))
+        }));
+    }
+    newSubs.push(subCopy);
+  }
+  return { videoClips: newVideoClips, textClips: newSubs, outDuration: (endSec - startSec) / spd };
+}
 
 function getValidMultiPartCutMap(dur = store.getTotalDuration()) {
   if (!Array.isArray(multiPartCutRanges) || multiPartCutRanges.length === 0) return null;
   const maxEnd = Math.max(...multiPartCutRanges.map((c) => Number(c.end) || 0));
-  if (Math.abs(maxEnd - dur) > 2) return null;
-  return new Map(multiPartCutRanges.map((c) => [Number(c.idx), c]));
+  if (maxEnd > dur + 2) return null;
+  const map = new Map();
+  for (const c of multiPartCutRanges) {
+    if (c.rowId) map.set(`row:${c.rowId}`, c);
+    map.set(Number(c.idx), c);
+  }
+  return map;
+}
+
+function resolveMultiPartRowForExport(row, idx, dur = store.getTotalDuration(), defaultSpd = 1) {
+  const spec = parsePartPromptSpec(row.prompt);
+  const s = spec ? spec.start : parseFlexibleTimeSec(row.start);
+  const e = spec ? spec.end : parseFlexibleTimeSec(row.end);
+  if (s === null || e === null || e <= s + 0.2) return null;
+
+  const partNum = spec?.partNum || (idx + 1);
+  const titleTop = spec?.hasTopTitle ? spec.titleTop : (row.titleTop || '');
+  const titleBottom = spec?.titleBottom || row.titleBottom || '';
+  const rawSpd = Math.max(0.25, Math.min(4, Number(row.speed) || 1));
+  const effSpd = Math.abs(rawSpd - 1) > 0.005 ? rawSpd : defaultSpd;
+  const computed = store.getComputedVideoClips();
+
+  // 1. Match directly by clip.partMeta.rowId on current timeline (survives deleting/reordering other rows!)
+  const metaMatched = computed.filter((it) => {
+    const pm = it.clip.partMeta;
+    return pm && pm.rowId === row.id && Math.abs((Number(pm.rawStart) || 0) - s) <= 0.8 && Math.abs((Number(pm.rawEnd) || 0) - e) <= 0.8;
+  });
+  if (metaMatched.length > 0) {
+    const start = metaMatched[0].start;
+    const end = metaMatched[metaMatched.length - 1].end;
+    if (end > start + 0.1) {
+      return {
+        idx: idx + 1,
+        partNum,
+        rowId: row.id,
+        start,
+        end,
+        speed: 1,
+        titleTop: titleTop || metaMatched[0].clip.partMeta?.titleTop || '',
+        titleBottom: titleBottom || metaMatched[0].clip.partMeta?.titleBottom || '',
+        fromCut: true,
+        exportSource: 'timeline',
+        rawStart: s,
+        rawEnd: e
+      };
+    }
+  }
+
+  // 2. Match on current timeline by exact source [trimStart, trimEnd] (works even when multiPartCutRanges was cleared!)
+  const trimMatched = computed.find((it) =>
+    Math.abs((Number(it.clip.trimStart) || 0) - s) <= 0.8 &&
+    Math.abs((Number(it.clip.trimEnd) || 0) - e) <= 0.8
+  );
+  if (trimMatched && trimMatched.end > trimMatched.start + 0.1) {
+    const clipHasSpeed = Math.abs((trimMatched.clip.speed || 1) - 1) > 0.01;
+    return {
+      idx: idx + 1,
+      partNum,
+      rowId: row.id,
+      start: trimMatched.start,
+      end: trimMatched.end,
+      speed: clipHasSpeed ? 1 : effSpd,
+      titleTop,
+      titleBottom,
+      fromCut: true,
+      exportSource: 'timeline',
+      rawStart: s,
+      rawEnd: e
+    };
+  }
+
+  // 3. Match via multiPartCutRanges by rowId (verifying rawStart/rawEnd still matches)
+  const cutMap = getValidMultiPartCutMap(dur);
+  const mapped = cutMap?.get(`row:${row.id}`) || cutMap?.get(idx + 1);
+  if (
+    mapped &&
+    Number(mapped.end) > Number(mapped.start) + 0.1 &&
+    (mapped.rawStart === undefined || (Math.abs(mapped.rawStart - s) <= 0.8 && Math.abs(mapped.rawEnd - e) <= 0.8))
+  ) {
+    return {
+      idx: idx + 1,
+      partNum,
+      rowId: row.id,
+      start: Number(mapped.start),
+      end: Math.min(dur, Number(mapped.end)),
+      speed: 1,
+      titleTop: titleTop || mapped.titleTop || '',
+      titleBottom: titleBottom || mapped.titleBottom || '',
+      fromCut: true,
+      exportSource: 'timeline',
+      rawStart: s,
+      rawEnd: e
+    };
+  }
+
+  // 4. Direct match on an uncut timeline (timestamps inside [0, dur])
+  const timelineIsCut = isCurrentTimelineFromPartCut();
+  if (!timelineIsCut && s < dur - 0.1) {
+    return {
+      idx: idx + 1,
+      partNum,
+      rowId: row.id,
+      start: Math.max(0, s),
+      end: Math.min(dur, e),
+      speed: effSpd,
+      titleTop,
+      titleBottom,
+      fromCut: false,
+      exportSource: 'timeline',
+      rawStart: s,
+      rawEnd: Math.min(dur, e)
+    };
+  }
+
+  // 5. Match against original full source video (snapshot or source mediaPool) when current timeline is already cut!
+  const base = getBaseSourceForParts();
+  if (base.total > 0.1 && s < base.total - 0.1) {
+    return {
+      idx: idx + 1,
+      partNum,
+      rowId: row.id,
+      start: Math.max(0, s),
+      end: Math.min(base.total, e),
+      speed: effSpd,
+      titleTop,
+      titleBottom,
+      fromCut: false,
+      fromSourceMedia: true,
+      exportSource: 'source_slice',
+      rawStart: s,
+      rawEnd: Math.min(base.total, e)
+    };
+  }
+
+  // 6. Final fallback: if timestamps fit within current timeline
+  if (s < dur - 0.1) {
+    return {
+      idx: idx + 1,
+      partNum,
+      rowId: row.id,
+      start: Math.max(0, s),
+      end: Math.min(dur, e),
+      speed: effSpd,
+      titleTop,
+      titleBottom,
+      fromCut: false,
+      exportSource: 'timeline',
+      rawStart: s,
+      rawEnd: Math.min(dur, e)
+    };
+  }
+
+  return null;
 }
 
 function parseFlexibleTimeSec(val) {
@@ -454,24 +790,27 @@ function fmtShortMmSs(sec) {
 // Parses compact Part specs like:
 //   "Part 1: 00:06:00 -> 00:07:23/BOTTOM TITLE"
 //   "Part 4: 00:10:00 -> 00:11:09/TOP TITLE / BOTTOM TITLE"
-// -> { start, end, startText, endText, titleTop, titleBottom, hasTopTitle }
+//   "Part 2: 00:01:00 -> 00:02:15"
+// -> { partNum, start, end, startText, endText, titleTop, titleBottom, hasTopTitle }
 // When only one title is given it fills titleBottom (titleTop untouched); when two are separated by "/" the first is titleTop, the second is titleBottom.
 function parsePartPromptSpec(raw) {
   const text = String(raw ?? '').trim();
   if (!text) return null;
-  const m = text.match(/^(?:part\s*\d+\s*[:：.\-]?\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:->|→|=>|–|—|-|to|đến|den)\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[\/|]\s*(.+?)\s*$/i);
+  const m = text.match(/^(?:part\s*(\d+)\s*[:：.\-]?\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:->|→|=>|–|—|-|to|đến|den)\s*(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[\/|]\s*(.+?))?\s*$/i);
   if (!m) return null;
-  let s = parseFlexibleTimeSec(m[1]);
-  let e = parseFlexibleTimeSec(m[2]);
-  const rawTitles = m[3].replace(/\s+/g, ' ').trim();
-  const segs = rawTitles.split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean);
+  const partNum = m[1] ? Number(m[1]) : null;
+  let s = parseFlexibleTimeSec(m[2]);
+  let e = parseFlexibleTimeSec(m[3]);
+  const rawTitles = String(m[4] || '').replace(/\s+/g, ' ').trim();
+  const segs = rawTitles ? rawTitles.split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean) : [];
   const hasTopTitle = segs.length >= 2;
   const titleTop = hasTopTitle ? segs[0] : '';
   const titleBottom = hasTopTitle ? segs.slice(1).join(' / ') : (segs[0] || '');
-  if (s === null || e === null || !titleBottom) return null;
+  if (s === null || e === null) return null;
   s = Math.max(0, s);
   if (e <= s + 0.2) return null;
   return {
+    partNum,
     start: s,
     end: e,
     startText: fmtShortMmSs(s),
@@ -502,7 +841,7 @@ function renderMultiPartAiList() {
         <input type="text" class="mp-end" value="${escapeHtml(row.end)}" placeholder="Đến (1:00)" title="Thời gian kết thúc (mm:ss hoặc giây)">
         <input type="number" class="mp-speed" min="0.25" max="4" step="0.05" value="${row.speed ?? 1}" title="Tốc độ riêng (x)">
       </div>
-      <input type="text" class="mp-prompt-input" value="${escapeHtml(row.prompt || '')}" placeholder="VD: Part 1: 00:06:00 -> 00:07:23/TIÊU ĐỀ DƯỚI hoặc lệnh AI riêng...">
+      <input type="text" class="mp-prompt-input" value="${escapeHtml(row.prompt || '')}" placeholder="VD: Part 1: 00:06:00 -> 00:07:23/TIÊU ĐỀ (dán nhiều dòng để tự tạo nhiều Part)">
       <div class="mp-title-hint" style="display:none"></div>
     `;
 
@@ -510,41 +849,73 @@ function renderMultiPartAiList() {
     const endInput = card.querySelector('.mp-end');
     const promptInput = card.querySelector('.mp-prompt-input');
     const hintEl = card.querySelector('.mp-title-hint');
+    const badgeEl = card.querySelector('.mp-badge');
 
     const applyParsedSpec = () => {
       const spec = parsePartPromptSpec(row.prompt);
       if (spec) {
         row.titleTop = spec.titleTop || '';
-        row.titleBottom = spec.titleBottom;
+        row.titleBottom = spec.titleBottom || '';
         row.start = spec.startText;
         row.end = spec.endText;
         startInput.value = spec.startText;
         endInput.value = spec.endText;
-        hintEl.textContent = spec.hasTopTitle
-          ? `↳ Title trên: ${spec.titleTop} • Title dưới: ${spec.titleBottom}`
-          : `↳ Tiêu đề dưới: ${spec.titleBottom} (tiêu đề trên giữ nguyên)`;
-        hintEl.style.display = 'block';
-        promptInput.title = spec.hasTopTitle ? 'Đã nhận thời gian cắt & cả 2 dòng tiêu đề cho Part này' : 'Đã nhận thời gian cắt & tiêu đề dưới cho Part này';
+        if (badgeEl) badgeEl.textContent = `PART ${spec.partNum || (idx + 1)}`;
+        if (spec.hasTopTitle) {
+          hintEl.textContent = `↳ Title trên: ${spec.titleTop} • Title dưới: ${spec.titleBottom}`;
+          hintEl.style.display = 'block';
+          promptInput.title = 'Đã nhận thời gian cắt & cả 2 dòng tiêu đề cho Part này';
+        } else if (spec.titleBottom) {
+          hintEl.textContent = `↳ Tiêu đề dưới: ${spec.titleBottom} (tiêu đề trên giữ nguyên)`;
+          hintEl.style.display = 'block';
+          promptInput.title = 'Đã nhận thời gian cắt & tiêu đề dưới cho Part này';
+        } else {
+          hintEl.textContent = `↳ Mốc cắt: ${spec.startText} → ${spec.endText}`;
+          hintEl.style.display = 'block';
+          promptInput.title = 'Đã nhận mốc thời gian cắt cho Part này';
+        }
       } else {
         row.titleTop = '';
         row.titleBottom = '';
+        if (badgeEl) badgeEl.textContent = `PART ${idx + 1}`;
         hintEl.textContent = '';
         hintEl.style.display = 'none';
         promptInput.title = '';
       }
     };
 
-    startInput.addEventListener('input', (e) => { row.start = e.target.value; multiPartCutRanges = null; });
-    endInput.addEventListener('input', (e) => { row.end = e.target.value; multiPartCutRanges = null; });
-    card.querySelector('.mp-speed').addEventListener('input', (e) => { row.speed = Math.max(0.25, Math.min(4, Number(e.target.value) || 1)); multiPartCutRanges = null; });
-    promptInput.addEventListener('input', (e) => { row.prompt = e.target.value; multiPartCutRanges = null; applyParsedSpec(); });
+    startInput.addEventListener('input', (e) => { row.start = e.target.value; });
+    endInput.addEventListener('input', (e) => { row.end = e.target.value; });
+    card.querySelector('.mp-speed').addEventListener('input', (e) => { row.speed = Math.max(0.25, Math.min(4, Number(e.target.value) || 1)); });
+    promptInput.addEventListener('input', (e) => { row.prompt = e.target.value; applyParsedSpec(); });
     promptInput.addEventListener('change', applyParsedSpec);
+    // Support pasting multiple Part lines at once -> auto-expands to ANY number of Part rows!
+    promptInput.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text') || '';
+      if (!pasted.includes('\n')) return;
+      const lines = pasted.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const parsedLines = lines.map((line) => ({ line, spec: parsePartPromptSpec(line) })).filter((x) => x.spec);
+      if (parsedLines.length < 2) return;
+      e.preventDefault();
+      const baseSpeed = row.speed ?? 1.0;
+      const newRows = parsedLines.map(({ line, spec }) => ({
+        id: nextId('mp'),
+        start: spec.startText,
+        end: spec.endText,
+        speed: baseSpeed,
+        prompt: line,
+        titleTop: spec.titleTop || '',
+        titleBottom: spec.titleBottom || ''
+      }));
+      multiPartRows.splice(idx, multiPartRows.length - idx, ...newRows);
+      renderMultiPartAiList();
+      showToast(`Đã tự động tạo ${newRows.length} ô Part từ danh sách vừa dán!`, 'success');
+    });
     applyParsedSpec();
 
     card.querySelector('.mp-del-one').addEventListener('click', () => {
       if (multiPartRows.length <= 1) return showToast('Cần giữ lại ít nhất 1 ô Part.', 'error');
       multiPartRows = multiPartRows.filter((r) => r.id !== row.id);
-      multiPartCutRanges = null;
       renderMultiPartAiList();
     });
 
@@ -556,20 +927,57 @@ function renderMultiPartAiList() {
       }
       const s = spec ? spec.start : parseFlexibleTimeSec(row.start);
       const e = spec ? spec.end : parseFlexibleTimeSec(row.end);
+      const partNum = spec?.partNum || (idx + 1);
       const bottomTitle = spec?.titleBottom || row.titleBottom || '';
       const topTitle = spec?.hasTopTitle ? spec.titleTop : (row.titleTop || '');
       if (s === null || e === null || e <= s + 0.1) {
-        return showToast(`Part ${idx + 1}: mốc thời gian Từ → Đến chưa hợp lệ.`, 'error');
+        return showToast(`Part ${partNum}: mốc thời gian Từ → Đến chưa hợp lệ.`, 'error');
       }
-      const { appliedCount } = executeAiOperations([
-        { op: 'keep_ranges', ranges: [[s, e]] },
-        ...(Math.abs((row.speed || 1) - 1) > 0.01 ? [{ op: 'set_speed', target: 'all', speed: row.speed }] : []),
-        { op: 'set_template', partText: `PART ${idx + 1}`, ...(topTitle ? { titleTop: topTitle } : {}), ...(bottomTitle ? { titleBottom: bottomTitle } : {}) }
-      ]);
-      if (appliedCount > 0) {
-        showToast(`Đã cắt Part ${idx + 1} (${row.start} → ${row.end} • ${row.speed || 1}x)!`, 'success');
-        engine.seek(0);
+
+      ensureSourceSnapshotBeforePartCut();
+      const base = getBaseSourceForParts();
+      if (base.total <= 0.1) return showToast('Chưa có video nào để cắt!', 'error');
+      const clampedS = Math.max(0, s);
+      const clampedE = Math.min(base.total, e);
+      if (clampedE <= clampedS + 0.1) {
+        return showToast(`Part ${partNum}: mốc ${row.start} → ${row.end} vượt quá độ dài video gốc (${fmtShortMmSs(base.total)}).`, 'error');
       }
+
+      const partSpd = Math.max(0.25, Math.min(4, Number(row.speed) || 1));
+      const sliced = slicePartFromBase(
+        base,
+        clampedS,
+        clampedE,
+        partSpd,
+        { rowId: row.id, partIdx: partNum, rawStart: clampedS, rawEnd: clampedE, partSpeed: partSpd, titleTop: topTitle, titleBottom: bottomTitle },
+        `PART ${partNum}`
+      );
+      if (sliced.videoClips.length === 0) {
+        return showToast(`Part ${partNum}: không tìm thấy đoạn video khớp mốc thời gian.`, 'error');
+      }
+      store.pushUndo();
+      store.project.videoClips = sliced.videoClips;
+      store.project.textClips = sliced.textClips.sort((a, b) => a.start - b.start);
+      store.selected = { track: 'video', id: sliced.videoClips[0].id };
+      if (store.project.template) {
+        store.project.template.partText = `PART ${partNum}`;
+        if (topTitle) store.project.template.titleTop = topTitle;
+        if (bottomTitle) store.project.template.titleBottom = bottomTitle;
+      }
+      multiPartCutRanges = [{
+        rowId: row.id,
+        idx: idx + 1,
+        start: 0,
+        end: Number(sliced.outDuration.toFixed(3)),
+        rawStart: clampedS,
+        rawEnd: clampedE,
+        titleTop: topTitle,
+        titleBottom: bottomTitle
+      }];
+      store.emit('timeline');
+      store.emit('template');
+      showToast(`Đã cắt Part ${partNum} (${fmtShortMmSs(clampedS)} → ${fmtShortMmSs(clampedE)} • ${partSpd}x)!`, 'success');
+      engine.seek(0);
     });
 
     listEl.appendChild(card);
@@ -581,9 +989,10 @@ function bindMultiPartAiCutter() {
 
   $('btnAddAiPartRow')?.addEventListener('click', () => {
     const last = multiPartRows[multiPartRows.length - 1];
-    const lastEnd = parseFlexibleTimeSec(last?.end) ?? (multiPartRows.length * 60);
-    const total = store.getVideoDuration() || (lastEnd + 60);
-    const nextStart = Math.min(lastEnd, Math.max(0, total - 5));
+    const lastSpec = parsePartPromptSpec(last?.prompt);
+    const lastEnd = lastSpec ? lastSpec.end : (parseFlexibleTimeSec(last?.end) ?? (multiPartRows.length * 60));
+    const total = getMaxAvailableVideoDuration() || (lastEnd + 60);
+    const nextStart = lastEnd < total - 1 ? lastEnd : Math.max(0, total - 60);
     const nextEnd = Math.min(total > nextStart + 1 ? total : nextStart + 60, nextStart + 60);
     multiPartRows.push({
       id: nextId('mp'),
@@ -592,18 +1001,18 @@ function bindMultiPartAiCutter() {
       speed: last?.speed ?? 1.0,
       prompt: ''
     });
-    multiPartCutRanges = null;
     renderMultiPartAiList();
   });
 
   // Auto-fill Part boxes across the whole video snapped cleanly to subtitle sentence endings!
   $('btnAutoFillAiParts')?.addEventListener('click', () => {
-    const total = store.getVideoDuration();
+    const base = getBaseSourceForParts();
+    const total = base.total;
     if (total <= 1) return showToast('Hãy import video lên Timeline trước nhé!', 'error');
     const stepStr = window.prompt('Độ dài mong muốn cho mỗi Part (giây, VD: 60):', '60');
     if (stepStr === null) return;
     const step = Math.max(10, Number(stepStr) || 60);
-    const subs = [...store.project.textClips].sort((a, b) => a.start - b.start);
+    const subs = [...(base.origSubs || [])].sort((a, b) => a.start - b.start);
 
     const rows = [];
     let cursor = 0;
@@ -638,14 +1047,15 @@ function bindMultiPartAiCutter() {
       cursor = cutAt;
     }
     multiPartRows = rows;
-    multiPartCutRanges = null;
     renderMultiPartAiList();
     showToast(`Đã tự động chia sẵn ${rows.length} ô Part khớp cuối câu phụ đề!`, 'success');
   });
 
-  // Cut ALL defined Part boxes onto Timeline V1 at once (each Part becomes a clean Clip #1, #2, #3... with its own speed!)
+  // Cut ALL defined Part boxes onto Timeline V1 at once (works repeatedly using original source snapshot!)
   $('btnRunAllAiParts')?.addEventListener('click', () => {
-    const total = store.getVideoDuration();
+    ensureSourceSnapshotBeforePartCut();
+    const base = getBaseSourceForParts();
+    const total = base.total;
     if (total <= 0.1) return showToast('Chưa có video nào trên Timeline để cắt!', 'error');
 
     const validParts = [];
@@ -656,7 +1066,9 @@ function bindMultiPartAiCutter() {
       const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
       if (s !== null && e !== null && e > s + 0.2 && s < total - 0.1) {
         validParts.push({
+          rowId: r.id,
           idx: i + 1,
+          partNum: spec?.partNum || (i + 1),
           start: Math.max(0, s),
           end: Math.min(total, e),
           speed: Math.max(0.25, Math.min(4, Number(r.speed) || 1)),
@@ -666,11 +1078,9 @@ function bindMultiPartAiCutter() {
       }
     }
     if (validParts.length === 0) {
-      return showToast('Hãy điền mốc Từ → Đến hợp lệ cho ít nhất 1 ô Part.', 'error');
+      return showToast(`Hãy điền mốc Từ → Đến hợp lệ trong độ dài video gốc (${fmtShortMmSs(total)}).`, 'error');
     }
 
-    const computed = store.getComputedVideoClips();
-    const origSubs = structuredClone(store.project.textClips);
     store.pushUndo();
 
     const newVideoClips = [];
@@ -679,49 +1089,45 @@ function bindMultiPartAiCutter() {
     let outCursor = 0;
 
     for (const part of validParts) {
-      const partSpd = part.speed;
       const partOutStart = outCursor;
-      for (const item of computed) {
-        const ovS = Math.max(part.start, item.start);
-        const ovE = Math.min(part.end, item.end);
-        if (ovE - ovS < 0.08) continue;
-        const copy = structuredClone(item.clip);
-        copy.id = nextId('vclip');
-        copy.name = `PART ${part.idx} • ${item.clip.name || 'Clip'}`;
-        copy.trimStart = Number((item.clip.trimStart + (ovS - item.start) * item.clip.speed).toFixed(3));
-        copy.trimEnd = Number((item.clip.trimStart + (ovE - item.start) * item.clip.speed).toFixed(3));
-        copy.speed = Number(Math.max(0.25, Math.min(4, (item.clip.speed || 1) * partSpd)).toFixed(2));
-        newVideoClips.push(copy);
-      }
-
-      // Remap subtitles inside [part.start, part.end] scaled by partSpd!
-      for (const tc of origSubs) {
-        const ts = Number(tc.start) || 0;
-        const te = ts + Math.max(0.1, Number(tc.duration) || 1);
-        const ovS = Math.max(part.start, ts);
-        const ovE = Math.min(part.end, te);
-        if (ovE - ovS < 0.08) continue;
-        const subCopy = structuredClone(tc);
-        subCopy.id = nextId('tclip');
-        subCopy.start = Number((outCursor + (ovS - part.start) / partSpd).toFixed(3));
-        subCopy.duration = Number(((ovE - ovS) / partSpd).toFixed(3));
+      const sliced = slicePartFromBase(
+        base,
+        part.start,
+        part.end,
+        part.speed,
+        {
+          rowId: part.rowId,
+          partIdx: part.partNum,
+          rawStart: part.start,
+          rawEnd: part.end,
+          partSpeed: part.speed,
+          titleTop: part.titleTop || '',
+          titleBottom: part.titleBottom || ''
+        },
+        `PART ${part.partNum}`
+      );
+      if (sliced.videoClips.length === 0) continue;
+      newVideoClips.push(...sliced.videoClips);
+      for (const tc of sliced.textClips) {
+        tc.start = Number((outCursor + tc.start).toFixed(3));
         if (Array.isArray(tc.words)) {
-          subCopy.words = tc.words
-            .filter((w) => (Number(w.end) || 0) > ovS && (Number(w.start) || 0) < ovE)
-            .map((w) => ({
-              word: w.word,
-              start: Number(Math.max(subCopy.start, outCursor + ((Number(w.start) || ovS) - part.start) / partSpd).toFixed(3)),
-              end: Number(Math.min(subCopy.start + subCopy.duration, outCursor + ((Number(w.end) || ovE) - part.start) / partSpd).toFixed(3))
-            }));
+          tc.words = tc.words.map((w) => ({
+            word: w.word,
+            start: Number((outCursor + w.start).toFixed(3)),
+            end: Number((outCursor + w.end).toFixed(3))
+          }));
         }
-        newSubs.push(subCopy);
+        newSubs.push(tc);
       }
 
-      outCursor += (part.end - part.start) / partSpd;
+      outCursor += sliced.outDuration;
       newCutRanges.push({
+        rowId: part.rowId,
         idx: part.idx,
         start: Number(partOutStart.toFixed(3)),
         end: Number(outCursor.toFixed(3)),
+        rawStart: part.start,
+        rawEnd: part.end,
         titleTop: part.titleTop || '',
         titleBottom: part.titleBottom || ''
       });
@@ -739,22 +1145,89 @@ function bindMultiPartAiCutter() {
     showToast(`Đã cắt thành công ${validParts.length} Part lên Timeline (kèm tốc độ & phụ đề đồng bộ)!`, 'success');
   });
 
-  // Direct shortcut: open Export modal pre-loaded with the EXACT Multi-Part AI time ranges (e.g. 4:39 -> 6:13)!
+  // Direct shortcut: open Export modal pre-loaded with ALL valid Multi-Part AI time ranges (1, 2, 3, ... N videos)!
   $('btnExportMultiParts')?.addEventListener('click', async () => {
     const total = store.getVideoDuration();
-    if (total <= 0.1) return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
-    const cutMap = getValidMultiPartCutMap(store.getTotalDuration());
-    const valid = multiPartRows.filter((r, idx) => {
-      if (cutMap && cutMap.has(idx + 1)) return true;
-      const s = parseFlexibleTimeSec(r.start);
-      const e = parseFlexibleTimeSec(r.end);
-      return s !== null && e !== null && e > s + 0.2 && s < total - 0.1;
-    });
+    if (total <= 0.1 && !getPrimarySourceVideoMedia()) {
+      return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
+    }
+    const dur = store.getTotalDuration();
+    const valid = multiPartRows
+      .map((r, idx) => resolveMultiPartRowForExport(r, idx, dur, 1))
+      .filter(Boolean);
     if (valid.length === 0) {
-      return showToast('Các ô Part chưa có mốc Từ → Đến hợp lệ trong độ dài video hiện tại.', 'error');
+      const maxDur = getMaxAvailableVideoDuration();
+      return showToast(`Các ô Part chưa có mốc Từ → Đến hợp lệ trong độ dài video (${fmtShortMmSs(maxDur)}).`, 'error');
     }
     await openExportModal('multiparts');
   });
+
+  $('btnSaveNoteTxt')?.addEventListener('click', async () => {
+    const res = await saveCaptionNoteFile('', { silentIfEmpty: false });
+    if (res) {
+      const destTag = res.savedDir ? ` → ${res.savedDir}` : '';
+      showToast(`Đã tạo file note ${res.filename}${destTag}`, 'success');
+    }
+  });
+
+  $('btnClearNoteTxt')?.addEventListener('click', () => {
+    if ($('exportNoteFilename')) $('exportNoteFilename').value = '';
+    if ($('exportNoteContent')) $('exportNoteContent').value = '';
+  });
+}
+
+async function saveCaptionNoteFile(outputDir = '', { silentIfEmpty = false } = {}) {
+  const content = String($('exportNoteContent')?.value || '');
+  if (!content.trim()) {
+    if (!silentIfEmpty) showToast('Hãy nhập nội dung caption & hashtag trước nhé!', 'error');
+    return null;
+  }
+  const rawName = String($('exportNoteFilename')?.value || '').trim();
+  const autoFallbackName = String(store.project.template?.titleTop || store.project.title || 'caption_hashtag')
+    .replace(/[*<>:"/\\|?*\x00-\x1F]+/g, '')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 4)
+    .join('_') || 'caption_hashtag';
+  const baseName = rawName || autoFallbackName;
+  const filename = baseName.toLowerCase().endsWith('.txt') ? baseName : `${baseName}.txt`;
+
+  const caps = await getSystemCapabilities();
+  if (!caps.isRender) {
+    try {
+      const res = await fetch('/api/export/save-note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename,
+          content,
+          outputDir: outputDir || cachedExportOutputDir || ''
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        return { filename: data.filename || filename, savedPath: data.savedPath || '', savedDir: data.savedDir || '' };
+      }
+      if (!silentIfEmpty) throw new Error(data.error || 'Không thể lưu file note .txt.');
+    } catch (err) {
+      if (!silentIfEmpty) {
+        showToast(err.message, 'error');
+        return null;
+      }
+    }
+  }
+
+  // Cloud/browser fallback: download .txt directly
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { filename, savedPath: '', savedDir: '' };
 }
 
 $('sampleChips').addEventListener('click', (e) => {
@@ -793,8 +1266,13 @@ function renderMediaGrid() {
 async function handleFileImport(files) {
   if (!files || files.length === 0) return;
   try {
+    const wasEmpty = store.project.videoClips.length === 0;
     const added = await importFiles(files, { autoAddToTimeline: true });
     if (added.length) {
+      if (wasEmpty) {
+        multiPartSourceSnapshot = null;
+        multiPartCutRanges = null;
+      }
       showToast(`Đã import ${added.length} file media!`, 'success');
     } else {
       showToast('Không tìm thấy file Video / Ảnh / Nhạc hợp lệ.', 'error');
@@ -839,6 +1317,8 @@ $('btnClearProject')?.addEventListener('click', () => {
   store.project.audioClips = [];
   store.selected = null;
   store.currentTime = 0;
+  multiPartSourceSnapshot = null;
+  multiPartCutRanges = null;
   store.emit('timeline');
   showToast('Đã xóa sạch Timeline cũ — sẵn sàng làm video mới!', 'success');
 });
@@ -1128,7 +1608,7 @@ function bindSubtitleControls() {
   const pillsEl = $('subStylePills');
   if (pillsEl && pillsEl.children.length === 0) {
     pillsEl.innerHTML = SUBTITLE_STYLE_PRESETS.map((s) =>
-      `<button type="button" class="speed-pill" data-substyle="${s.id}" title="${escapeHtml(s.desc)}">${escapeHtml(s.name)}</button>`
+      `<button type="button" class="cc-style-tile" data-substyle="${s.id}" title="${escapeHtml(s.desc)}"><span class="cc-tile-sample ${s.cls || ''}">${s.sample || escapeHtml(s.name)}</span><span class="cc-tile-label">${escapeHtml(s.name)}</span></button>`
     ).join('');
   }
   syncStylePills($('subDefaultStyle')?.value || 'viral_red');
@@ -1197,6 +1677,7 @@ function bindSubtitleControls() {
     $('subDefaultStyle').value = style;
     syncStylePills(style);
     const n = applyStyleToAllSubtitles({ style });
+    schedulePersistActiveForm();
     if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng (không cần tạo sub lại)!`, 'success');
     else showToast('Đã chọn kiểu mặc định cho phụ đề sắp tạo.');
   });
@@ -1205,6 +1686,7 @@ function bindSubtitleControls() {
     const style = e.target.value;
     syncStylePills(style);
     const n = applyStyleToAllSubtitles({ style });
+    schedulePersistActiveForm();
     if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng (không cần tạo sub lại)!`, 'success');
   });
 
@@ -1700,8 +2182,22 @@ function formatMmSs(sec) {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function buildAutoPartsList(totalDur, partSec) {
-  const step = Math.max(5, Number(partSec) || 60);
+let customExportPartCount = null;
+
+function buildAutoPartsList(totalDur, partSec, exactCount = null) {
+  if (exactCount && exactCount >= 1 && totalDur > 0.2) {
+    const n = Math.max(1, Math.min(200, Math.floor(exactCount)));
+    const step = totalDur / n;
+    const parts = [];
+    for (let i = 0; i < n; i++) {
+      const start = i * step;
+      const end = i === n - 1 ? totalDur : (i + 1) * step;
+      if (end - start < 0.15) continue;
+      parts.push({ index: parts.length + 1, start, end, label: `Part ${parts.length + 1}` });
+    }
+    return parts;
+  }
+  const step = Math.max(1, Number(partSec) || 60);
   const parts = [];
   let idx = 1;
   for (let start = 0; start < totalDur - 0.1; start += step) {
@@ -1716,7 +2212,23 @@ function buildAutoPartsList(totalDur, partSec) {
   return parts;
 }
 
-function renderExportPartsUI() {
+function updateExportStartButtonLabel() {
+  const btn = $('btnStartExport');
+  if (!btn || btn.disabled) return;
+  const scope = $('exportScope')?.value || 'parts';
+  let count = 1;
+  if (scope === 'multiparts') {
+    count = $('exportMultiPartList')?.querySelectorAll('input[type="checkbox"]:checked').length || 0;
+  } else if (scope === 'parts') {
+    count = $('exportPartList')?.querySelectorAll('input[type="checkbox"]:checked').length || 0;
+  } else if (scope === 'clips') {
+    count = $('exportClipList')?.querySelectorAll('input[type="checkbox"]:checked').length || 0;
+  }
+  btn.textContent = count > 0 ? `Bắt đầu xuất (${count} video)` : 'Bắt đầu xuất';
+}
+
+function renderExportPartsUI(options = {}) {
+  const { selectAllParts = false } = options;
   const dur = store.getTotalDuration();
   const scope = $('exportScope')?.value || 'parts';
   const defaultSpd = Math.max(0.25, Math.min(4, Number($('exportGlobalSpeed')?.value) || 1));
@@ -1725,84 +2237,43 @@ function renderExportPartsUI() {
   $('exportClipsPanel')?.classList.toggle('hidden', scope !== 'clips');
   $('exportRangePanel')?.classList.toggle('hidden', scope !== 'range');
 
-  // Render user-entered Multi-Part AI boxes (exact Từ -> Đến & speed from #multiPartAiList!)
+  // Render user-entered Multi-Part AI boxes (works whether cut onto timeline, uncut, or sliced from original source!)
   const mpListEl = $('exportMultiPartList');
   if (mpListEl) {
-    const validRows = [];
-    const cutMap = getValidMultiPartCutMap(dur);
-    multiPartRows.forEach((r, idx) => {
-      const spec = parsePartPromptSpec(r.prompt);
-      const s = spec ? spec.start : parseFlexibleTimeSec(r.start);
-      const e = spec ? spec.end : parseFlexibleTimeSec(r.end);
-      const titleBottom = spec?.titleBottom || r.titleBottom || '';
-      const mapped = cutMap?.get(idx + 1);
-      const titleTop = spec?.hasTopTitle ? spec.titleTop : (mapped?.titleTop || r.titleTop || '');
-      if (mapped && Number(mapped.end) > Number(mapped.start) + 0.1) {
-        validRows.push({
-          idx: idx + 1,
-          start: Number(mapped.start),
-          end: Number(mapped.end),
-          speed: 1,
-          titleTop,
-          titleBottom,
-          fromCut: true,
-          outOfRange: false,
-          rawStart: s ?? mapped.start,
-          rawEnd: e ?? mapped.end
-        });
-        return;
-      }
-      if (s !== null && e !== null && e > s + 0.2) {
-        const outOfRange = s >= dur - 0.05 || e > dur + 0.05;
-        const clampedS = Math.max(0, Math.min(s, Math.max(0, dur - 0.5)));
-        const clampedE = Math.min(Math.max(e, clampedS + 0.2), Math.max(clampedS + 0.2, dur));
-        const rawSpd = Math.max(0.25, Math.min(4, Number(r.speed) || 1));
-        const effSpd = Math.abs(rawSpd - 1) > 0.005 ? rawSpd : defaultSpd;
-        validRows.push({
-          idx: idx + 1,
-          start: clampedS,
-          end: clampedE,
-          speed: effSpd,
-          titleTop,
-          titleBottom,
-          fromCut: false,
-          outOfRange,
-          rawStart: s,
-          rawEnd: e
-        });
-      }
-    });
+    const validRows = multiPartRows
+      .map((r, idx) => resolveMultiPartRowForExport(r, idx, dur, defaultSpd))
+      .filter(Boolean);
     if (validRows.length === 0) {
       mpListEl.innerHTML = '<div class="sub-empty" style="grid-column:1/-1">Chưa có ô Part AI hợp lệ (hãy kiểm tra mốc Từ → Đến trong tab AI Edit).</div>';
     } else {
       mpListEl.innerHTML = validRows.map((p) => `
         <label class="part-check-card checked">
-          <input type="checkbox" value="${p.idx}" data-start="${p.start.toFixed(2)}" data-end="${p.end.toFixed(2)}" checked>
+          <input type="checkbox" value="${p.idx}" data-part-num="${p.partNum}" data-row-id="${escapeHtml(p.rowId)}" data-export-source="${p.exportSource}" data-start="${p.start.toFixed(3)}" data-end="${p.end.toFixed(3)}" data-raw-start="${p.rawStart.toFixed(3)}" data-raw-end="${p.rawEnd.toFixed(3)}" checked>
           <span class="part-check-meta">
-            <strong>Part ${p.idx}</strong>
-            <span>${formatMmSs(p.rawStart)}→${formatMmSs(p.rawEnd)} (${Math.round(p.end - p.start)}s)</span>
+            <strong>Part ${p.partNum}</strong>
+            <span>${formatMmSs(p.rawStart)}→${formatMmSs(p.rawEnd)} (${Math.max(1, Math.round(p.end - p.start))}s)</span>
             ${p.titleTop ? `<span class="part-title-bottom">Tiêu đề trên: ${escapeHtml(p.titleTop)}</span>` : ''}
             ${p.titleBottom ? `<span class="part-title-bottom">Tiêu đề dưới: ${escapeHtml(p.titleBottom)}</span>` : ''}
-            ${p.fromCut ? `<span class="part-title-bottom">✓ Đang xuất đúng đoạn Part đã cắt trên Timeline</span>` : ''}
-            ${p.outOfRange ? `<span class="part-out-range">⚠ Ngoài độ dài video (${formatMmSs(dur)}) — sẽ cắt phần còn lại</span>` : ''}
+            ${p.fromCut ? `<span class="part-title-bottom">✓ Khớp đúng đoạn Part đã cắt trên Timeline</span>` : ''}
+            ${p.fromSourceMedia ? `<span class="part-title-bottom">✓ Sẽ tự cắt &amp; xuất trực tiếp từ video gốc</span>` : ''}
           </span>
-          <span class="part-speed-wrap" title="Tốc độ riêng cho Part ${p.idx}">
+          <span class="part-speed-wrap" title="Tốc độ riêng cho Part ${p.partNum}">
             <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${p.speed}">x
           </span>
         </label>
       `).join('');
     }
     if ($('exportMultiPartLabel')) {
-      $('exportMultiPartLabel').textContent = `Đã nhận ${validRows.length} ô Part AI (chỉ xuất đúng mốc phút đã nhập):`;
+      $('exportMultiPartLabel').textContent = `Đã nhận ${validRows.length} ô Part AI — tích chọn bao nhiêu video tùy thích:`;
     }
   }
 
-  // Auto-split parts list with per-part custom speed input!
-  const partSec = Math.max(5, Number($('exportPartSec')?.value) || 60);
+  // Auto-split parts list with per-part custom speed input & exact video count support!
+  const partSec = Math.max(1, Number($('exportPartSec')?.value) || 60);
   document.querySelectorAll('.part-pill').forEach((p) => {
-    p.classList.toggle('active', Number(p.dataset.partsec) === partSec);
+    p.classList.toggle('active', !customExportPartCount && Number(p.dataset.partsec) === partSec);
   });
-  const parts = buildAutoPartsList(dur, partSec);
+  const parts = buildAutoPartsList(dur, partSec, customExportPartCount);
   const partListEl = $('exportPartList');
   if (partListEl) {
     const prevChecked = new Set(
@@ -1815,16 +2286,16 @@ function renderExportPartsUI() {
         return [Number(cb?.value), Number(sp?.value) || defaultSpd];
       })
     );
-    const defaultToFirst = prevChecked.size === 0;
+    const defaultToAll = selectAllParts || prevChecked.size === 0;
     partListEl.innerHTML = parts.map((p) => {
-      const checked = defaultToFirst ? p.index === 1 : prevChecked.has(p.index);
+      const checked = selectAllParts ? true : (defaultToAll ? true : prevChecked.has(p.index));
       const spdVal = prevSpeeds.has(p.index) ? prevSpeeds.get(p.index) : defaultSpd;
       return `
         <label class="part-check-card${checked ? ' checked' : ''}">
-          <input type="checkbox" value="${p.index}" data-start="${p.start.toFixed(2)}" data-end="${p.end.toFixed(2)}" ${checked ? 'checked' : ''}>
+          <input type="checkbox" value="${p.index}" data-start="${p.start.toFixed(3)}" data-end="${p.end.toFixed(3)}" ${checked ? 'checked' : ''}>
           <span class="part-check-meta">
             <strong>Part ${p.index}</strong>
-            <span>${formatMmSs(p.start)}→${formatMmSs(p.end)}</span>
+            <span>${formatMmSs(p.start)}→${formatMmSs(p.end)} (${Math.max(1, Math.round(p.end - p.start))}s)</span>
           </span>
           <span class="part-speed-wrap" title="Nhập tốc độ riêng cho Part ${p.index}">
             <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${spdVal}">x
@@ -1833,30 +2304,41 @@ function renderExportPartsUI() {
       `;
     }).join('');
     if ($('exportPartCountLabel')) {
-      $('exportPartCountLabel').textContent = `Tổng ${parts.length} Part — tích chọn & nhập tốc độ từng Part:`;
+      $('exportPartCountLabel').textContent = `Tổng ${parts.length} video — tích chọn bao nhiêu video tùy thích:`;
     }
   }
 
-  // Timeline clips list with per-clip custom speed input!
+  // Timeline clips list with per-clip custom speed input & actual Part/Clip names!
   const clipListEl = $('exportClipList');
   if (clipListEl) {
     const computed = store.getComputedVideoClips();
-    clipListEl.innerHTML = computed.map((item, idx) => `
-      <label class="part-check-card${idx === 0 ? ' checked' : ''}">
-        <input type="checkbox" value="${idx + 1}" data-start="${item.start.toFixed(2)}" data-end="${item.end.toFixed(2)}" ${idx === 0 ? 'checked' : ''}>
-        <span class="part-check-meta">
-          <strong>Clip #${idx + 1}</strong>
-          <span>${formatMmSs(item.start)}→${formatMmSs(item.end)}</span>
-        </span>
-        <span class="part-speed-wrap" title="Nhập tốc độ xuất thêm cho Clip #${idx + 1}">
-          <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${defaultSpd}">x
-        </span>
-      </label>
-    `).join('');
+    clipListEl.innerHTML = computed.map((item, idx) => {
+      const partNum = item.clip.partMeta?.partIdx || (idx + 1);
+      const shortName = String(item.clip.name || `Clip #${idx + 1}`).slice(0, 38);
+      const hasOwnSpeed = Math.abs((item.clip.speed || 1) - 1) > 0.01;
+      const spdVal = hasOwnSpeed ? 1 : defaultSpd;
+      return `
+        <label class="part-check-card checked">
+          <input type="checkbox" value="${idx + 1}" data-part-num="${partNum}" data-start="${item.start.toFixed(3)}" data-end="${item.end.toFixed(3)}" checked>
+          <span class="part-check-meta">
+            <strong>${escapeHtml(shortName)}</strong>
+            <span>${formatMmSs(item.start)}→${formatMmSs(item.end)} (${Math.max(1, Math.round(item.end - item.start))}s)</span>
+          </span>
+          <span class="part-speed-wrap" title="Nhập tốc độ xuất thêm cho Clip #${idx + 1}">
+            <input type="number" class="part-speed-input" min="0.25" max="4" step="0.05" value="${spdVal}">x
+          </span>
+        </label>
+      `;
+    }).join('');
+    if ($('exportClipCountLabel')) {
+      $('exportClipCountLabel').textContent = `Tổng ${computed.length} Clip trên Timeline — tích chọn Clip muốn xuất:`;
+    }
   }
+
+  updateExportStartButtonLabel();
 }
 
-// Prevent clicking speed input from toggling checkbox
+// Prevent clicking speed input from toggling checkbox + live selected count on Start button
 ['exportMultiPartList', 'exportPartList', 'exportClipList'].forEach((listId) => {
   $(listId)?.addEventListener('click', (e) => {
     if (e.target.classList.contains('part-speed-input')) {
@@ -1867,6 +2349,7 @@ function renderExportPartsUI() {
   $(listId)?.addEventListener('change', (e) => {
     if (e.target.type === 'checkbox') {
       e.target.closest('.part-check-card')?.classList.toggle('checked', e.target.checked);
+      updateExportStartButtonLabel();
     }
   });
 });
@@ -1890,41 +2373,65 @@ document.querySelectorAll('.spd-pill').forEach((btn) => {
   btn.addEventListener('click', () => applyGlobalExportSpeed(btn.dataset.expspeed));
 });
 
-$('exportScope')?.addEventListener('change', renderExportPartsUI);
-$('exportPartSec')?.addEventListener('change', renderExportPartsUI);
-$('exportPartSec')?.addEventListener('input', renderExportPartsUI);
+$('exportScope')?.addEventListener('change', () => renderExportPartsUI());
+$('exportPartSec')?.addEventListener('change', () => {
+  customExportPartCount = null;
+  if ($('exportPartTargetCount')) $('exportPartTargetCount').value = '';
+  renderExportPartsUI();
+});
+$('exportPartSec')?.addEventListener('input', () => {
+  customExportPartCount = null;
+  if ($('exportPartTargetCount')) $('exportPartTargetCount').value = '';
+  renderExportPartsUI();
+});
+
+const applyTargetPartCount = () => {
+  const dur = store.getTotalDuration();
+  const n = Math.floor(Number($('exportPartTargetCount')?.value) || 0);
+  if (n < 1 || dur <= 0.2) {
+    return showToast('Hãy nhập số lượng video muốn xuất (từ 1 trở lên).', 'error');
+  }
+  const safeN = Math.min(200, n);
+  customExportPartCount = safeN;
+  if ($('exportPartSec')) {
+    $('exportPartSec').value = String(Math.max(1, Math.round(dur / safeN)));
+  }
+  renderExportPartsUI({ selectAllParts: true });
+};
+
+$('btnApplyPartCount')?.addEventListener('click', applyTargetPartCount);
+$('exportPartTargetCount')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    applyTargetPartCount();
+  }
+});
 
 document.querySelectorAll('.part-pill').forEach((btn) => {
   btn.addEventListener('click', () => {
+    customExportPartCount = null;
+    if ($('exportPartTargetCount')) $('exportPartTargetCount').value = '';
     if ($('exportPartSec')) $('exportPartSec').value = btn.dataset.partsec;
     renderExportPartsUI();
   });
 });
 
-$('exportPartList')?.addEventListener('change', (e) => {
-  if (e.target.type === 'checkbox') {
-    e.target.closest('.part-check-card')?.classList.toggle('checked', e.target.checked);
-  }
-});
-$('exportClipList')?.addEventListener('change', (e) => {
-  if (e.target.type === 'checkbox') {
-    e.target.closest('.part-check-card')?.classList.toggle('checked', e.target.checked);
-  }
-});
-
-$('btnSelectAllParts')?.addEventListener('click', () => {
-  $('exportPartList')?.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-    cb.checked = true;
-    cb.closest('.part-check-card')?.classList.add('checked');
+const setListSelection = (listId, predicate) => {
+  $(listId)?.querySelectorAll('input[type="checkbox"]').forEach((cb, i) => {
+    const checked = predicate(cb, i);
+    cb.checked = checked;
+    cb.closest('.part-check-card')?.classList.toggle('checked', checked);
   });
-});
+  updateExportStartButtonLabel();
+};
 
-$('btnSelectFirstPart')?.addEventListener('click', () => {
-  $('exportPartList')?.querySelectorAll('input[type="checkbox"]').forEach((cb, i) => {
-    cb.checked = i === 0;
-    cb.closest('.part-check-card')?.classList.toggle('checked', i === 0);
-  });
-});
+$('btnSelectAllMultiParts')?.addEventListener('click', () => setListSelection('exportMultiPartList', () => true));
+$('btnClearMultiParts')?.addEventListener('click', () => setListSelection('exportMultiPartList', () => false));
+$('btnSelectAllParts')?.addEventListener('click', () => setListSelection('exportPartList', () => true));
+$('btnSelectFirstPart')?.addEventListener('click', () => setListSelection('exportPartList', (_, i) => i === 0));
+$('btnClearParts')?.addEventListener('click', () => setListSelection('exportPartList', () => false));
+$('btnSelectAllClips')?.addEventListener('click', () => setListSelection('exportClipList', () => true));
+$('btnSelectFirstClip')?.addEventListener('click', () => setListSelection('exportClipList', (_, i) => i === 0));
 
 function updateExportSummary(caps) {
   const dur = store.getTotalDuration();
@@ -1957,12 +2464,118 @@ $('exportMode')?.addEventListener('change', async (e) => {
   updateExportSummary(caps);
 });
 
+let cachedExportOutputDir = '';
+
+async function loadExportOutputDir(caps = null) {
+  const isRender = Boolean(caps?.isRender);
+  $('exportOutputDirGroup')?.classList.toggle('hidden', isRender);
+  if (isRender) return '';
+  try {
+    const res = await fetch('/api/export/config', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok && data.outputDir) {
+      cachedExportOutputDir = data.outputDir;
+      if ($('exportOutputDirInput')) $('exportOutputDirInput').value = data.outputDir;
+      return data.outputDir;
+    }
+  } catch { /* ignore */ }
+  if (caps?.exportOutputDir) {
+    cachedExportOutputDir = caps.exportOutputDir;
+    if ($('exportOutputDirInput')) $('exportOutputDirInput').value = caps.exportOutputDir;
+  }
+  return cachedExportOutputDir;
+}
+
+async function saveManualExportOutputDir(showSuccess = true) {
+  const inp = $('exportOutputDirInput');
+  if (!inp) return cachedExportOutputDir;
+  const val = inp.value.trim();
+  if (!val) {
+    inp.value = cachedExportOutputDir;
+    return cachedExportOutputDir;
+  }
+  if (val === cachedExportOutputDir) return cachedExportOutputDir;
+  try {
+    const res = await fetch('/api/export/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ outputDir: val })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Không thể lưu thư mục này.');
+    }
+    cachedExportOutputDir = data.outputDir;
+    inp.value = data.outputDir;
+    if (showSuccess) showToast(`Đã lưu thư mục mặc định: ${data.outputDir}`, 'success');
+    return data.outputDir;
+  } catch (err) {
+    showToast(err.message, 'error');
+    inp.value = cachedExportOutputDir;
+    return cachedExportOutputDir;
+  }
+}
+
+$('btnChangeExportDir')?.addEventListener('click', async () => {
+  const btn = $('btnChangeExportDir');
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Đang chọn...';
+  try {
+    const res = await fetch('/api/export/pick-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initialDir: $('exportOutputDirInput')?.value?.trim() || cachedExportOutputDir })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Không thể mở hộp thoại chọn thư mục.');
+    }
+    if (!data.cancelled && data.outputDir) {
+      cachedExportOutputDir = data.outputDir;
+      if ($('exportOutputDirInput')) $('exportOutputDirInput').value = data.outputDir;
+      showToast(`Đã đổi thư mục lưu mặc định: ${data.outputDir}`, 'success');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+});
+
+$('btnOpenExportDir')?.addEventListener('click', async () => {
+  try {
+    const dir = await saveManualExportOutputDir(false);
+    const res = await fetch('/api/export/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ outputDir: dir })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Không thể mở thư mục lưu.');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+$('exportOutputDirInput')?.addEventListener('blur', () => saveManualExportOutputDir(true));
+$('exportOutputDirInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    saveManualExportOutputDir(true);
+  }
+});
+
 async function openExportModal(forcedScope = null) {
   const dur = store.getTotalDuration();
-  if (dur <= 0.05) {
+  if (dur <= 0.05 && !getPrimarySourceVideoMedia()) {
     return showToast('Chưa có video nào trên Timeline để xuất.', 'error');
   }
   const caps = await getSystemCapabilities();
+  await loadExportOutputDir(caps);
 
   if ($('exportMode')) {
     // On Render or any server without NVIDIA NVENC, default to browser GPU WebCodecs (zero upload, never hangs at 1%!)
@@ -1975,15 +2588,21 @@ async function openExportModal(forcedScope = null) {
   }
   updateExportSummary(caps);
 
+  customExportPartCount = null;
+  if ($('exportPartTargetCount')) $('exportPartTargetCount').value = '';
   if ($('exportRangeStart')) $('exportRangeStart').value = '0';
   if ($('exportRangeEnd')) $('exportRangeEnd').value = String(Math.min(60, Number(dur.toFixed(1))));
   if ($('exportScope')) {
-    $('exportScope').value = forcedScope || (dur > 65 ? 'parts' : 'all');
+    let defaultScope = dur > 65 ? 'parts' : 'all';
+    if (!forcedScope && isCurrentTimelineFromPartCut()) {
+      const hasMatchedMultiParts = multiPartRows.some((r, idx) => Boolean(resolveMultiPartRowForExport(r, idx, dur, 1)));
+      defaultScope = hasMatchedMultiParts ? 'multiparts' : 'clips';
+    }
+    $('exportScope').value = forcedScope || defaultScope;
   }
-  renderExportPartsUI();
-
   $('exportProgressBox').classList.add('hidden');
   $('btnStartExport').disabled = false;
+  renderExportPartsUI();
   $('modalExport').classList.remove('hidden');
 }
 
@@ -1999,6 +2618,9 @@ $('btnStartExport').addEventListener('click', async () => {
   const autoPartText = $('exportAutoPartText')?.checked !== false;
 
   const globalSpeed = Math.max(0.25, Math.min(4, Number($('exportGlobalSpeed')?.value) || 1));
+  const selectedOutputDir = $('exportOutputDirGroup')?.classList.contains('hidden')
+    ? ''
+    : await saveManualExportOutputDir(false);
 
   // Build list of export tasks based on chosen Part/Clip/Range scope + each Part's custom speed!
   const tasks = [];
@@ -2009,17 +2631,22 @@ $('btnStartExport').addEventListener('click', async () => {
     }
     for (const cb of checked) {
       const idx = Number(cb.value);
+      const partNum = Number(cb.dataset.partNum) || idx;
+      const exportSource = cb.dataset.exportSource || 'timeline';
       const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
-      const srcRow = multiPartRows[idx - 1];
+      const srcRow = multiPartRows.find((r) => r.id === cb.dataset.rowId) || multiPartRows[idx - 1];
       const srcSpec = parsePartPromptSpec(srcRow?.prompt);
       const bottomTitle = srcSpec?.titleBottom || srcRow?.titleBottom || '';
       const topTitle = srcSpec?.hasTopTitle ? srcSpec.titleTop : (srcRow?.titleTop || '');
       tasks.push({
         start: Number(cb.dataset.start),
         end: Number(cb.dataset.end),
+        rawStart: Number(cb.dataset.rawStart),
+        rawEnd: Number(cb.dataset.rawEnd),
+        exportSource,
         speed: Math.max(0.25, Math.min(4, cardSpd)),
-        partLabel: `Part${idx}`,
-        overridePartText: autoPartText ? `PART ${idx}` : '',
+        partLabel: `Part${partNum}`,
+        overridePartText: autoPartText ? `PART ${partNum}` : '',
         overrideTitleTop: topTitle,
         overrideTitleBottom: bottomTitle
       });
@@ -2035,6 +2662,7 @@ $('btnStartExport').addEventListener('click', async () => {
       tasks.push({
         start: Number(cb.dataset.start),
         end: Number(cb.dataset.end),
+        exportSource: 'timeline',
         speed: Math.max(0.25, Math.min(4, cardSpd)),
         partLabel: `Part${idx}`,
         overridePartText: autoPartText ? `PART ${idx}` : ''
@@ -2045,15 +2673,21 @@ $('btnStartExport').addEventListener('click', async () => {
     if (checked.length === 0) {
       return showToast('Hãy tích chọn ít nhất 1 Clip để xuất!', 'error');
     }
+    const computed = store.getComputedVideoClips();
     for (const cb of checked) {
       const idx = Number(cb.value);
+      const partNum = Number(cb.dataset.partNum) || idx;
+      const clipObj = computed[idx - 1]?.clip;
       const cardSpd = Number(cb.closest('.part-check-card')?.querySelector('.part-speed-input')?.value) || globalSpeed;
       tasks.push({
         start: Number(cb.dataset.start),
         end: Number(cb.dataset.end),
+        exportSource: 'timeline',
         speed: Math.max(0.25, Math.min(4, cardSpd)),
-        partLabel: `Part${idx}`,
-        overridePartText: autoPartText ? `PART ${idx}` : ''
+        partLabel: `Part${partNum}`,
+        overridePartText: autoPartText ? `PART ${partNum}` : '',
+        overrideTitleTop: clipObj?.partMeta?.titleTop || '',
+        overrideTitleBottom: clipObj?.partMeta?.titleBottom || ''
       });
     }
   } else if (scope === 'range') {
@@ -2062,9 +2696,18 @@ $('btnStartExport').addEventListener('click', async () => {
     if (e - s < 0.2) {
       return showToast('Khoảng thời gian xuất không hợp lệ (Đến phải lớn hơn Từ).', 'error');
     }
-    tasks.push({ start: s, end: e, speed: globalSpeed, partLabel: `${Math.round(s)}s-${Math.round(e)}s`, overridePartText: '' });
+    tasks.push({ start: s, end: e, exportSource: 'timeline', speed: globalSpeed, partLabel: `${Math.round(s)}s-${Math.round(e)}s`, overridePartText: '' });
   } else {
-    tasks.push({ start: 0, end: dur, speed: globalSpeed, partLabel: '', overridePartText: '' });
+    tasks.push({ start: 0, end: dur, exportSource: 'timeline', speed: globalSpeed, partLabel: '', overridePartText: '' });
+  }
+
+  // Ensure unique partLabel filenames when exporting multiple videos
+  const labelCounts = new Map();
+  for (const tk of tasks) {
+    if (!tk.partLabel) continue;
+    const seen = labelCounts.get(tk.partLabel) || 0;
+    labelCounts.set(tk.partLabel, seen + 1);
+    if (seen > 0) tk.partLabel = `${tk.partLabel}_${seen + 1}`;
   }
 
   $('btnStartExport').disabled = true;
@@ -2077,45 +2720,81 @@ $('btnStartExport').addEventListener('click', async () => {
     for (let i = 0; i < tasks.length; i++) {
       const tk = tasks[i];
       const spdTag = Math.abs(tk.speed - 1) > 0.005 ? ` ${tk.speed}x` : '';
-      const prefix = tasks.length > 1 ? `[${tk.partLabel}${spdTag} (${i + 1}/${tasks.length})] ` : (tk.partLabel ? `[${tk.partLabel}${spdTag}] ` : '');
+      const prefix = tasks.length > 1 ? `[${tk.partLabel || `Video ${i + 1}`}${spdTag} (${i + 1}/${tasks.length})] ` : (tk.partLabel ? `[${tk.partLabel}${spdTag}] ` : '');
       $('exportProgressLabel').textContent = mode === 'webcodecs'
         ? `${prefix}Đang khởi động GPU trình duyệt (WebCodecs • không cần upload)...`
         : `${prefix}Đang khởi động FFmpeg GPU (${gpuWorkers} luồng NVENC + ASS)...`;
 
-      lastResult = await exporter.exportVideo({
-        quality,
-        fps,
-        mode,
-        gpuWorkers,
-        exportStart: tk.start,
-        exportEnd: tk.end,
-        exportSpeed: tk.speed,
-        partLabel: tk.partLabel,
-        overridePartText: tk.overridePartText,
-        overrideTitleTop: tk.overrideTitleTop || '',
-        overrideTitleBottom: tk.overrideTitleBottom || '',
-        onProgress: (pct, elapsed, total, statusText) => {
-          const overallPct = (i + pct) / tasks.length;
-          const p = Math.round(overallPct * 100);
-          $('exportProgressFill').style.width = `${p}%`;
-          $('exportProgressPct').textContent = `${p}%`;
-          $('exportProgressLabel').textContent = `${prefix}${statusText || `Đang render ${elapsed.toFixed(1)}s / ${total.toFixed(1)}s...`}`;
+      // If this Part is outside the currently cut timeline, temporarily slice it cleanly from the original source video!
+      let savedVideoClips = null;
+      let savedTextClips = null;
+      let runStart = tk.start;
+      let runEnd = tk.end;
+
+      if (tk.exportSource === 'source_slice') {
+        const base = getBaseSourceForParts();
+        const sliced = slicePartFromBase(base, tk.start, tk.end, 1, null, tk.partLabel || '');
+        if (sliced.videoClips.length === 0) {
+          throw new Error(`Không tìm thấy đoạn video nguồn cho ${tk.partLabel || `Video ${i + 1}`}.`);
         }
-      });
+        savedVideoClips = store.project.videoClips;
+        savedTextClips = store.project.textClips;
+        store.project.videoClips = sliced.videoClips;
+        store.project.textClips = sliced.textClips.sort((a, b) => a.start - b.start);
+        runStart = 0;
+        runEnd = sliced.outDuration;
+      }
+
+      try {
+        lastResult = await exporter.exportVideo({
+          quality,
+          fps,
+          mode,
+          gpuWorkers,
+          exportStart: runStart,
+          exportEnd: runEnd,
+          exportSpeed: tk.speed,
+          partLabel: tk.partLabel,
+          outputDir: selectedOutputDir,
+          overridePartText: tk.overridePartText,
+          overrideTitleTop: tk.overrideTitleTop || '',
+          overrideTitleBottom: tk.overrideTitleBottom || '',
+          onProgress: (pct, elapsed, total, statusText) => {
+            const overallPct = (i + pct) / tasks.length;
+            const p = Math.round(overallPct * 100);
+            $('exportProgressFill').style.width = `${p}%`;
+            $('exportProgressPct').textContent = `${p}%`;
+            $('exportProgressLabel').textContent = `${prefix}${statusText || `Đang render ${elapsed.toFixed(1)}s / ${total.toFixed(1)}s...`}`;
+          }
+        });
+      } finally {
+        if (savedVideoClips !== null) {
+          store.project.videoClips = savedVideoClips;
+          store.project.textClips = savedTextClips;
+        }
+      }
+
       if (tasks.length > 1) {
-        showToast(`Đã xuất xong ${lastResult.filename} (${lastResult.sizeMB} MB)!`, 'success');
+        const destTag = lastResult.savedDir ? ` → ${lastResult.savedDir}` : '';
+        showToast(`Đã lưu ${lastResult.filename} (${lastResult.sizeMB} MB)${destTag}`, 'success');
       }
     }
+    // Auto-save caption & hashtag .txt note right into the same export folder if user entered content!
+    const savedNote = await saveCaptionNoteFile(selectedOutputDir, { silentIfEmpty: true });
+    const noteTag = savedNote ? ` + ${savedNote.filename}` : '';
     if (tasks.length === 1 && lastResult) {
-      showToast(`Xuất xong ${lastResult.filename} (${lastResult.sizeMB} MB • ${lastResult.format})!`, 'success');
+      const destTag = lastResult.savedDir ? ` → ${lastResult.savedDir}` : '';
+      showToast(`Xuất xong ${lastResult.filename}${noteTag} (${lastResult.sizeMB} MB • ${lastResult.format})${destTag}`, 'success');
     } else if (tasks.length > 1) {
-      showToast(`Đã xuất xong toàn bộ ${tasks.length} Part đã chọn!`, 'success');
+      const destTag = lastResult?.savedDir ? ` vào ${lastResult.savedDir}` : '';
+      showToast(`Đã xuất xong toàn bộ ${tasks.length} video${noteTag}${destTag}!`, 'success');
     }
     $('modalExport').classList.add('hidden');
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
     $('btnStartExport').disabled = false;
+    updateExportStartButtonLabel();
   }
 });
 
@@ -2202,6 +2881,11 @@ function renderTemplateControls() {
   if ($('tplTitleFont')) $('tplTitleFont').value = tpl.titleFont || 'Anton';
   if ($('tplTitleStyle')) $('tplTitleStyle').value = tpl.titleStyle || 'viral_red_outline';
   if ($('tplPartStyle')) $('tplPartStyle').value = tpl.partStyle || 'underline';
+  const activeTitleStyle = tpl.titleStyle || 'viral_red_outline';
+  if ($('tplTitleStyle')) $('tplTitleStyle').value = activeTitleStyle;
+  $('tplTitleStylePills')?.querySelectorAll('[data-titlestyle]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.titlestyle === activeTitleStyle);
+  });
   if ($('tplTitleTop') && document.activeElement !== $('tplTitleTop')) $('tplTitleTop').value = tpl.titleTop || '';
   if ($('tplTitleBottom') && document.activeElement !== $('tplTitleBottom')) $('tplTitleBottom').value = tpl.titleBottom || '';
   if ($('tplTitleTopColor')) $('tplTitleTopColor').value = tpl.titleTopColor || '#ffffff';
@@ -2238,12 +2922,137 @@ function renderTemplateControls() {
   }
 }
 
+const CUSTOM_TPL_KEY = 'promptcut_custom_templates_v1';
+const ACTIVE_FORM_KEY = 'promptcut_active_form_v1';
+let activeTemplatePresetId = '';
+let persistFormTimer = null;
+
+function buildCurrentActiveFormPayload() {
+  return {
+    activePresetId: activeTemplatePresetId || '',
+    fitMode: store.project.globalFitMode || 'cover',
+    subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
+    template: structuredClone(store.project.template)
+  };
+}
+
+function loadCustomTemplatesLocal() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CUSTOM_TPL_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+function saveCustomTemplatesLocal(list) {
+  try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+}
+
+function saveActiveFormLocal(activeForm) {
+  try { localStorage.setItem(ACTIVE_FORM_KEY, JSON.stringify(activeForm)); } catch { /* ignore */ }
+}
+
+function loadActiveFormLocal() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_FORM_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+async function syncTemplatesToServer(customTemplates = null, activeForm = null) {
+  try {
+    const payload = {};
+    if (customTemplates !== null) payload.customTemplates = customTemplates;
+    if (activeForm !== null) payload.activeForm = activeForm;
+    await fetch('/api/templates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  } catch { /* ignore offline/network errors */ }
+}
+
+function schedulePersistActiveForm() {
+  const activeForm = buildCurrentActiveFormPayload();
+  saveActiveFormLocal(activeForm);
+  if (persistFormTimer) clearTimeout(persistFormTimer);
+  persistFormTimer = setTimeout(() => {
+    persistFormTimer = null;
+    syncTemplatesToServer(null, buildCurrentActiveFormPayload());
+  }, 350);
+}
+
+function applyRestoredActiveForm(activeForm) {
+  if (!activeForm?.template) return false;
+  store.project.template = { ...createDefaultTemplate(), ...structuredClone(activeForm.template) };
+  if (activeForm.fitMode) {
+    store.project.globalFitMode = activeForm.fitMode;
+  }
+  if (activeForm.subtitleStyle) {
+    if ($('subDefaultStyle')) $('subDefaultStyle').value = activeForm.subtitleStyle;
+    $('subStylePills')?.querySelectorAll('[data-substyle]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.substyle === activeForm.subtitleStyle);
+    });
+  }
+  if (activeForm.activePresetId) activeTemplatePresetId = activeForm.activePresetId;
+  return true;
+}
+
 function bindTemplateControls() {
   const updateTpl = (mut, withUndo = false) => {
     if (withUndo) store.pushUndo();
     mut(store.project.template);
     engine.renderCurrentFrame();
     renderTemplateControls();
+    schedulePersistActiveForm();
+  };
+
+  // Render visual CapCut-style Title preset tiles (matching Image 2!)
+  const titlePillsEl = $('tplTitleStylePills');
+  if (titlePillsEl && titlePillsEl.children.length === 0) {
+    titlePillsEl.innerHTML = TITLE_STYLE_PRESETS.map((s) =>
+      `<button type="button" class="cc-style-tile" data-titlestyle="${s.id}" title="${escapeHtml(s.desc)}"><span class="cc-tile-sample ${s.cls || ''}">${s.sample}</span><span class="cc-tile-label">${escapeHtml(s.name)}</span></button>`
+    ).join('');
+  }
+
+  const applyTitleStyleChoice = (val) => {
+    updateTpl((t) => {
+      t.titleStyle = val;
+      if (val === 'yellow_red_3d') {
+        t.titleTopColor = '#ffd400';
+        t.accentColor = '#ffd400';
+      } else if (val === 'tall_white_outline' || val === 'white_black_stroke' || val === 'cc_white_stroke') {
+        t.titleTopColor = '#ffffff';
+        t.accentColor = '#ffffff';
+      } else if (val === 'viral_red_outline') {
+        t.titleTopColor = '#ffffff';
+        t.accentColor = '#f02229';
+      } else if (val === 'cc_red_glow') {
+        t.titleTopColor = '#ff1e1e';
+        t.accentColor = '#ff1e1e';
+        t.titleBottomStroke = '#ffffff';
+      } else if (val === 'cc_cyan_hi') {
+        t.titleTopColor = '#ffffff';
+        t.accentColor = '#00c8ff';
+        t.highlightColor = '#00c8ff';
+      } else if (val === 'cc_yellow_hi') {
+        t.titleTopColor = '#ffe600';
+        t.accentColor = '#ffffff';
+        t.highlightColor = '#ffe600';
+      } else if (val === 'cc_green_hi') {
+        t.titleTopColor = '#4ade80';
+        t.accentColor = '#ffffff';
+        t.highlightColor = '#4ade80';
+      } else if (val === 'cc_gold_bold') {
+        t.titleTopColor = '#ffe45e';
+        t.accentColor = '#ffe45e';
+      } else if (val === 'cc_lemon_stroke') {
+        t.titleTopColor = '#f2ff00';
+        t.accentColor = '#f2ff00';
+      } else if (val === 'cc_mint_italic') {
+        t.titleTopColor = '#2ee89a';
+        t.accentColor = '#2ee89a';
+      }
+    }, true);
   };
 
   $('btnToggleTemplate').addEventListener('click', () => {
@@ -2272,19 +3081,12 @@ function bindTemplateControls() {
       engine.renderCurrentFrame();
     } catch { /* fallback ready */ }
   });
-  $('tplTitleStyle')?.addEventListener('change', (e) => updateTpl((t) => {
-    t.titleStyle = e.target.value;
-    if (e.target.value === 'yellow_red_3d') {
-      t.titleTopColor = '#ffd400';
-      t.accentColor = '#ffd400';
-    } else if (e.target.value === 'tall_white_outline' || e.target.value === 'white_black_stroke') {
-      t.titleTopColor = '#ffffff';
-      t.accentColor = '#ffffff';
-    } else if (e.target.value === 'viral_red_outline') {
-      t.titleTopColor = '#ffffff';
-      t.accentColor = '#f02229';
-    }
-  }, true));
+  $('tplTitleStyle')?.addEventListener('change', (e) => applyTitleStyleChoice(e.target.value));
+  $('tplTitleStylePills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-titlestyle]');
+    if (!btn) return;
+    applyTitleStyleChoice(btn.dataset.titlestyle);
+  });
   $('tplPartStyle')?.addEventListener('change', (e) => updateTpl((t) => {
     t.partStyle = e.target.value;
     t.showPartUnderline = e.target.value === 'underline';
@@ -2321,24 +3123,26 @@ function bindTemplateControls() {
 
   $('btnTplReset').addEventListener('click', () => {
     store.pushUndo();
+    activeTemplatePresetId = '';
     store.project.template = createDefaultTemplate();
     store.project.aspectRatio = '9:16';
     store.emit('template');
+    renderTemplatePresetList();
+    schedulePersistActiveForm();
     showToast('Đã khôi phục Form 4:3 về mẫu gốc!');
   });
 
-  // ---- TEMPLATE PRESET LIBRARY + AUTO TEMPLATE FROM IMAGE/PROMPT ----
-  const CUSTOM_TPL_KEY = 'promptcut_custom_templates_v1';
-  const loadCustomTemplates = () => {
-    try { return JSON.parse(localStorage.getItem(CUSTOM_TPL_KEY) || '[]'); } catch { return []; }
-  };
+  // ---- TEMPLATE PRESET LIBRARY + F5-PROOF SERVER & LOCAL PERSISTENCE ----
+  const loadCustomTemplates = () => loadCustomTemplatesLocal();
   const saveCustomTemplates = (list) => {
-    try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+    saveCustomTemplatesLocal(list);
+    syncTemplatesToServer(list, buildCurrentActiveFormPayload());
   };
 
   function applyTemplatePreset(preset) {
     if (!preset?.template) return;
     store.pushUndo();
+    activeTemplatePresetId = preset.id || '';
     store.project.template = { ...createDefaultTemplate(), ...structuredClone(preset.template) };
     store.project.aspectRatio = '9:16';
     if (preset.fitMode) {
@@ -2347,10 +3151,15 @@ function bindTemplateControls() {
     }
     if (preset.subtitleStyle) {
       if ($('subDefaultStyle')) $('subDefaultStyle').value = preset.subtitleStyle;
+      $('subStylePills')?.querySelectorAll('[data-substyle]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.substyle === preset.subtitleStyle);
+      });
       applyStyleToAllSubtitles({ style: preset.subtitleStyle });
     }
     store.emit('template');
-    showToast(`Đã áp dụng Template "${preset.name}"!`, 'success');
+    renderTemplatePresetList();
+    schedulePersistActiveForm();
+    showToast(`Đã áp dụng Form "${preset.name}"!`, 'success');
   }
 
   function renderTemplatePresetList() {
@@ -2362,14 +3171,33 @@ function bindTemplateControls() {
     for (const preset of all) {
       const isCustom = customs.some((c) => c.id === preset.id);
       const row = document.createElement('div');
-      row.className = 'tpl-preset-btn';
-      row.innerHTML = `<span>${escapeHtml(preset.name)}</span>${isCustom ? '<button type="button" class="tpl-preset-del" title="Xóa mẫu">✕</button>' : ''}`;
+      row.className = `tpl-preset-btn${preset.id === activeTemplatePresetId ? ' active' : ''}`;
+      row.innerHTML = `<span>${escapeHtml(preset.name)}</span>${
+        isCustom
+          ? '<span class="tpl-preset-actions"><button type="button" class="tpl-preset-upd" title="Cập nhật Form này bằng thiết lập hiện tại">🔄</button><button type="button" class="tpl-preset-del" title="Xóa mẫu">✕</button></span>'
+          : ''
+      }`;
       row.addEventListener('click', (e) => {
         if (e.target.closest('.tpl-preset-del')) {
           const next = loadCustomTemplates().filter((c) => c.id !== preset.id);
+          if (activeTemplatePresetId === preset.id) activeTemplatePresetId = '';
           saveCustomTemplates(next);
           renderTemplatePresetList();
-          showToast('Đã xóa mẫu Template.');
+          showToast('Đã xóa mẫu Form.');
+          return;
+        }
+        if (e.target.closest('.tpl-preset-upd')) {
+          const list = loadCustomTemplates();
+          const target = list.find((c) => c.id === preset.id);
+          if (target) {
+            target.fitMode = store.project.globalFitMode;
+            target.subtitleStyle = $('subDefaultStyle')?.value || 'viral_red';
+            target.template = structuredClone(store.project.template);
+            activeTemplatePresetId = target.id;
+            saveCustomTemplates(list);
+            renderTemplatePresetList();
+            showToast(`Đã cập nhật & lưu lại Form "${target.name}" (không mất khi F5)!`, 'success');
+          }
           return;
         }
         applyTemplatePreset(preset);
@@ -2377,23 +3205,80 @@ function bindTemplateControls() {
       el.appendChild(row);
     }
   }
+
+  // Restore saved active Form immediately from localStorage (0ms flash), then merge server-persisted Forms!
+  const localActive = loadActiveFormLocal();
+  if (localActive) {
+    applyRestoredActiveForm(localActive);
+  }
   renderTemplatePresetList();
 
-  $('btnSaveCustomTpl')?.addEventListener('click', () => {
+  fetch('/api/templates', { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((data) => {
+      if (!data?.ok) return;
+      const localList = loadCustomTemplates();
+      const serverList = Array.isArray(data.customTemplates) ? data.customTemplates : [];
+      if (serverList.length > 0 || localList.length > 0) {
+        const merged = [];
+        const seen = new Set();
+        for (const item of [...localList, ...serverList]) {
+          if (!item?.id || seen.has(item.id)) continue;
+          seen.add(item.id);
+          merged.push(item);
+        }
+        saveCustomTemplatesLocal(merged);
+        if (localList.length > serverList.length) {
+          syncTemplatesToServer(merged, localActive || data.activeForm || null);
+        }
+      }
+      if (!localActive && data.activeForm) {
+        applyRestoredActiveForm(data.activeForm);
+        saveActiveFormLocal(data.activeForm);
+        renderTemplateControls();
+        engine.renderCurrentFrame();
+      }
+      renderTemplatePresetList();
+    })
+    .catch(() => {});
+
+  const handleSaveCurrentForm = () => {
     const list = loadCustomTemplates();
-    const defaultName = `⭐ Mẫu #${list.length + 1} (${(store.project.template.titleTop || 'Custom').slice(0, 18)})`;
-    const name = window.prompt('Đặt tên cho Template này:', defaultName);
+    const existingActive = list.find((c) => c.id === activeTemplatePresetId);
+    const defaultName = existingActive
+      ? existingActive.name
+      : `⭐ ${(store.project.template.titleTop || `Form #${list.length + 1}`).slice(0, 24)}`;
+    const name = window.prompt('Đặt tên cho Form này (nhập trùng tên cũ để cập nhật đè):', defaultName);
     if (!name || !name.trim()) return;
-    list.push({
-      id: nextId('tpl'),
-      name: name.trim(),
+    const cleanName = name.trim();
+    const sameIdx = list.findIndex((c) => c.name.toLowerCase() === cleanName.toLowerCase());
+    const entry = {
+      id: sameIdx !== -1 ? list[sameIdx].id : nextId('tpl'),
+      name: cleanName,
       fitMode: store.project.globalFitMode,
       subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
       template: structuredClone(store.project.template)
-    });
+    };
+    if (sameIdx !== -1) {
+      list[sameIdx] = entry;
+    } else {
+      list.unshift(entry);
+    }
+    activeTemplatePresetId = entry.id;
     saveCustomTemplates(list);
     renderTemplatePresetList();
-    showToast(`Đã lưu Template "${name.trim()}"!`, 'success');
+    showToast(`Đã lưu Form "${cleanName}" vĩnh viễn (F5 không bị mất)!`, 'success');
+  };
+
+  $('btnSaveCustomTpl')?.addEventListener('click', handleSaveCurrentForm);
+  $('btnSaveFormMain')?.addEventListener('click', handleSaveCurrentForm);
+  $('btnSaveFormBottom')?.addEventListener('click', handleSaveCurrentForm);
+
+  // Also auto-persist whenever template/fitMode changes from preview dragging or quick buttons!
+  store.subscribe((reason) => {
+    if (reason === 'template' || reason === 'video' || reason === 'undo' || reason === 'redo') {
+      schedulePersistActiveForm();
+    }
   });
 
   let pendingSampleImage = null; // { base64, mime, dataUrl }

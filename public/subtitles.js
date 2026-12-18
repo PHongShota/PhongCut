@@ -43,10 +43,136 @@ function uint8ToBase64(bytes) {
   return btoa(binary);
 }
 
-const mediaDecodedAudioCache = new Map(); // mediaId -> AudioBuffer
+const mediaDecodedAudioCache = new Map(); // mediaId -> AudioBuffer (only for small files <= 180MB)
+let mediabunnySubPromise = null;
+function loadMediabunnyForSubs() {
+  if (!mediabunnySubPromise) {
+    mediabunnySubPromise = import('./vendor/mediabunny.min.mjs');
+  }
+  return mediabunnySubPromise;
+}
+
+// Range-only WebCodecs audio slice decoder via Mediabunny (handles 300MB–4GB MP4s with minimal RAM!)
+async function decodeAudioSliceWithMediabunny(media, srcStart, srcEnd) {
+  if (!media || srcEnd <= srcStart + 0.01) return null;
+  let input = null;
+  try {
+    const mb = await loadMediabunnyForSubs();
+    const { Input, BlobSource, ALL_FORMATS, AudioBufferSink } = mb;
+    if (!AudioBufferSink) return null;
+    const blob = media.blob || await (await fetch(media.url)).blob();
+    input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
+    const aTrack = await input.getPrimaryAudioTrack();
+    if (!aTrack || !(await aTrack.canDecode())) return null;
+
+    const sink = new AudioBufferSink(aTrack);
+    const sliceDur = Math.max(0.05, srcEnd - srcStart);
+    let outBuf = null;
+    let outSr = 48000;
+    let outCh = 1;
+    let totalFrames = 0;
+    let copiedAny = false;
+
+    const queryStart = Math.max(0, srcStart - 0.15);
+    const queryEnd = srcEnd + 0.15;
+    for await (const wrapped of sink.buffers(queryStart, queryEnd)) {
+      const chunk = wrapped?.buffer;
+      if (!chunk || chunk.length === 0) continue;
+      if (!outBuf) {
+        outSr = chunk.sampleRate || 48000;
+        outCh = Math.min(2, Math.max(1, chunk.numberOfChannels || 1));
+        totalFrames = Math.max(1, Math.ceil(sliceDur * outSr));
+        outBuf = new AudioBuffer({ length: totalFrames, numberOfChannels: outCh, sampleRate: outSr });
+      }
+      const chunkStart = Number(wrapped.timestamp) || 0;
+      const chunkEnd = chunkStart + chunk.duration;
+      const ovStart = Math.max(srcStart, chunkStart);
+      const ovEnd = Math.min(srcEnd, chunkEnd);
+      if (ovEnd <= ovStart + 0.0002) continue;
+
+      const srcSampleStart = Math.max(0, Math.floor((ovStart - chunkStart) * outSr));
+      const dstSampleStart = Math.max(0, Math.floor((ovStart - srcStart) * outSr));
+      const copyCount = Math.min(
+        chunk.length - srcSampleStart,
+        totalFrames - dstSampleStart,
+        Math.ceil((ovEnd - ovStart) * outSr)
+      );
+      if (copyCount <= 0) continue;
+
+      for (let ch = 0; ch < outCh; ch++) {
+        const srcCh = Math.min(ch, chunk.numberOfChannels - 1);
+        const srcData = chunk.getChannelData(srcCh).subarray(srcSampleStart, srcSampleStart + copyCount);
+        outBuf.getChannelData(ch).set(srcData, dstSampleStart);
+      }
+      copiedAny = true;
+    }
+
+    return copiedAny ? outBuf : null;
+  } catch {
+    return null;
+  } finally {
+    if (input) {
+      try { input.dispose(); } catch { /* ignore */ }
+    }
+  }
+}
+
+async function ensureMediaUploadedForFfmpegAudio(media) {
+  if (!media) return false;
+  try {
+    const chk = await fetch('/api/media/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mediaIds: [media.id] })
+    });
+    const chkData = await chk.json().catch(() => ({}));
+    if (chk.ok && Array.isArray(chkData.present) && chkData.present.includes(media.id)) {
+      return true;
+    }
+    const blob = media.blob || await (await fetch(media.url)).blob();
+    const up = await fetch('/api/media/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-media-id': media.id,
+        'x-media-name': encodeURIComponent(media.name || 'media.mp4'),
+        'x-media-kind': media.kind || 'video'
+      },
+      body: blob
+    });
+    const upData = await up.json().catch(() => ({}));
+    return Boolean(up.ok && upData.ok && upData.hasAudio !== false);
+  } catch {
+    return false;
+  }
+}
+
+async function decodeAudioSliceWithServerFfmpeg(media, srcStart, srcDur, offlineCtx, targetRate = 16000) {
+  if (!media || !store.serverCapabilities?.ffmpeg) return null;
+  try {
+    const ready = await ensureMediaUploadedForFfmpegAudio(media);
+    if (!ready) return null;
+    const res = await fetch('/api/audio/extract-wav', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaId: media.id,
+        startSec: Math.max(0, srcStart),
+        durationSec: Math.max(0.1, srcDur),
+        sampleRate: targetRate
+      })
+    });
+    if (!res.ok) return null;
+    const wavBuf = await res.arrayBuffer();
+    if (!wavBuf || wavBuf.byteLength <= 44) return null;
+    return await offlineCtx.decodeAudioData(wavBuf);
+  } catch {
+    return null;
+  }
+}
 
 // Extracts a timeline window [startSec, endSec] into speech-grade 16kHz mono Float32 PCM.
-// Rendering small windows keeps both browser and server memory low (works for long videos on 512MB hosts).
+// Uses range-only Mediabunny decoding + FFmpeg fallback so 300MB–4GB videos NEVER fail or OOM!
 async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requireAudio = false } = {}) {
   const totalDuration = store.getTotalDuration();
   if (totalDuration <= 0.1) {
@@ -59,16 +185,17 @@ async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requi
   const winDur = winEnd - winStart;
   const offlineCtx = new OfflineAudioContext(1, Math.max(1, Math.ceil(winDur * targetRate)), targetRate);
 
-  async function decodeMedia(media) {
+  async function decodeFullMediaSmall(media) {
     if (!media) return null;
     if (mediaDecodedAudioCache.has(media.id)) return mediaDecodedAudioCache.get(media.id);
+    // Avoid WebAudio OOM on >180MB files (those are decoded via Mediabunny or server FFmpeg)
+    if (media.blob && media.blob.size > 180 * 1024 * 1024) return null;
     try {
       const arrayBuf = media.blob ? await media.blob.arrayBuffer() : await (await fetch(media.url)).arrayBuffer();
-      const audioBuf = await offlineCtx.decodeAudioData(arrayBuf.slice(0));
+      const audioBuf = await offlineCtx.decodeAudioData(arrayBuf);
       mediaDecodedAudioCache.set(media.id, audioBuf);
       return audioBuf;
     } catch {
-      mediaDecodedAudioCache.set(media.id, null);
       return null;
     }
   }
@@ -83,8 +210,6 @@ async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requi
     if (clipEnd <= winStart || start >= winEnd) continue;
     const media = store.getMediaById(clip.mediaId);
     if (!media || media.kind !== 'video') continue;
-    const buf = await decodeMedia(media);
-    if (!buf) continue;
 
     const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
     const overlapStart = Math.max(start, winStart);
@@ -94,11 +219,33 @@ async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requi
     const when = Math.max(0, overlapStart - winStart);
     const elapsedInClip = overlapStart - start;
     const trimStart = Math.max(0, Number(clip.trimStart) || 0);
-    const srcOffset = Math.max(0, Math.min(trimStart + elapsedInClip * speed, buf.duration - 0.02));
     const outDur = Math.max(0.02, Math.min(overlapEnd - overlapStart, winDur - when));
-    // AudioBufferSourceNode.start(when, offset, duration): duration is in SOURCE-buffer seconds,
-    // so multiply by playbackRate to cover the desired output/timeline duration.
-    const srcDur = Math.min(outDur * speed, Math.max(0, buf.duration - srcOffset));
+    const rawSrcOffset = Math.max(0, trimStart + elapsedInClip * speed);
+    const rawSrcDur = Math.max(0.02, outDur * speed);
+    const rawSrcEnd = rawSrcOffset + rawSrcDur;
+
+    // Tier 1: Mediabunny range-only slice (zero RAM bloat, works on 300MB–4GB MP4s!)
+    let buf = await decodeAudioSliceWithMediabunny(media, rawSrcOffset, rawSrcEnd);
+    let isSliced = Boolean(buf);
+
+    // Tier 2: WebAudio full decode for smaller files
+    if (!buf) {
+      buf = await decodeFullMediaSmall(media);
+      isSliced = false;
+    }
+
+    // Tier 3: Local FFmpeg server-side slice extraction (bulletproof for any codec/size!)
+    if (!buf) {
+      buf = await decodeAudioSliceWithServerFfmpeg(media, rawSrcOffset, rawSrcDur, offlineCtx, targetRate);
+      isSliced = Boolean(buf);
+    }
+
+    if (!buf) continue;
+
+    const srcOffset = isSliced ? 0 : Math.max(0, Math.min(rawSrcOffset, buf.duration - 0.02));
+    const srcDur = isSliced
+      ? Math.min(buf.duration, rawSrcDur)
+      : Math.min(rawSrcDur, Math.max(0, buf.duration - srcOffset));
     if (srcDur <= 0.001) continue;
 
     const src = offlineCtx.createBufferSource();
@@ -107,7 +254,11 @@ async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requi
     const gain = offlineCtx.createGain();
     gain.gain.value = Math.min(2, clip.volume ?? 1);
     src.connect(gain).connect(offlineCtx.destination);
-    src.start(when, srcOffset, srcDur);
+    if (isSliced) {
+      src.start(when, 0);
+    } else {
+      src.start(when, srcOffset, srcDur);
+    }
     videoScheduled += 1;
   }
 
@@ -120,8 +271,7 @@ async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requi
     const clipEnd = aClip.start + aClip.duration;
     if (clipEnd <= winStart || clipStart >= winEnd) continue;
     const media = store.getMediaById(aClip.mediaId);
-    const buf = await decodeMedia(media);
-    if (!buf) continue;
+    if (!media) continue;
 
     const overlapStart = Math.max(clipStart, winStart);
     const overlapEnd = Math.min(clipEnd, winEnd);
@@ -130,15 +280,36 @@ async function renderTimelineMonoAudioRange(startSec = 0, endSec = null, { requi
     const when = Math.max(0, overlapStart - winStart);
     const elapsedInClip = overlapStart - clipStart;
     const trimStart = Math.max(0, Number(aClip.trimStart) || 0);
-    const srcOffset = Math.max(0, Math.min(trimStart + elapsedInClip, buf.duration - 0.02));
-    const playDur = Math.max(0.02, Math.min(overlapEnd - overlapStart, buf.duration - srcOffset, winDur - when));
+    const rawSrcOffset = Math.max(0, trimStart + elapsedInClip);
+    const rawPlayDur = Math.max(0.02, Math.min(overlapEnd - overlapStart, winDur - when));
+
+    let buf = await decodeFullMediaSmall(media);
+    let isSliced = false;
+    if (!buf) {
+      buf = await decodeAudioSliceWithMediabunny(media, rawSrcOffset, rawSrcOffset + rawPlayDur);
+      isSliced = Boolean(buf);
+    }
+    if (!buf) {
+      buf = await decodeAudioSliceWithServerFfmpeg(media, rawSrcOffset, rawPlayDur, offlineCtx, targetRate);
+      isSliced = Boolean(buf);
+    }
+    if (!buf) continue;
+
+    const srcOffset = isSliced ? 0 : Math.max(0, Math.min(rawSrcOffset, buf.duration - 0.02));
+    const playDur = isSliced
+      ? Math.min(buf.duration, rawPlayDur)
+      : Math.max(0.02, Math.min(rawPlayDur, buf.duration - srcOffset));
 
     const src = offlineCtx.createBufferSource();
     src.buffer = buf;
     const gain = offlineCtx.createGain();
     gain.gain.value = Math.min(2, aClip.volume ?? 0.8);
     src.connect(gain).connect(offlineCtx.destination);
-    src.start(when, srcOffset, playDur);
+    if (isSliced) {
+      src.start(when, 0);
+    } else {
+      src.start(when, srcOffset, playDur);
+    }
     audioScheduled += 1;
   }
 

@@ -587,22 +587,139 @@ export class VideoEngine {
       const tStyle = tpl.titleStyle || 'viral_red_outline';
       const isYellow3D = tStyle === 'yellow_red_3d';
       const isTallWhite = tStyle === 'tall_white_outline';
-      const isBlackStroke = tStyle === 'white_black_stroke' || isTallWhite;
-      const baseSize1 = Math.round(width * (isTallWhite ? 0.105 : 0.098) * scaleMul);
-      const baseSize2 = Math.round(width * (isYellow3D ? 0.088 : isTallWhite ? 0.105 : 0.102) * scaleMul);
+      const isCcRedGlow = tStyle === 'cc_red_glow';
+      const isCcWhiteStroke = tStyle === 'cc_white_stroke';
+      const isCcCyanHi = tStyle === 'cc_cyan_hi';
+      const isCcYellowHi = tStyle === 'cc_yellow_hi';
+      const isCcGreenHi = tStyle === 'cc_green_hi';
+      const isCcGoldBold = tStyle === 'cc_gold_bold';
+      const isCcLemonStroke = tStyle === 'cc_lemon_stroke';
+      const isCcMintItalic = tStyle === 'cc_mint_italic';
+      const isItalicTitle = isCcRedGlow || isCcMintItalic;
+      const isBlackStroke =
+        tStyle === 'white_black_stroke' ||
+        isTallWhite ||
+        isCcWhiteStroke ||
+        isCcCyanHi ||
+        isCcYellowHi ||
+        isCcGreenHi ||
+        isCcGoldBold ||
+        isCcLemonStroke ||
+        isCcMintItalic;
+      const baseSize1 = Math.round(width * (isTallWhite || isCcCyanHi ? 0.105 : 0.098) * scaleMul);
+      const baseSize2 = Math.round(width * (isYellow3D ? 0.088 : (isTallWhite || isCcCyanHi) ? 0.105 : 0.102) * scaleMul);
+      const makeTitleFont = (sz) => `${isItalicTitle ? 'italic ' : ''}900 ${sz}px ${titleFontCss}`;
 
       // Position nicely right above the 4:3 video box (matching reference proportions)
       const bottomHeaderY = Math.max(topSpace - Math.round(width * 0.085), Math.round(topSpace * 0.72));
       const topHeaderY = bottomHeaderY - Math.round(Math.max(baseSize1, baseSize2) * 0.96);
 
+      const renderStyledTitleLine = (rawLine, x, y, sz, isBottomLine) => {
+        if (isYellow3D) {
+          const d = Math.max(3, Math.round(sz * 0.075));
+          ctx.shadowBlur = 0;
+          const fill = isBottomLine ? (accent === '#f02229' ? '#ffd400' : accent) : (topColor === '#ffffff' ? '#ffd400' : topColor);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, hiColor, '', 0, { dx: d, dy: d, color: '#dc2626' });
+          return;
+        }
+        if (isCcRedGlow) {
+          const sw = Math.max(7, Math.round(sz * 0.18));
+          ctx.save();
+          ctx.shadowColor = '#ff2b2b';
+          ctx.shadowBlur = Math.max(14, Math.round(sz * 0.34));
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 0;
+          const fill = isBottomLine ? '#ff1e1e' : (topColor === '#ffffff' ? '#ff1e1e' : topColor);
+          // Draw glowing white sticker stroke first, then crisp red fill inside
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = sw;
+          ctx.strokeStyle = '#ffffff';
+          ctx.strokeText(rawLine.replace(/\*/g, ''), x, y);
+          ctx.shadowBlur = 0;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#ffe600', '', 0);
+          ctx.restore();
+          return;
+        }
+        if (isCcMintItalic) {
+          const sw = Math.max(7, Math.round(sz * 0.21));
+          const d = Math.max(3, Math.round(sz * 0.06));
+          ctx.shadowColor = 'rgba(0,0,0,0.9)';
+          ctx.shadowBlur = 4;
+          ctx.shadowOffsetY = d;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#2ee89a', '#ffffff', '#000000', sw, { dx: 0, dy: d, color: '#000000' });
+          return;
+        }
+        if (isCcGoldBold) {
+          const sw = Math.max(5, Math.round(sz * 0.14));
+          const d = Math.max(3, Math.round(sz * 0.07));
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 6;
+          ctx.shadowOffsetY = d;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffe45e', '#ffffff', '#000000', sw, { dx: 0, dy: d, color: 'rgba(0,0,0,0.92)' });
+          return;
+        }
+        if (isCcLemonStroke) {
+          const sw = Math.max(7, Math.round(sz * 0.20));
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 6;
+          ctx.shadowOffsetY = 3;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#f2ff00', '#ffffff', '#000000', sw);
+          return;
+        }
+        if (isCcCyanHi) {
+          const sw = Math.max(5, Math.round(sz * 0.13));
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 5;
+          const fill = isBottomLine ? '#00c8ff' : '#ffffff';
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#00c8ff', '#000000', sw);
+          return;
+        }
+        if (isCcYellowHi) {
+          const sw = Math.max(6, Math.round(sz * 0.16));
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 6;
+          ctx.shadowOffsetY = 3;
+          const fill = isBottomLine ? '#ffffff' : '#ffe600';
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#ffe600', '#000000', sw);
+          return;
+        }
+        if (isCcGreenHi) {
+          const sw = Math.max(6, Math.round(sz * 0.16));
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 6;
+          ctx.shadowOffsetY = 3;
+          const fill = isBottomLine ? '#ffffff' : '#4ade80';
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#4ade80', '#000000', sw);
+          return;
+        }
+        if (isCcWhiteStroke) {
+          const sw = Math.max(7, Math.round(sz * 0.18));
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 8;
+          ctx.shadowOffsetY = 4;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffffff', hiColor, '#000000', sw);
+          return;
+        }
+
+        // Default built-in styles (viral_red_outline, tall_white_outline, white_black_stroke)
+        if (!isBottomLine) {
+          ctx.shadowColor = 'rgba(0,0,0,0.65)';
+          ctx.shadowBlur = isTallWhite ? 4 : 10;
+          const topStroke = isBlackStroke ? '#000000' : '';
+          const topStrokeW = topStroke ? Math.max(5, Math.round(sz * (isTallWhite ? 0.11 : 0.14))) : 0;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, topColor, hiColor, topStroke, topStrokeW);
+        } else {
+          const sw = Math.max(5, Math.round(sz * (isTallWhite ? 0.11 : 0.14)));
+          const strokeCol = isBlackStroke ? '#000000' : (tpl.titleBottomStroke || '#ffffff');
+          ctx.shadowColor = 'rgba(0,0,0,0.55)';
+          ctx.shadowBlur = isTallWhite ? 4 : 8;
+          const fill2 = isTallWhite && accent === '#f02229' ? '#ffffff' : accent;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill2, hiColor, strokeCol, sw);
+        }
+      };
+
       if (line1Plain) {
-        const s1 = this.fitFontSize(
-          ctx,
-          line1Plain,
-          maxTextW,
-          baseSize1,
-          (sz) => `900 ${sz}px ${titleFontCss}`
-        );
+        const s1 = this.fitFontSize(ctx, line1Plain, maxTextW, baseSize1, makeTitleFont);
         const defY1 = line2Plain ? topHeaderY : bottomHeaderY - Math.round(s1 * 0.25);
         this.titleDefaultAnchors.titleTop = { x: 0.5, y: defY1 / Math.max(1, height) };
         const hasTopX = tpl.titleTopX !== null && tpl.titleTopX !== undefined && Number.isFinite(Number(tpl.titleTopX));
@@ -618,39 +735,16 @@ export class VideoEngine {
           halfW: w1 / 2 + Math.max(14, s1 * 0.35),
           halfH: Math.max(16, s1 * 0.72)
         });
-        if (isYellow3D) {
-          const d = Math.max(3, Math.round(s1 * 0.075));
-          ctx.shadowBlur = 0;
-          this.drawHighlightedTitleLine(
-            ctx,
-            line1,
-            x1,
-            y1,
-            topColor === '#ffffff' ? '#ffd400' : topColor,
-            hiColor,
-            '',
-            0,
-            { dx: d, dy: d, color: '#dc2626' }
-          );
-        } else {
-          ctx.shadowColor = 'rgba(0,0,0,0.65)';
-          ctx.shadowBlur = isTallWhite ? 4 : 10;
-          const topStroke = isBlackStroke ? '#000000' : '';
-          const topStrokeW = topStroke ? Math.max(5, Math.round(s1 * (isTallWhite ? 0.11 : 0.14))) : 0;
-          this.drawHighlightedTitleLine(ctx, line1, x1, y1, topColor, hiColor, topStroke, topStrokeW);
-        }
+        ctx.save();
+        renderStyledTitleLine(line1, x1, y1, s1, false);
+        ctx.restore();
       }
 
       if (line2Plain) {
-        const s2 = this.fitFontSize(
-          ctx,
-          line2Plain,
-          maxTextW,
-          baseSize2,
-          (sz) => `900 ${sz}px ${titleFontCss}`
-        );
+        const s2 = this.fitFontSize(ctx, line2Plain, maxTextW, baseSize2, makeTitleFont);
         const hasBotX = tpl.titleBottomX !== null && tpl.titleBottomX !== undefined && Number.isFinite(Number(tpl.titleBottomX));
-        this.titleDefaultAnchors.titleBottom = { x: 0.5, y: bottomHeaderY / Math.max(1, height) };        const hasBotY = tpl.titleBottomY !== null && tpl.titleBottomY !== undefined && Number.isFinite(Number(tpl.titleBottomY));
+        this.titleDefaultAnchors.titleBottom = { x: 0.5, y: bottomHeaderY / Math.max(1, height) };
+        const hasBotY = tpl.titleBottomY !== null && tpl.titleBottomY !== undefined && Number.isFinite(Number(tpl.titleBottomY));
         const x2 = hasBotX ? clamp(Number(tpl.titleBottomX), 0, 1) * width : width / 2;
         const y2 = hasBotY ? clamp(Number(tpl.titleBottomY), 0, 1) * height : bottomHeaderY;
         const w2 = ctx.measureText(line2Plain).width;
@@ -662,28 +756,9 @@ export class VideoEngine {
           halfW: w2 / 2 + Math.max(14, s2 * 0.35),
           halfH: Math.max(16, s2 * 0.72)
         });
-        if (isYellow3D) {
-          const d = Math.max(3, Math.round(s2 * 0.075));
-          ctx.shadowBlur = 0;
-          this.drawHighlightedTitleLine(
-            ctx,
-            line2,
-            x2,
-            y2,
-            accent === '#f02229' ? '#ffd400' : accent,
-            hiColor,
-            '',
-            0,
-            { dx: d, dy: d, color: '#dc2626' }
-          );
-        } else {
-          const sw = Math.max(5, Math.round(s2 * (isTallWhite ? 0.11 : 0.14)));
-          const strokeCol = isBlackStroke ? '#000000' : (tpl.titleBottomStroke || '#ffffff');
-          ctx.shadowColor = 'rgba(0,0,0,0.55)';
-          ctx.shadowBlur = isTallWhite ? 4 : 8;
-          const fill2 = isTallWhite && accent === '#f02229' ? '#ffffff' : accent;
-          this.drawHighlightedTitleLine(ctx, line2, x2, y2, fill2, hiColor, strokeCol, sw);
-        }
+        ctx.save();
+        renderStyledTitleLine(line2, x2, y2, s2, true);
+        ctx.restore();
       }
       ctx.restore();
     }
@@ -837,7 +912,8 @@ export class VideoEngine {
         style === 'subtitle' ||
         style === 'capcut_box' ||
         style === 'capcut_yellow' ||
-        style === 'capcut_karaoke';
+        style === 'capcut_karaoke' ||
+        style.startsWith('cc_');
 
       const inTemplateBox = Boolean(viewport?.enabled);
       const boxX = inTemplateBox ? viewport.x : 0;
@@ -849,10 +925,24 @@ export class VideoEngine {
         if (style === 'capcut_box' || style === 'subtitle') return `700 ${sz}px "Segoe UI", sans-serif`;
         if (style === 'minimal') return `600 ${Math.round(sz * 0.85)}px "Segoe UI", sans-serif`;
         if (style === 'viral_red') return `900 ${Math.round(sz * 1.06)}px Impact, "Arial Black", "Segoe UI", sans-serif`;
+        if (style === 'cc_red_glow') return `italic 900 ${Math.round(sz * 1.08)}px "Anton", Impact, "Arial Black", sans-serif`;
+        if (style === 'cc_cyan_hi') return `900 ${Math.round(sz * 1.08)}px "Anton", "Bebas Neue", Impact, sans-serif`;
+        if (style === 'cc_yellow_hi' || style === 'cc_green_hi') return `900 ${Math.round(sz * 1.02)}px "Montserrat", "Arial Black", Impact, sans-serif`;
+        if (style === 'cc_mint_italic') return `italic 900 ${Math.round(sz * 1.04)}px "Montserrat", "Arial Black", Impact, sans-serif`;
+        if (style === 'cc_white_stroke' || style === 'cc_gold_bold' || style === 'cc_lemon_stroke') {
+          return `900 ${Math.round(sz * 1.0)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
+        }
         return `900 ${sz}px "Segoe UI", Impact, sans-serif`;
       };
 
-      const renderText = style === 'viral_red' ? String(tc.text || '').toUpperCase() : String(tc.text || '');
+      const wantsUpper =
+        style === 'viral_red' ||
+        style === 'cc_red_glow' ||
+        style === 'cc_cyan_hi' ||
+        style === 'cc_yellow_hi' ||
+        style === 'cc_green_hi' ||
+        style === 'cc_mint_italic';
+      const renderText = wantsUpper ? String(tc.text || '').toUpperCase() : String(tc.text || '');
       const maxTextWidth = inTemplateBox ? boxW * 0.92 : width * 0.88;
       let fontSize = Math.round(Math.min(boxW, boxH) * (isSub ? (inTemplateBox ? 0.072 : 0.056) : 0.072));
       if (inTemplateBox && isSub) {
@@ -977,16 +1067,26 @@ export class VideoEngine {
         return Math.min(wordCount - 1, Math.floor(progress * wordCount));
       };
 
-      if (style === 'viral_red') {
-        // Iconic viral style: Bold uppercase with thick black outline; active word pops in chosen highlight color!
-        const accentRed = store.project.template?.highlightColor || store.project.template?.accentColor || '#ff2424';
+      if (style === 'viral_red' || style === 'cc_cyan_hi' || style === 'cc_yellow_hi' || style === 'cc_green_hi') {
+        // Active-word highlight styles: Viral Red, CapCut Cyan, CapCut Yellow, CapCut Neon Green!
+        const activeColor =
+          style === 'cc_cyan_hi'
+            ? '#00c8ff'
+            : style === 'cc_yellow_hi'
+              ? '#ffe600'
+              : style === 'cc_green_hi'
+                ? '#4ade80'
+                : (store.project.template?.highlightColor || store.project.template?.accentColor || '#ff2424');
         const allWords = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
         const activeIdx = computeActiveWordIdx(allWords.length);
         let globalIdx = 0;
 
-        ctx.lineWidth = Math.max(6, Math.round(fontSize * 0.18));
+        ctx.lineWidth = Math.max(6, Math.round(fontSize * (style === 'cc_cyan_hi' ? 0.15 : 0.18)));
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.shadowBlur = 6;
+        ctx.shadowOffsetY = 3;
         const spaceW = ctx.measureText(' ').width;
 
         lines.forEach((line, lineIdx) => {
@@ -999,13 +1099,85 @@ export class VideoEngine {
           words.forEach((word, wi) => {
             const w = widths[wi];
             const cx = cursorX + w / 2;
-            const isRed = allWords.length > 1 ? globalIdx === activeIdx : true;
+            const isHi = allWords.length > 1 ? globalIdx === activeIdx : true;
             ctx.strokeText(word, cx, ly);
-            ctx.fillStyle = isRed ? accentRed : '#ffffff';
+            ctx.fillStyle = isHi ? activeColor : '#ffffff';
             ctx.fillText(word, cx, ly);
             cursorX += w + spaceW;
             globalIdx += 1;
           });
+        });
+      } else if (style === 'cc_red_glow') {
+        // Tile 1 ("THE"): Italic bold red with thick white sticker border + soft red outer glow!
+        ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.22));
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#ffffff';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          ctx.save();
+          ctx.shadowColor = '#ff2b2b';
+          ctx.shadowBlur = Math.max(16, Math.round(fontSize * 0.42));
+          ctx.strokeText(line, 0, ly);
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#ff1e1e';
+          ctx.fillText(line, 0, ly);
+          ctx.restore();
+        });
+      } else if (style === 'cc_white_stroke') {
+        // Tile 2 ("quick"): Clean bold white with heavy black outline + crisp dark drop shadow
+        ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.20));
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#000000';
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 4;
+        ctx.fillStyle = '#ffffff';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          ctx.strokeText(line, 0, ly);
+          ctx.fillText(line, 0, ly);
+        });
+      } else if (style === 'cc_gold_bold') {
+        // Tile 6 ("The"): Warm creamy gold bold text with crisp black outline & solid drop shadow
+        ctx.lineWidth = Math.max(5, Math.round(fontSize * 0.14));
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#000000';
+        ctx.shadowColor = 'rgba(0,0,0,0.92)';
+        ctx.shadowBlur = 6;
+        ctx.shadowOffsetY = 5;
+        ctx.fillStyle = '#ffe45e';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          ctx.strokeText(line, 0, ly);
+          ctx.fillText(line, 0, ly);
+        });
+      } else if (style === 'cc_lemon_stroke') {
+        // Tile 7 ("quick"): Bright neon lemon yellow with extra thick black outline
+        ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.22));
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#000000';
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.shadowBlur = 6;
+        ctx.shadowOffsetY = 3;
+        ctx.fillStyle = '#f2ff00';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          ctx.strokeText(line, 0, ly);
+          ctx.fillText(line, 0, ly);
+        });
+      } else if (style === 'cc_mint_italic') {
+        // Tile 8 ("QUICK"): Bold italic mint/emerald green with extra thick black outline + hard shadow
+        ctx.lineWidth = Math.max(8, Math.round(fontSize * 0.23));
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#000000';
+        ctx.shadowColor = 'rgba(0,0,0,0.95)';
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetY = 4;
+        ctx.fillStyle = '#2ee89a';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          ctx.strokeText(line, 0, ly);
+          ctx.fillText(line, 0, ly);
         });
       } else if (style === 'capcut_box' || style === 'subtitle') {
         const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width));

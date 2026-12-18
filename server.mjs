@@ -13,11 +13,42 @@ import {
   getExportJobStatus,
   getExportJobFile,
   cancelExportJob,
+  extractAudioSliceWav,
+  getExportOutputDir,
+  getDefaultExportOutputDir,
+  setExportOutputDir,
+  pickExportFolderDialog,
+  openExportFolderInOS,
+  saveExportedFileToOutputDir,
+  saveTextNoteToOutputDir,
   getTempDir
 } from './lib/ffmpeg_gpu.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Load local .env file automatically (without external dependencies; existing process.env takes precedence)
+try {
+  const envPath = path.join(__dirname, '.env');
+  if (fsSync.existsSync(envPath)) {
+    const rawEnv = fsSync.readFileSync(envPath, 'utf8');
+    for (const rawLine of rawEnv.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && !(key in process.env)) {
+        process.env[key] = val;
+      }
+    }
+  }
+} catch { /* ignore .env parse errors */ }
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 3456);
 const IS_RENDER = Boolean(process.env.RENDER);
@@ -624,7 +655,8 @@ async function handleApi(req, res, pathname, url) {
         nvenc: gpu.nvenc,
         gpuName: gpu.gpuName,
         serverHasApiKey: Boolean(envKey),
-        serverProvider
+        serverProvider,
+        exportOutputDir: IS_RENDER ? '' : getExportOutputDir()
       });
     }
 
@@ -877,6 +909,156 @@ async function handleApi(req, res, pathname, url) {
       return sendJson(res, 200, { ok: true, mediaId: saved.mediaId, hasAudio: saved.hasAudio });
     }
 
+    // 4c. Extract exact 16kHz mono WAV slice from uploaded media via FFmpeg (bulletproof fallback for huge/non-WebAudio videos!)
+    if (pathname === '/api/audio/extract-wav' && req.method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      const wavBuf = await extractAudioSliceWav({
+        mediaId: String(body.mediaId || ''),
+        startSec: Number(body.startSec) || 0,
+        durationSec: Number(body.durationSec) || 60,
+        sampleRate: Number(body.sampleRate) || 16000
+      });
+      res.writeHead(200, {
+        'Content-Type': 'audio/wav',
+        'Content-Length': wavBuf.length,
+        'Cache-Control': 'no-store'
+      });
+      res.end(wavBuf);
+      return;
+    }
+
+    // 4d. Export default save folder config, native folder picker ("Change"), open folder & direct disk save
+    if (pathname === '/api/templates' && req.method === 'GET') {
+      const tplFile = path.join(__dirname, '.saved-templates.json');
+      try {
+        if (fsSync.existsSync(tplFile)) {
+          const parsed = JSON.parse(await fs.readFile(tplFile, 'utf8'));
+          return sendJson(res, 200, {
+            ok: true,
+            customTemplates: Array.isArray(parsed?.customTemplates) ? parsed.customTemplates : [],
+            activeForm: parsed?.activeForm && typeof parsed.activeForm === 'object' ? parsed.activeForm : null
+          });
+        }
+      } catch { /* ignore */ }
+      return sendJson(res, 200, { ok: true, customTemplates: [], activeForm: null });
+    }
+
+    if (pathname === '/api/templates' && req.method === 'POST') {
+      const body = await readJsonBody(req, 5 * 1024 * 1024);
+      const tplFile = path.join(__dirname, '.saved-templates.json');
+      let existing = { customTemplates: [], activeForm: null };
+      try {
+        if (fsSync.existsSync(tplFile)) {
+          existing = JSON.parse(await fs.readFile(tplFile, 'utf8')) || existing;
+        }
+      } catch { /* ignore */ }
+      const next = {
+        customTemplates: Array.isArray(body.customTemplates) ? body.customTemplates.slice(0, 60) : (existing.customTemplates || []),
+        activeForm: body.activeForm !== undefined ? body.activeForm : (existing.activeForm || null),
+        updatedAt: Date.now()
+      };
+      if (!IS_RENDER) {
+        await fs.writeFile(tplFile, JSON.stringify(next, null, 2), 'utf8');
+      }
+      return sendJson(res, 200, { ok: true, ...next });
+    }
+
+    if (pathname === '/api/export/config' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        isRender: IS_RENDER,
+        outputDir: IS_RENDER ? '' : getExportOutputDir(),
+        defaultOutputDir: IS_RENDER ? '' : getDefaultExportOutputDir()
+      });
+    }
+
+    if (pathname === '/api/export/config' && req.method === 'POST') {
+      if (IS_RENDER) {
+        return sendJson(res, 400, { error: 'Chọn thư mục lưu trực tiếp chỉ hỗ trợ khi chạy trên máy tính local.' });
+      }
+      const body = await readJsonBody(req, 64 * 1024);
+      const outputDir = await setExportOutputDir(body.outputDir);
+      return sendJson(res, 200, { ok: true, outputDir });
+    }
+
+    if (pathname === '/api/export/pick-folder' && req.method === 'POST') {
+      if (IS_RENDER) {
+        return sendJson(res, 400, { error: 'Chọn thư mục lưu trực tiếp chỉ hỗ trợ khi chạy trên máy tính local.' });
+      }
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const body = await readJsonBody(req, 64 * 1024).catch(() => ({}));
+      const picked = await pickExportFolderDialog(body.initialDir || getExportOutputDir());
+      if (!picked) {
+        return sendJson(res, 200, { ok: true, cancelled: true, outputDir: getExportOutputDir() });
+      }
+      const outputDir = await setExportOutputDir(picked);
+      return sendJson(res, 200, { ok: true, cancelled: false, outputDir });
+    }
+
+    if (pathname === '/api/export/open-folder' && req.method === 'POST') {
+      if (IS_RENDER) {
+        return sendJson(res, 400, { error: 'Mở thư mục chỉ hỗ trợ khi chạy local.' });
+      }
+      const body = await readJsonBody(req, 64 * 1024).catch(() => ({}));
+      const opened = await openExportFolderInOS(body.outputDir || getExportOutputDir());
+      return sendJson(res, 200, { ok: true, outputDir: opened });
+    }
+
+    if (pathname === '/api/export/save-note' && req.method === 'POST') {
+      if (IS_RENDER) {
+        return sendJson(res, 400, { error: 'Lưu file note trực tiếp chỉ hỗ trợ khi chạy local.' });
+      }
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      const content = String(body.content ?? '');
+      if (!content.trim()) {
+        return sendJson(res, 400, { error: 'Nội dung caption & hashtag đang trống.' });
+      }
+      const saved = await saveTextNoteToOutputDir({
+        filename: String(body.filename || ''),
+        content,
+        outputDir: String(body.outputDir || '')
+      });
+      return sendJson(res, 200, { ok: true, ...saved });
+    }
+
+    if (pathname === '/api/export/save-file' && req.method === 'POST') {
+      if (IS_RENDER) {
+        return sendJson(res, 400, { error: 'Lưu file trực tiếp chỉ hỗ trợ khi chạy local.' });
+      }
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const filename = decodeURIComponent(String(req.headers['x-filename'] || url.searchParams.get('filename') || 'promptcut_video.mp4'));
+      const customDir = decodeURIComponent(String(req.headers['x-output-dir'] || ''));
+      const tmpPath = path.join(getTempDir(), `save_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp4`);
+      await fs.mkdir(getTempDir(), { recursive: true });
+      await new Promise((resolve, reject) => {
+        const ws = fsSync.createWriteStream(tmpPath);
+        let failed = false;
+        const fail = (err) => {
+          if (failed) return;
+          failed = true;
+          ws.destroy();
+          fs.unlink(tmpPath).catch(() => {});
+          reject(err);
+        };
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+      try {
+        const saved = await saveExportedFileToOutputDir({
+          sourcePath: tmpPath,
+          filename,
+          outputDir: customDir || getExportOutputDir()
+        });
+        return sendJson(res, 200, { ok: true, ...saved });
+      } finally {
+        fs.unlink(tmpPath).catch(() => {});
+      }
+    }
+
     // 5. Start FFmpeg NVIDIA GPU Export job (with ASS karaoke burn-in + parallel NVENC)
     if (pathname === '/api/export/start' && req.method === 'POST') {
       const body = await readJsonBody(req, 25 * 1024 * 1024);
@@ -922,23 +1104,38 @@ async function handleApi(req, res, pathname, url) {
     const body = await readJsonBody(req, maxBytes);
     const { apiKey = '', baseUrl = '', prompt = '', projectState = null, history = [] } = body;
 
-    // Fallback cleanly to server environment GEMINI_API_KEY / OPENAI_API_KEY (e.g. Render /env) when browser key is empty!
-    const cleanKey = String(apiKey || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+    // Fallback cleanly to server environment GEMINI_API_KEY / OPENAI_API_KEY (e.g. .env or Render env) when browser key is empty!
+    const serverEnvKey = String(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+    const clientKey = String(apiKey || '').trim();
+    const cleanKey = clientKey || serverEnvKey;
     if (!cleanKey) {
       return sendJson(res, 400, { error: 'Vui lòng nhập API Key (Gemini hoặc OpenAI) trong phần Cài đặt API.' });
     }
 
-    const provider = detectProvider(cleanKey, apiKey ? body.provider : (process.env.GEMINI_API_KEY ? 'gemini' : 'openai'));
+    const provider = detectProvider(cleanKey, clientKey ? body.provider : (process.env.GEMINI_API_KEY ? 'gemini' : 'openai'));
+    const serverProvider = serverEnvKey ? detectProvider(serverEnvKey, process.env.GEMINI_API_KEY ? 'gemini' : 'openai') : '';
+    const withServerKeyFallback = async (fn) => {
+      try {
+        return await fn(cleanKey, provider);
+      } catch (err) {
+        if (clientKey && serverEnvKey && clientKey !== serverEnvKey) {
+          console.log('[AI] Client API key failed, automatically falling back to server .env API key...');
+          return await fn(serverEnvKey, serverProvider);
+        }
+        throw err;
+      }
+    };
 
     if (pathname === '/api/ai/transcribe') {
       const { audioBase64 = '', mimeType = 'audio/wav', language = 'auto', durationSec = 0 } = body;
       if (!audioBase64) {
         return sendJson(res, 400, { error: 'Không có dữ liệu âm thanh để nhận diện phụ đề.' });
       }
-      const result =
-        provider === 'openai'
-          ? await transcribeWithOpenAI({ apiKey: cleanKey, baseUrl, audioBase64, mimeType, language })
-          : await transcribeWithGemini({ apiKey: cleanKey, audioBase64, mimeType, language, durationSec });
+      const result = await withServerKeyFallback((k, p) =>
+        p === 'openai'
+          ? transcribeWithOpenAI({ apiKey: k, baseUrl, audioBase64, mimeType, language })
+          : transcribeWithGemini({ apiKey: k, audioBase64, mimeType, language, durationSec })
+      );
       return sendJson(res, 200, { ok: true, ...result });
     }
 
@@ -984,42 +1181,42 @@ Guidelines:
 - If titles are bold white with thick black outline, set "titleStyle": "white_black_stroke" and "accentColor": "#ffffff".
 - Return ONLY the JSON object.`;
 
-      let parsed;
-      if (provider === 'openai') {
-        const content = [{ type: 'text', text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
-        if (imageBase64) {
-          content.push({ type: 'image_url', image_url: { url: `data:${imageMime};base64,${imageBase64}` } });
+      const parsed = await withServerKeyFallback(async (k, p) => {
+        if (p === 'openai') {
+          const content = [{ type: 'text', text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
+          if (imageBase64) {
+            content.push({ type: 'image_url', image_url: { url: `data:${imageMime};base64,${imageBase64}` } });
+          }
+          const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+          const r = await fetch(`${cleanBase}/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${k}` },
+            body: JSON.stringify({
+              model: 'gpt-4o-mini',
+              messages: [{ role: 'user', content }],
+              temperature: 0.1,
+              response_format: { type: 'json_object' }
+            })
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d?.error?.message || `OpenAI error (${r.status})`);
+          return extractJsonObject(d?.choices?.[0]?.message?.content || '');
         }
-        const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
-        const r = await fetch(`${cleanBase}/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cleanKey}` },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            messages: [{ role: 'user', content }],
-            temperature: 0.1,
-            response_format: { type: 'json_object' }
-          })
-        });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d?.error?.message || `OpenAI error (${r.status})`);
-        parsed = extractJsonObject(d?.choices?.[0]?.message?.content || '');
-      } else {
         const parts = [{ text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
         if (imageBase64) {
           parts.push({ inlineData: { mimeType: imageMime, data: imageBase64 } });
         }
         const { data } = await callGeminiWithFallback({
-          apiKey: cleanKey,
+          apiKey: k,
           body: {
             contents: [{ role: 'user', parts }],
             generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
           },
           timeoutMs: 30000
         });
-        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-        parsed = extractJsonObject(text);
-      }
+        const text = data?.candidates?.[0]?.content?.parts?.map((pt) => pt.text || '').join('') || '';
+        return extractJsonObject(text);
+      });
 
       if (!parsed || !parsed.template) {
         return sendJson(res, 502, { error: 'AI không trả về dữ liệu Template hợp lệ.' });
@@ -1043,10 +1240,11 @@ Guidelines:
         '\nReturn ONLY the JSON object with "summary" and "operations".'
       ].join('\n');
 
-      const plan =
-        provider === 'openai'
-          ? await callOpenAI({ apiKey: cleanKey, model: 'gpt-4o-mini', baseUrl, userContent, isTest: false })
-          : await callGemini({ apiKey: cleanKey, userContent, isTest: false });
+      const plan = await withServerKeyFallback((k, p) =>
+        p === 'openai'
+          ? callOpenAI({ apiKey: k, model: 'gpt-4o-mini', baseUrl, userContent, isTest: false })
+          : callGemini({ apiKey: k, userContent, isTest: false })
+      );
 
       if (!plan || !Array.isArray(plan.operations)) {
         return sendJson(res, 502, { error: 'AI không trả về danh sách operations hợp lệ.', raw: plan });

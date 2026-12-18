@@ -230,7 +230,7 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1, onStag
       // Exact slice length -> plays exactly availSrcDur / effSpeed without duration unit ambiguity
       src.start(outStart, 0);
     } else {
-      src.start(outStart, safeSrcOffset, playOutDur);
+      src.start(outStart, safeSrcOffset, Math.min(availSrcDur, playOutDur * effSpeed));
     }
     scheduled += 1;
   }
@@ -350,6 +350,7 @@ export class VideoExporter {
     exportEnd = null,
     exportSpeed = 1,
     partLabel = '',
+    outputDir = '',
     overridePartText = '',
     overrideTitleTop = '',
     overrideTitleBottom = '',
@@ -407,7 +408,7 @@ export class VideoExporter {
         if (caps.ffmpeg && !shouldPreferBrowserWebCodecs) {
           try {
             return await this.exportWithFfmpegGpu({
-              width, height, quality, fps: safeFps, gpuWorkers, winStart, winEnd, exportSpeed: spd, totalDuration, partLabel, onProgress
+              width, height, quality, fps: safeFps, gpuWorkers, winStart, winEnd, exportSpeed: spd, totalDuration, partLabel, outputDir, onProgress
             });
           } catch (gpuErr) {
             if (this.aborted) throw gpuErr;
@@ -423,14 +424,14 @@ export class VideoExporter {
       if (supportsFastWebCodecsExport()) {
         try {
           return await this.exportFastWebCodecs({
-            width, height, hd, fps: safeFps, winStart, winEnd, exportSpeed: spd, totalDuration, partLabel, onProgress
+            width, height, hd, fps: safeFps, winStart, winEnd, exportSpeed: spd, totalDuration, partLabel, outputDir, onProgress
           });
         } catch (err) {
           if (this.aborted) throw err;
           console.warn('[Export] Fast WebCodecs failed, falling back to MediaRecorder:', err);
         }
       }
-      return await this.exportMediaRecorderFallback({ width, height, hd, fps: safeFps, totalDuration, partLabel, onProgress });
+      return await this.exportMediaRecorderFallback({ width, height, hd, fps: safeFps, totalDuration, partLabel, outputDir, onProgress });
     } finally {
       if (overridePartText && store.project.template) {
         store.project.template.partText = prevPartText;
@@ -450,7 +451,7 @@ export class VideoExporter {
     }
   }
 
-  async exportWithFfmpegGpu({ width, height, quality, fps, gpuWorkers, winStart, winEnd, exportSpeed = 1, totalDuration, partLabel, onProgress }) {
+  async exportWithFfmpegGpu({ width, height, quality, fps, gpuWorkers, winStart, winEnd, exportSpeed = 1, totalDuration, partLabel, outputDir = '', onProgress }) {
     // 1. Verify which timeline media files are ACTUALLY present on server (never trust stale client set!)
     const neededMediaIds = new Set();
     for (const v of store.project.videoClips) neededMediaIds.add(v.mediaId);
@@ -513,6 +514,7 @@ export class VideoExporter {
         exportEnd: winEnd,
         exportSpeed,
         partLabel,
+        outputDir,
         templatePngBase64
       })
     });
@@ -536,14 +538,25 @@ export class VideoExporter {
       }
 
       if (st.status === 'done') {
-        // Trigger browser download of final MP4 with short settle delay so multi-part downloads never collide
+        if (st.savedPath) {
+          return {
+            filename: st.filename,
+            savedPath: st.savedPath,
+            savedDir: st.savedDir || '',
+            sizeMB: st.sizeMB,
+            format: `${st.encoder} • ${st.speedX}x`,
+            speedX: st.speedX,
+            gpuUtil: st.gpuUtil
+          };
+        }
+        // Cloud fallback: trigger browser download of final MP4
         const a = document.createElement('a');
         a.href = `/api/export/download/${encodeURIComponent(jobId)}`;
         a.download = st.filename || 'promptcut_gpu.mp4';
         document.body.appendChild(a);
         a.click();
         a.remove();
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 700));
         return {
           filename: st.filename,
           sizeMB: st.sizeMB,
@@ -562,7 +575,7 @@ export class VideoExporter {
     throw new Error('Đã hủy xuất video.');
   }
 
-  async exportFastWebCodecs({ width, height, hd, fps, winStart = 0, winEnd, exportSpeed = 1, totalDuration, partLabel = '', onProgress }) {
+  async exportFastWebCodecs({ width, height, hd, fps, winStart = 0, winEnd, exportSpeed = 1, totalDuration, partLabel = '', outputDir = '', onProgress }) {
     const spd = clamp(Number(exportSpeed) || 1, 0.25, 4);
     const endTime = winEnd ?? (winStart + totalDuration * spd);
     const mb = await loadMediabunny();
@@ -779,9 +792,8 @@ export class VideoExporter {
       await output.finalize();
 
       const blob = new Blob([target.buffer], { type: 'video/mp4' });
-      if (onProgress) onProgress(1, totalDuration, totalDuration, 'Hoàn tất!');
-      const res = this.triggerDownload(blob, 'mp4', 'MP4 (H.264 + AAC • WebCodecs GPU trình duyệt)', partLabel);
-      await new Promise((r) => setTimeout(r, 350));
+      if (onProgress) onProgress(1, totalDuration, totalDuration, 'Đang lưu file MP4...');
+      const res = await this.saveOrDownloadBlob(blob, 'mp4', 'MP4 (H.264 + AAC • WebCodecs GPU trình duyệt)', partLabel, outputDir);
       return res;
     } finally {
       for (const dec of clipDecoders.values()) {
@@ -798,7 +810,7 @@ export class VideoExporter {
     }
   }
 
-  async exportMediaRecorderFallback({ width, height, hd, fps, totalDuration, onProgress }) {
+  async exportMediaRecorderFallback({ width, height, hd, fps, totalDuration, partLabel = '', outputDir = '', onProgress }) {
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = width;
     exportCanvas.height = height;
@@ -903,13 +915,48 @@ export class VideoExporter {
       }
     }
 
-    return this.triggerDownload(blob, format.ext, format.label);
+    return await this.saveOrDownloadBlob(blob, format.ext, format.label, partLabel, outputDir);
+  }
+
+  buildExportFilename(ext, partLabel = '') {
+    const safeTitle = (store.project.title || 'promptcut_video').replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]+/g, '_');
+    const safePart = partLabel ? `_${String(partLabel).replace(/[^a-zA-Z0-9_-]+/g, '')}` : '';
+    return `${safeTitle}${safePart}_${store.project.aspectRatio.replace(':', 'x')}.${ext}`;
+  }
+
+  async saveOrDownloadBlob(blob, ext, label, partLabel = '', outputDir = '') {
+    const filename = this.buildExportFilename(ext, partLabel);
+    const caps = await getSystemCapabilities();
+    if (!caps.isRender) {
+      try {
+        const res = await fetch('/api/export/save-file', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-filename': encodeURIComponent(filename),
+            ...(outputDir ? { 'x-output-dir': encodeURIComponent(outputDir) } : {})
+          },
+          body: blob
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok && data.savedPath) {
+          return {
+            filename: data.filename || filename,
+            savedPath: data.savedPath,
+            savedDir: data.savedDir || outputDir || '',
+            sizeMB: data.sizeMB || (blob.size / (1024 * 1024)).toFixed(2),
+            format: label
+          };
+        }
+      } catch { /* fall back to browser download */ }
+    }
+    const res = this.triggerDownload(blob, ext, label, partLabel);
+    await new Promise((r) => setTimeout(r, 600));
+    return res;
   }
 
   triggerDownload(blob, ext, label, partLabel = '') {
-    const safeTitle = (store.project.title || 'promptcut_video').replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]+/g, '_');
-    const safePart = partLabel ? `_${String(partLabel).replace(/[^a-zA-Z0-9_-]+/g, '')}` : '';
-    const filename = `${safeTitle}${safePart}_${store.project.aspectRatio.replace(':', 'x')}.${ext}`;
+    const filename = this.buildExportFilename(ext, partLabel);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

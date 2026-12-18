@@ -104,8 +104,11 @@
               </div>
 
               <div class="field-group">
-                <label>Mẫu Template có sẵn (Bấm để đổi ngay)</label>
+                <div class="field-row">
+                  <label>Mẫu Form / Template đã lưu (Không mất khi F5)</label>
+                </div>
                 <div id="templatePresetList" class="tpl-preset-list"></div>
+                <button type="button" id="btnSaveFormMain" class="btn-primary" style="width:100%;margin-top:6px">💾 Lưu Form hiện tại (Nhớ vĩnh viễn)</button>
               </div>
 
               <label class="checkbox-row tpl-toggle-box"><input id="tplEnabled" type="checkbox" checked> <strong>Bật Form 4:3 Viral (9:16)</strong></label>
@@ -129,6 +132,14 @@
                     <option value="yellow_red_3d">Vàng bóng đỏ 3D (Mẫu Boruto)</option>
                     <option value="tall_white_outline">Trắng cao viền đen (STEALING)</option>
                     <option value="white_black_stroke">Trắng viền đen dày</option>
+                    <option value="cc_red_glow">🔴 THE — Đỏ nghiêng viền trắng Glow</option>
+                    <option value="cc_white_stroke">⚪ quick — Trắng đậm viền đen</option>
+                    <option value="cc_cyan_hi">🔵 Cao hẹp Trắng + Nổi Xanh Cyan</option>
+                    <option value="cc_yellow_hi">🟡 THE QUICK — Nổi Vàng + Trắng</option>
+                    <option value="cc_green_hi">🟢 THE QUICK — Nổi Xanh lá + Trắng</option>
+                    <option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option>
+                    <option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option>
+                    <option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option>
                   </select>
                 </label>
                 <label>Kiểu khung Part
@@ -138,6 +149,10 @@
                     <option value="pill_outline">Viên thuốc viền trắng</option>
                   </select>
                 </label>
+              </div>
+              <div class="field-group">
+                <label>Form chữ Tiêu đề kiểu CapCut (Bấm chọn nhanh)</label>
+                <div id="tplTitleStylePills" class="cc-style-grid"></div>
               </div>
 
               <div class="field-group">
@@ -198,6 +213,7 @@
               <label class="checkbox-row"><input id="tplUnderline" type="checkbox" checked> Hiện gạch chân màu dưới chữ Part</label>
 
               <div class="row-buttons">
+                <button type="button" id="btnSaveFormBottom" class="btn-primary">💾 Lưu Form</button>
                 <button id="btnTplImportVideo" class="btn-secondary">Import video</button>
                 <button id="btnTplReset" class="btn-secondary">Khôi phục mẫu gốc</button>
               </div>
@@ -223,6 +239,15 @@
               <div class="row-buttons">
                 <button type="button" id="btnRunAllAiParts" class="btn-primary">⚡ Cắt tất cả Part lên Timeline</button>
                 <button type="button" id="btnExportMultiParts" class="btn-secondary">🚀 Xuất các Part này</button>
+              </div>
+              <div class="mp-note-box">
+                <div class="field-row">
+                  <strong style="font-size:11.5px">📝 Note Caption &amp; Hashtag (.txt)</strong>
+                  <button type="button" id="btnClearNoteTxt" class="part-link-btn" title="Xóa nội dung note">Xóa</button>
+                </div>
+                <input id="exportNoteFilename" class="dark-input mp-note-name" type="text" placeholder="Tên file .txt (VD: KIDS — trống tự đặt)">
+                <textarea id="exportNoteContent" class="dark-input mp-note-textarea" rows="3" placeholder="Nhập caption &amp; #hashtag vào đây... (tự lưu file .txt vào thư mục xuất cùng video)"></textarea>
+                <button type="button" id="btnSaveNoteTxt" class="btn-secondary" style="width:100%">💾 Tạo file .txt ngay</button>
               </div>
             </div>
 
@@ -268,8 +293,8 @@
               </div>
               <button id="btnAutoSub" class="btn-primary"><span class="btn-ai-label">⚡ Tạo Sub Karaoke (faster-whisper)</span><span class="spinner hidden"></span></button>
               <div class="field-group"><label>Ngôn ngữ</label><select id="subLanguage" class="dark-select"><option value="en" selected>English (small.en)</option><option value="vi">Tiếng Việt (small)</option><option value="auto">Tự nhận diện</option></select></div>
-              <div class="field-group"><label>Kiểu phụ đề (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>Viral Trắng Đỏ (4:3 Karaoke)</option><option value="capcut_karaoke">Karaoke Từng Từ</option><option value="capcut_yellow">TikTok Vàng</option><option value="capcut_box">CapCut Box</option><option value="minimal">Minimal Trắng</option><option value="neon">Neon Cyan</option><option value="capcut_bold">Bold Viền Đen</option></select></div>
-              <div id="subStylePills" class="speed-pills"></div>
+              <div class="field-group"><label>Kiểu phụ đề (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>Viral Trắng Đỏ (4:3 Karaoke)</option><option value="capcut_karaoke">Karaoke Từng Từ</option><option value="capcut_yellow">TikTok Vàng</option><option value="capcut_box">CapCut Box</option><option value="minimal">Minimal Trắng</option><option value="neon">Neon Cyan</option><option value="capcut_bold">Bold Viền Đen</option><option value="cc_red_glow">🔴 THE — Đỏ nghiêng viền trắng Glow</option><option value="cc_white_stroke">⚪ quick — Trắng đậm viền đen</option><option value="cc_cyan_hi">🔵 Cao hẹp Trắng + Nổi Xanh Cyan</option><option value="cc_yellow_hi">🟡 THE QUICK — Nổi Vàng + Trắng</option><option value="cc_green_hi">🟢 THE QUICK — Nổi Xanh lá + Trắng</option><option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option><option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option><option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option></select></div>
+              <div id="subStylePills" class="cc-style-grid"></div>
               <div class="field-group sub-pos-box">
                 <div class="field-row"><label>📍 Vị trí phụ đề (kéo trực tiếp trên video hoặc chỉnh)</label><span id="subPosValue">X 50% • Y 90%</span></div>
                 <div class="sub-pos-grid">
@@ -491,6 +516,10 @@
           <div id="exportMultiPartsPanel" class="export-subpanel hidden">
             <div class="part-list-actions">
               <span id="exportMultiPartLabel">Các ô Part AI đã nhập:</span>
+              <div>
+                <button type="button" id="btnSelectAllMultiParts" class="part-link-btn">Chọn hết</button>
+                <button type="button" id="btnClearMultiParts" class="part-link-btn">Bỏ chọn</button>
+              </div>
             </div>
             <div id="exportMultiPartList" class="export-part-list"></div>
           </div>
@@ -506,18 +535,30 @@
                 <button type="button" class="part-pill" data-partsec="90">90s</button>
               </div>
             </div>
+            <div class="part-dur-row">
+              <label>Hoặc chia đúng số video:</label>
+              <input id="exportPartTargetCount" class="dark-input part-sec-input" type="number" min="1" max="200" placeholder="VD: 5">
+              <button type="button" id="btnApplyPartCount" class="part-link-btn">Chia đều &amp; chọn hết</button>
+            </div>
             <div class="part-list-actions">
               <span id="exportPartCountLabel">Chọn các Part muốn xuất:</span>
               <div>
                 <button type="button" id="btnSelectAllParts" class="part-link-btn">Chọn hết</button>
                 <button type="button" id="btnSelectFirstPart" class="part-link-btn">Chỉ Part 1</button>
+                <button type="button" id="btnClearParts" class="part-link-btn">Bỏ chọn</button>
               </div>
             </div>
             <div id="exportPartList" class="export-part-list"></div>
-            <label class="checkbox-row"><input id="exportAutoPartText" type="checkbox" checked> Tự đổi chữ <b>PART X</b> trên khung 4:3 theo Part đang xuất</label>
           </div>
 
           <div id="exportClipsPanel" class="export-subpanel hidden">
+            <div class="part-list-actions">
+              <span id="exportClipCountLabel">Chọn các Clip muốn xuất:</span>
+              <div>
+                <button type="button" id="btnSelectAllClips" class="part-link-btn">Chọn hết</button>
+                <button type="button" id="btnSelectFirstClip" class="part-link-btn">Chỉ Clip 1</button>
+              </div>
+            </div>
             <div id="exportClipList" class="export-part-list"></div>
           </div>
 
@@ -527,6 +568,8 @@
               <label>Đến giây<input id="exportRangeEnd" class="dark-input" type="number" min="0.5" step="0.5" value="60"></label>
             </div>
           </div>
+
+          <label class="checkbox-row"><input id="exportAutoPartText" type="checkbox" checked> Tự đổi chữ <b>PART X</b> trên khung 4:3 theo Part đang xuất</label>
 
           <div class="export-speed-box">
             <div class="part-dur-row">
@@ -544,6 +587,16 @@
             </div>
             <span class="tpl-hint">Có thể nhập tốc độ riêng cho từng Part/Clip ngay ở ô <b>x</b> bên trên (giữ nguyên cao độ giọng + tự đồng bộ khớp sub ASS).</span>
           </div>
+        </div>
+
+        <div class="field-group" id="exportOutputDirGroup">
+          <label>Thư mục lưu file mặc định</label>
+          <div class="export-dir-row">
+            <input id="exportOutputDirInput" class="dark-input" type="text" placeholder="Đang tải thư mục lưu..." title="Video xuất xong sẽ tự lưu vào thư mục này">
+            <button type="button" id="btnChangeExportDir" class="btn-secondary">Change</button>
+            <button type="button" id="btnOpenExportDir" class="btn-secondary" title="Mở thư mục lưu video">📂</button>
+          </div>
+          <span class="tpl-hint">Video xuất xong sẽ tự lưu thẳng vào đây và nhớ mặc định cho các lần sau. Bấm <b>Change</b> để đổi thư mục.</span>
         </div>
 
         <div class="field-group"><label>Chế độ Render</label><select id="exportMode" class="dark-select"><option value="gpu_ffmpeg" selected>🚀 Siêu tốc GPU Local (FFmpeg NVENC + ASS Karaoke)</option><option value="webcodecs">⚡ GPU Trình duyệt (WebCodecs • Không cần upload file)</option></select></div>
