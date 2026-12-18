@@ -140,6 +140,14 @@
                     <option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option>
                     <option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option>
                     <option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option>
+                    <option value="vt_electric_cyan">⚡ THẾ GIỚI — Neon Xanh Dương Điện</option>
+                    <option value="vt_crimson_pill">🔴 ĐÍCH THỰC — Đỏ Rực Khung Pill</option>
+                    <option value="vt_hot_pink_mint">💖 TÌM KIẾM — Hồng Neon &amp; Bạc Hà</option>
+                    <option value="vt_gold_luxury">👑 THIẾT BỊ — Vàng Kim Sang Trọng</option>
+                    <option value="vt_magenta_velvet">💜 ĐIỀM VIÊN — Tím Hồng Neon Mượt</option>
+                    <option value="vt_ice_crimson">🧊 SINH THÁI — Băng Xanh &amp; Đỏ Rực</option>
+                    <option value="vt_emerald_nature">🌿 THIÊN NHIÊN — Xanh Lục Ánh Kim</option>
+                    <option value="vt_lime_aqua">🚀 DỰ ÁN — Nghiêng Chanh Aqua</option>
                   </select>
                 </label>
                 <label>Kiểu khung Part
@@ -229,15 +237,22 @@
 
             <div class="multipart-ai-box" id="multiPartAiBox">
               <div class="multipart-header">
-                <strong>✂ Nhiều ô AI cắt Part</strong>
+                <strong>✂ Nhiều ô AI cắt Part (Chuẩn đến mili giây)</strong>
                 <div class="multipart-head-btns">
-                  <button type="button" id="btnAutoFillAiParts" class="part-link-btn" title="Tự chia video thành nhiều Part theo phút & hết câu sub">⚡ Tự điền Part</button>
+                  <button type="button" id="btnAutoFillAiParts" class="part-link-btn" title="Tự chia video thành nhiều Part theo số giây & hết câu sub">⚡ Tự chia giây</button>
                   <button type="button" id="btnAddAiPartRow" class="part-link-btn">+ Thêm ô Part</button>
+                </div>
+              </div>
+              <div class="mp-bulk-box">
+                <textarea id="mpBulkPasteInput" class="dark-input mp-bulk-textarea" rows="3" placeholder="Dán JSON { &quot;parts&quot;: [...] } hoặc danh sách Part AI chuẩn mili giây (caption &amp; hashtag tự nhảy vào ô Note)..."></textarea>
+                <div class="mp-bulk-actions">
+                  <button type="button" id="btnParseBulkParts" class="btn-small-accent mp-bulk-btn">📥 Tách Part &amp; Xem Preview ở trên</button>
+                  <span id="mpCutSourceBadge" class="mp-source-badge" title="Hỗ trợ JSON &amp; text chuẩn mili giây (0.001s), không tự bịa mốc">🎯 JSON / Mili giây (0.001s)</span>
                 </div>
               </div>
               <div id="multiPartAiList" class="multipart-list"></div>
               <div class="row-buttons">
-                <button type="button" id="btnRunAllAiParts" class="btn-primary">⚡ Cắt tất cả Part lên Timeline</button>
+                <button type="button" id="btnRunAllAiParts" class="btn-primary">⚡ Cắt tất cả Part &amp; Preview</button>
                 <button type="button" id="btnExportMultiParts" class="btn-secondary">🚀 Xuất các Part này</button>
               </div>
               <div class="mp-note-box">
@@ -291,16 +306,27 @@
                   <option value="medium.en">medium.en (Độ chính xác cao • EN)</option>
                 </select>
               </div>
+              <div class="sub-mode-box">
+                <div class="field-row"><label>⚡ Chế độ ngắt chữ Phụ đề (đổi ngay không cần chạy lại)</label></div>
+                <input id="subChunkMode" type="hidden" value="multi">
+                <div id="subChunkModePills" class="sub-mode-pills">
+                  <button type="button" class="sub-mode-pill" data-submode="1word" title="Sub 1 chữ nhảy theo nhịp (cực hợp TikTok Viral / Hook / Edit nhanh)">⚡ 1 chữ<small>Viral Punch</small></button>
+                  <button type="button" class="sub-mode-pill" data-submode="short" title="Sub 2-3 chữ ngắn gọn bắt mắt">🔥 2–3 chữ<small>TikTok Nhanh</small></button>
+                  <button type="button" class="sub-mode-pill active" data-submode="multi" title="Sub nhiều chữ theo câu (hợp Explain / Kể chuyện)">📖 Nhiều chữ<small>Kể chuyện</small></button>
+                </div>
+              </div>
               <button id="btnAutoSub" class="btn-primary"><span class="btn-ai-label">⚡ Tạo Sub Karaoke (faster-whisper)</span><span class="spinner hidden"></span></button>
               <div class="field-group"><label>Ngôn ngữ</label><select id="subLanguage" class="dark-select"><option value="en" selected>English (small.en)</option><option value="vi">Tiếng Việt (small)</option><option value="auto">Tự nhận diện</option></select></div>
-              <div class="field-group"><label>Kiểu phụ đề (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>Viral Trắng Đỏ (4:3 Karaoke)</option><option value="capcut_karaoke">Karaoke Từng Từ</option><option value="capcut_yellow">TikTok Vàng</option><option value="capcut_box">CapCut Box</option><option value="minimal">Minimal Trắng</option><option value="neon">Neon Cyan</option><option value="capcut_bold">Bold Viền Đen</option><option value="cc_red_glow">🔴 THE — Đỏ nghiêng viền trắng Glow</option><option value="cc_white_stroke">⚪ quick — Trắng đậm viền đen</option><option value="cc_cyan_hi">🔵 Cao hẹp Trắng + Nổi Xanh Cyan</option><option value="cc_yellow_hi">🟡 THE QUICK — Nổi Vàng + Trắng</option><option value="cc_green_hi">🟢 THE QUICK — Nổi Xanh lá + Trắng</option><option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option><option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option><option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option></select></div>
+              <div class="field-group"><label>Kiểu phụ đề Viral &amp; CapCut (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>🔥 Viral Trắng Đỏ (4:3 Karaoke)</option><option value="vt_electric_cyan">⚡ THẾ GIỚI — Neon Xanh Dương Điện</option><option value="vt_crimson_pill">🔴 ĐÍCH THỰC — Đỏ Rực Khung Pill</option><option value="vt_hot_pink_mint">💖 TÌM KIẾM — Hồng Neon &amp; Bạc Hà</option><option value="vt_gold_luxury">👑 THIẾT BỊ — Vàng Kim Sang Trọng</option><option value="vt_magenta_velvet">💜 ĐIỀM VIÊN — Tím Hồng Neon Mượt</option><option value="vt_ice_crimson">🧊 SINH THÁI — Băng Xanh &amp; Đỏ Rực</option><option value="vt_emerald_nature">🌿 THIÊN NHIÊN — Xanh Lục Ánh Kim</option><option value="vt_lime_aqua">🚀 DỰ ÁN — Nghiêng Chanh Aqua</option><option value="capcut_karaoke">🎤 Karaoke Từng Từ</option><option value="capcut_yellow">💛 TikTok Vàng</option><option value="capcut_box">⬛ CapCut Box</option><option value="minimal">✨ Minimal Trắng</option><option value="neon">💡 Neon Cyan</option><option value="capcut_bold">🔠 Bold Viền Đen</option><option value="cc_red_glow">🔴 THE — Đỏ nghiêng viền trắng Glow</option><option value="cc_white_stroke">⚪ quick — Trắng đậm viền đen</option><option value="cc_cyan_hi">🔵 Cao hẹp Trắng + Nổi Xanh Cyan</option><option value="cc_yellow_hi">🟡 THE QUICK — Nổi Vàng + Trắng</option><option value="cc_green_hi">🟢 THE QUICK — Nổi Xanh lá + Trắng</option><option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option><option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option><option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option></select></div>
               <div id="subStylePills" class="cc-style-grid"></div>
               <div class="field-group sub-pos-box">
-                <div class="field-row"><label>📍 Vị trí phụ đề (kéo trực tiếp trên video hoặc chỉnh)</label><span id="subPosValue">X 50% • Y 90%</span></div>
+                <div class="field-row"><label>📍 Vị trí &amp; Cỡ phụ đề (tự do toàn khung)</label><span id="subPosValue">X 50% • Y 90%</span></div>
                 <div class="sub-pos-grid">
                   <label>Ngang (X)<input id="subPosX" type="range" min="0" max="100" step="1" value="50"></label>
                   <label>Dọc (Y)<input id="subPosY" type="range" min="0" max="100" step="1" value="90"></label>
                 </div>
+                <div class="field-row" style="margin-top:6px"><label>Phóng to / Thu nhỏ phụ đề</label><span id="subScaleValue">100%</span></div>
+                <input id="subFontScale" type="range" min="50" max="200" step="5" value="100" title="Phóng to / thu nhỏ cỡ chữ phụ đề (luôn tự căn gọn trong chiều ngang video)">
                 <div class="row-buttons">
                   <button id="btnSubPosTop" class="btn-secondary" type="button">Trên</button>
                   <button id="btnSubPosCenter" class="btn-secondary" type="button">Giữa</button>
@@ -316,6 +342,40 @@
                   <button class="sub-sync-btn" data-subshift="0.15" title="Cho sub hiện trễ hơn 0.15 giây">+0.15s</button>
                   <button class="sub-sync-btn" data-subshift="0.5" title="Cho sub hiện trễ hơn 0.5 giây">+0.5s</button>
                 </div>
+              </div>
+              <div class="censor-beep-box" id="censorBeepBox">
+                <div class="field-row">
+                  <strong style="font-size:12px">🔇 Từ nhạy cảm &amp; Tự lắp Bíp</strong>
+                  <span id="censorCountBadge" class="censor-badge">0 từ</span>
+                </div>
+                <label class="checkbox-row"><input id="censorAutoBeep" type="checkbox" checked> Tự quét &amp; lắp Bíp khi Whisper tạo xong Sub</label>
+                <label class="checkbox-row"><input id="censorMaskSub" type="checkbox" checked> Che chữ nhạy cảm trên phụ đề (VD: f***)</label>
+                <label class="checkbox-row"><input id="censorUseDefault" type="checkbox" checked> Quét bộ từ chửi thề mặc định (Anh + Việt)</label>
+                <label class="checkbox-row"><input id="censorIncludeViolence" type="checkbox"> Kèm từ bạo lực/TikTok (kill, blood, suicide...)</label>
+                <div class="field-group" style="margin:0">
+                  <div class="field-row">
+                    <label>Âm lượng tiếng Bíp</label>
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <span id="valCensorBeepVol">40%</span>
+                      <button type="button" id="btnTestBeep" class="bgm-icon-btn" title="Nghe thử âm thanh Bíp 1000Hz">🔊 Thử</button>
+                    </div>
+                  </div>
+                  <input id="censorBeepVol" type="range" min="0.1" max="1" step="0.05" value="0.4">
+                </div>
+                <div class="censor-add-row">
+                  <input id="censorCustomWords" class="dark-input" placeholder="Nhập từ nhạy cảm muốn thêm (dấu phẩy để thêm nhiều)...">
+                  <button type="button" id="btnAddCensorWord" class="btn-small-accent" title="Thêm và tự động lưu vĩnh viễn">+ Lưu</button>
+                </div>
+                <div class="field-row" style="font-size:10.5px;color:var(--text-muted)">
+                  <span>Từ khóa của bạn (tự lưu vĩnh viễn):</span>
+                  <span id="censorSavedStatus">0 từ đã lưu</span>
+                </div>
+                <div id="censorWordTags" class="censor-word-tags"></div>
+                <div class="row-buttons">
+                  <button type="button" id="btnScanBeep" class="btn-primary">🔍 Quét &amp; Lắp Bíp</button>
+                  <button type="button" id="btnClearBeep" class="btn-secondary">🧹 Bỏ Bíp</button>
+                </div>
+                <div id="censorDetectedList" class="censor-list"></div>
               </div>
               <div class="row-buttons">
                 <button id="btnImportSrt" class="btn-secondary">Import SRT</button>
@@ -351,6 +411,53 @@
             <button id="btnPreviewZoomIn" class="pz-btn" title="Phóng to khung xem">+</button>
           </div>
         </div>
+        <div id="partPreviewBar" class="part-preview-bar hidden">
+          <div class="pp-top-row">
+            <span class="pp-title">🎬 Preview Part:</span>
+            <div id="partPreviewPills" class="pp-pills"></div>
+            <div class="pp-top-actions">
+              <button type="button" id="btnPpPlayPart" class="bgm-icon-btn" title="Phát xem trước Part đang chọn">▶ Phát</button>
+              <button type="button" id="btnPpToggleEdit" class="bgm-icon-btn" title="Mở/Ẩn ô sửa nhanh mốc giây & tiêu đề">✏ Sửa</button>
+              <button type="button" id="btnPpRestoreFull" class="bgm-icon-btn" title="Khôi phục toàn bộ video gốc trước khi cắt">🔄 Gốc</button>
+            </div>
+          </div>
+          <div id="partPreviewEditor" class="pp-editor">
+            <div class="pp-edit-row">
+              <div class="pp-time-ctrl">
+                <span>Từ</span>
+                <button type="button" class="pp-nudge" data-pp-nudge="start" data-delta="-1" title="Lùi 1 giây">-1s</button>
+                <button type="button" class="pp-nudge" data-pp-nudge="start" data-delta="-0.1" title="Lùi 100 mili giây (-0.1s)">-.1</button>
+                <input id="ppStartInput" type="text" class="pp-input pp-time-inp" placeholder="0:00.000" title="Nhập chuẩn mili giây: 0:12.250, 00:01:15.250, 12.250s hoặc 12250ms">
+                <button type="button" class="pp-nudge" data-pp-nudge="start" data-delta="0.1" title="Tiến 100 mili giây (+0.1s)">+.1</button>
+                <button type="button" class="pp-nudge" data-pp-nudge="start" data-delta="1" title="Tiến 1 giây">+1s</button>
+                <button type="button" id="btnPpSetStartNow" class="pp-nudge pp-pin" title="Lấy đúng mili giây khung hình đang dừng để vô hook">🎯</button>
+              </div>
+              <div class="pp-time-ctrl">
+                <span>Đến</span>
+                <button type="button" class="pp-nudge" data-pp-nudge="end" data-delta="-1" title="Lùi 1 giây">-1s</button>
+                <button type="button" class="pp-nudge" data-pp-nudge="end" data-delta="-0.1" title="Lùi 100 mili giây (-0.1s)">-.1</button>
+                <input id="ppEndInput" type="text" class="pp-input pp-time-inp" placeholder="0:45.000" title="Nhập chuẩn mili giây: 0:48.500, 00:01:48.500, 48.500s">
+                <button type="button" class="pp-nudge" data-pp-nudge="end" data-delta="0.1" title="Tiến 100 mili giây (+0.1s)">+.1</button>
+                <button type="button" class="pp-nudge" data-pp-nudge="end" data-delta="1" title="Tiến 1 giây">+1s</button>
+                <button type="button" id="btnPpSetEndNow" class="pp-nudge pp-pin" title="Lấy đúng mili giây khung hình đang dừng">🎯</button>
+              </div>
+              <div class="pp-time-ctrl">
+                <span>Tốc</span>
+                <input id="ppSpeedInput" type="number" class="pp-input pp-spd-inp" min="0.25" max="4" step="0.05" value="1">
+                <span id="ppDurBadge" class="pp-dur-badge">0s</span>
+              </div>
+            </div>
+            <div class="pp-edit-row pp-title-row">
+              <input id="ppTitleTopInput" type="text" class="pp-input" placeholder="Title trên của Part này (sửa thấy ngay trên Preview)...">
+              <input id="ppTitleBottomInput" type="text" class="pp-input" placeholder="Title dưới của Part này (sửa thấy ngay trên Preview)...">
+              <button type="button" id="btnPpApplyCut" class="btn-small-accent" title="Áp dụng mốc giây & tốc độ mới vào Part này">✓ Cập nhật</button>
+            </div>
+            <div id="ppVisualCensorRow" class="pp-vc-row hidden">
+              <span class="pp-vc-label">🛡️ Che hình:</span>
+              <div id="ppVisualCensorList" class="pp-vc-list"></div>
+            </div>
+          </div>
+        </div>
         <div id="previewStage" class="preview-stage">
           <div id="canvasWrapper" class="canvas-wrapper">
             <canvas id="previewCanvas" width="720" height="1280"></canvas>
@@ -380,21 +487,21 @@
             <button id="quickAiModelBadge" class="quick-ai-badge">✦ <span id="quickAiModelText">AI tự cắt</span></button>
             <div id="quickAiPresets" class="quick-ai-presets">
               <button type="button" id="btnOpenMultiPartTab" class="qa-chip qa-chip-accent">✂ Mở nhiều ô cắt Part</button>
-              <button class="qa-chip" data-prompt="Cắt video thành các Part 1 phút theo đúng hết câu sub">Cắt Part 1 phút theo Sub</button>
+              <button class="qa-chip" data-prompt="Cắt video thành các Part 45 giây theo đúng hết câu sub">Cắt Part 45s theo Sub</button>
               <button class="qa-chip" data-prompt="Cắt bỏ các đoạn im lặng không có sub">Cắt đoạn im lặng</button>
-              <button class="qa-chip" data-prompt="Giữ lại đoạn từ 00:30 đến 01:30 và thêm chuyển cảnh">Cắt theo phút</button>
+              <button class="qa-chip" data-prompt="Giữ lại đoạn từ 00:15 đến 00:48 và thêm chuyển cảnh">Cắt theo giây</button>
             </div>
           </div>
           <div class="quick-ai-form">
-            <input id="quickAiInput" class="quick-ai-input" placeholder="VD: Cắt từ phút 1:00 đến 2:00, hoặc cắt bỏ câu có từ 'subscribe', hoặc chia Part 60s theo sub...">
+            <input id="quickAiInput" class="quick-ai-input" placeholder="VD: Giữ 00:12.250 -> 00:48.500 (chuẩn mili giây), hoặc 15.125s -> 48.800s, hoặc dán danh sách Part AI...">
             <button id="btnQuickAiRun" class="btn-ai-run quick-ai-btn"><span class="btn-ai-label">AI Tự Cắt</span><span class="spinner hidden"></span></button>
           </div>
         </div>
         <div class="transport-bar">
           <div class="transport-left">
-            <span id="timecodeCurrent" class="timecode current">00:00.00</span>
+            <span id="timecodeCurrent" class="timecode current">00:00.000</span>
             <span class="timecode-sep">/</span>
-            <span id="timecodeTotal" class="timecode total">00:00.00</span>
+            <span id="timecodeTotal" class="timecode total">00:00.000</span>
             <button id="btnMuteMaster" class="t-btn" title="Bật/Tắt tiếng Preview">🔊</button>
           </div>
           <div class="transport-center">
@@ -443,6 +550,7 @@
               <div class="field-group"><label>Vị trí</label><select id="insTextPos" class="dark-select"><option value="center">Giữa</option><option value="top">Trên</option><option value="bottom">Dưới</option></select></div>
               <div class="field-group"><div class="field-row"><label>Vị trí tự do X (%)</label><span id="valInsTextX">50%</span></div><input id="insTextX" type="range" min="0" max="100" step="1" value="50"></div>
               <div class="field-group"><div class="field-row"><label>Vị trí tự do Y (%)</label><span id="valInsTextY">90%</span></div><input id="insTextY" type="range" min="0" max="100" step="1" value="90"></div>
+              <div class="field-group"><div class="field-row"><label>Phóng to / Thu nhỏ chữ</label><span id="valInsTextScale">100%</span></div><input id="insTextScale" type="range" min="50" max="200" step="5" value="100"></div>
               <div class="field-group"><label>Animation</label><select id="insTextAnim" class="dark-select"><option value="pop">Pop</option><option value="fade">Fade</option><option value="slide_up">Slide up</option><option value="none">None</option></select></div>
               <div class="field-group"><label>Màu</label><input id="insTextColor" class="color-input" type="color"></div>
               <div class="trim-inputs"><label>Bắt đầu<input id="insTextStart" class="dark-input" type="number"></label><label>Thời lượng<input id="insTextDur" class="dark-input" type="number"></label></div>
@@ -527,11 +635,12 @@
           <div id="exportPartsPanel" class="export-subpanel">
             <div class="part-dur-row">
               <label>Độ dài mỗi Part (giây)</label>
-              <input id="exportPartSec" class="dark-input part-sec-input" type="number" min="5" max="600" value="60">
+              <input id="exportPartSec" class="dark-input part-sec-input" type="number" min="1" max="600" value="45">
               <div class="part-quick-pills">
+                <button type="button" class="part-pill" data-partsec="15">15s</button>
                 <button type="button" class="part-pill" data-partsec="30">30s</button>
-                <button type="button" class="part-pill" data-partsec="45">45s</button>
-                <button type="button" class="part-pill active" data-partsec="60">60s</button>
+                <button type="button" class="part-pill active" data-partsec="45">45s</button>
+                <button type="button" class="part-pill" data-partsec="60">60s</button>
                 <button type="button" class="part-pill" data-partsec="90">90s</button>
               </div>
             </div>
@@ -564,8 +673,8 @@
 
           <div id="exportRangePanel" class="export-subpanel hidden">
             <div class="trim-inputs">
-              <label>Từ giây<input id="exportRangeStart" class="dark-input" type="number" min="0" step="0.5" value="0"></label>
-              <label>Đến giây<input id="exportRangeEnd" class="dark-input" type="number" min="0.5" step="0.5" value="60"></label>
+              <label>Từ giây (hỗ trợ .ms)<input id="exportRangeStart" class="dark-input" type="number" min="0" step="0.001" value="0"></label>
+              <label>Đến giây (hỗ trợ .ms)<input id="exportRangeEnd" class="dark-input" type="number" min="0.1" step="0.001" value="45"></label>
             </div>
           </div>
 

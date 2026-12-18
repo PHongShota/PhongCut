@@ -15,3 +15,4 @@ Thumbs.db
 .env
 .export-config.json
 .saved-templates.json
+.saved-censor-config.json

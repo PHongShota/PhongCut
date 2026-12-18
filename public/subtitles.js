@@ -495,24 +495,50 @@ function calibrateChunkSubtitles(items, slice, sampleRate, segDur, exactTimestam
   });
 }
 
-// Keep every caption concise (max ~6-7 words / ~40 chars) so subtitles stay cleanly on 1 line inside 4:3!
+function getSubtitleChunkSpec(chunkMode = 'multi') {
+  if (chunkMode === '1word' || chunkMode === 'single') {
+    return { mode: '1word', maxWords: 1, maxChars: 18, minDur: 0.06, bridgeGap: 0.16 };
+  }
+  if (chunkMode === 'short' || chunkMode === '2-3') {
+    return { mode: 'short', maxWords: 3, maxChars: 22, minDur: 0.14, bridgeGap: 0.12 };
+  }
+  return { mode: 'multi', maxWords: 6, maxChars: 36, minDur: 0.25, bridgeGap: 0 };
+}
+
+// Keep every caption concise (1-word viral punch, 2-3 word hook, or 6-word storytelling) with ZERO overlap!
 function splitLongSubtitleItems(items, maxWords = 6, maxChars = 38) {
+  const isSingleWord = maxWords <= 1;
+  const minDur = isSingleWord ? 0.06 : (maxWords <= 3 ? 0.14 : 0.25);
   const result = [];
+
   for (const item of items) {
     const text = String(item.text || '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
     const words = text.split(' ').filter(Boolean);
-    if (words.length <= maxWords && text.length <= maxChars) {
+    if (!isSingleWord && words.length <= maxWords && text.length <= maxChars) {
       result.push(item);
       continue;
     }
+    if (isSingleWord && words.length === 1) {
+      const s = Number(item.start) || 0;
+      const e = Math.max(s + minDur, Number(item.end) || s + 0.3);
+      result.push({
+        text: words[0],
+        start: Number(s.toFixed(3)),
+        end: Number(e.toFixed(3)),
+        words: Array.isArray(item.words) && item.words.length === 1
+          ? item.words
+          : [{ word: words[0], start: Number(s.toFixed(3)), end: Number(e.toFixed(3)) }]
+      });
+      continue;
+    }
 
-    // Split into balanced chunks
+    // Split into balanced chunks (or 1 word per cue in 1word mode!)
     const chunks = [];
     let cur = [];
     let curLen = 0;
     for (const w of words) {
-      if (cur.length > 0 && (cur.length >= maxWords || curLen + w.length + 1 > maxChars)) {
+      if (cur.length > 0 && (cur.length >= maxWords || (!isSingleWord && curLen + w.length + 1 > maxChars))) {
         chunks.push(cur);
         cur = [];
         curLen = 0;
@@ -524,8 +550,10 @@ function splitLongSubtitleItems(items, maxWords = 6, maxChars = 38) {
 
     // Distribute duration proportionally by character count (or exact Whisper word timestamps if available!)
     const totalChars = Math.max(1, chunks.reduce((acc, c) => acc + c.join(' ').length, 0));
-    const span = Math.max(0.3, (item.end ?? item.start + 1.5) - item.start);
-    let tCursor = item.start;
+    const itemStart = Number(item.start) || 0;
+    const itemEnd = Math.max(itemStart + minDur * chunks.length, Number(item.end) || itemStart + 1.5);
+    const span = Math.max(minDur, itemEnd - itemStart);
+    let tCursor = itemStart;
     let wordOffset = 0;
 
     for (let i = 0; i < chunks.length; i++) {
@@ -537,25 +565,171 @@ function splitLongSubtitleItems(items, maxWords = 6, maxChars = 38) {
 
       if (Array.isArray(item.words) && item.words.length === words.length) {
         subWords = item.words.slice(wordOffset, wordOffset + cWords.length);
-        cStart = subWords[0].start;
-        cEnd = Math.max(cStart + 0.25, subWords[subWords.length - 1].end);
+        cStart = Number(subWords[0].start) || cStart;
+        const rawEnd = Number(subWords[subWords.length - 1].end) || (cStart + minDur);
+        cEnd = Math.max(cStart + minDur, rawEnd);
+        if (i < chunks.length - 1) {
+          const nextWordStart = Number(item.words[wordOffset + cWords.length]?.start);
+          if (Number.isFinite(nextWordStart) && nextWordStart > cStart + 0.04) {
+            // Never overlap next word, and gently bridge tiny gaps (<0.16s) in 1-word mode to prevent flicker!
+            if (cEnd > nextWordStart) cEnd = nextWordStart;
+            else if (isSingleWord && nextWordStart - cEnd <= 0.16) cEnd = nextWordStart;
+          }
+        }
       } else {
         const weight = cText.length / totalChars;
-        const segDur = i === chunks.length - 1 ? Math.max(0.25, item.end - cStart) : Math.max(0.25, span * weight);
-        cEnd = Math.min(item.end, cStart + segDur);
+        const segDur = i === chunks.length - 1 ? Math.max(minDur, itemEnd - cStart) : Math.max(minDur, span * weight);
+        cEnd = Math.min(itemEnd, cStart + segDur);
+        if (isSingleWord) {
+          subWords = [{ word: cText, start: Number(cStart.toFixed(3)), end: Number(cEnd.toFixed(3)) }];
+        }
       }
 
       result.push({
         text: cText,
-        start: Number(cStart.toFixed(2)),
-        end: Number(Math.max(cStart + 0.25, cEnd).toFixed(2)),
+        start: Number(cStart.toFixed(3)),
+        end: Number(Math.max(cStart + minDur, cEnd).toFixed(3)),
         words: subWords
       });
       tCursor = cEnd;
       wordOffset += cWords.length;
     }
   }
+
+  // Final non-overlap pass for snappy 1-word / short cues
+  if (isSingleWord || maxWords <= 3) {
+    result.sort((a, b) => a.start - b.start);
+    for (let i = 0; i < result.length - 1; i++) {
+      const cur = result[i];
+      const nxt = result[i + 1];
+      if (cur.end > nxt.start) {
+        cur.end = Number(Math.max(cur.start + 0.05, nxt.start).toFixed(3));
+      } else if (isSingleWord && nxt.start - cur.end <= 0.16) {
+        cur.end = Number(nxt.start.toFixed(3));
+      }
+    }
+  }
   return result;
+}
+
+// Instantly re-chunk ALL existing timeline subtitles between:
+//   '1word' (Sub 1 chữ Viral Punch), 'short' (2–3 chữ nhanh), and 'multi' (5–6 chữ kể chuyện/explain)
+// without re-running Whisper! Preserves style, position, scale, and word_timestamps.
+export function rechunkExistingSubtitles(chunkMode = '1word') {
+  const subs = store.project.textClips
+    .filter((t) => t.isSubtitle)
+    .sort((a, b) => a.start - b.start);
+  if (subs.length === 0) return { count: 0, mode: chunkMode };
+
+  const spec = getSubtitleChunkSpec(chunkMode);
+  const templateSub = subs[0];
+  const flatWords = [];
+
+  for (const tc of subs) {
+    const clean = String(tc.text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const tokens = clean.split(' ').filter(Boolean);
+    const tcStart = Number(tc.start) || 0;
+    const tcEnd = tcStart + Math.max(0.06, Number(tc.duration) || 0.4);
+
+    if (Array.isArray(tc.words) && tc.words.length === tokens.length) {
+      for (let i = 0; i < tokens.length; i++) {
+        const ws = Math.max(0, Number(tc.words[i].start) ?? tcStart);
+        const we = Math.max(ws + 0.05, Number(tc.words[i].end) ?? (ws + 0.15));
+        flatWords.push({ word: tokens[i], start: ws, end: we });
+      }
+    } else {
+      const totalChars = Math.max(1, tokens.reduce((a, w) => a + w.length, 0));
+      let curT = tcStart;
+      for (let i = 0; i < tokens.length; i++) {
+        const frac = tokens[i].length / totalChars;
+        const wEnd = i === tokens.length - 1 ? tcEnd : Math.min(tcEnd, curT + Math.max(0.05, (tcEnd - tcStart) * frac));
+        flatWords.push({ word: tokens[i], start: Number(curT.toFixed(3)), end: Number(Math.max(curT + 0.05, wEnd).toFixed(3)) });
+        curT = wEnd;
+      }
+    }
+  }
+
+  if (flatWords.length === 0) return { count: 0, mode: chunkMode };
+  flatWords.sort((a, b) => a.start - b.start);
+
+  const grouped = [];
+  if (spec.mode === '1word') {
+    for (let i = 0; i < flatWords.length; i++) {
+      const w = flatWords[i];
+      let end = Math.max(w.start + 0.06, w.end);
+      if (i < flatWords.length - 1) {
+        const nextS = flatWords[i + 1].start;
+        if (end > nextS) end = Math.max(w.start + 0.05, nextS);
+        else if (nextS - end <= spec.bridgeGap) end = nextS;
+      }
+      grouped.push({
+        text: w.word,
+        start: Number(w.start.toFixed(3)),
+        end: Number(end.toFixed(3)),
+        words: [{ word: w.word, start: Number(w.start.toFixed(3)), end: Number(end.toFixed(3)) }]
+      });
+    }
+  } else {
+    const pauseLimit = spec.mode === 'short' ? 0.42 : 0.55;
+    let buf = [];
+    let bufChars = 0;
+    const flush = () => {
+      if (buf.length === 0) return;
+      const s = buf[0].start;
+      const e = Math.max(s + spec.minDur, buf[buf.length - 1].end);
+      grouped.push({
+        text: buf.map((x) => x.word).join(' '),
+        start: Number(s.toFixed(3)),
+        end: Number(e.toFixed(3)),
+        words: buf.map((x) => ({ word: x.word, start: Number(x.start.toFixed(3)), end: Number(x.end.toFixed(3)) }))
+      });
+      buf = [];
+      bufChars = 0;
+    };
+
+    for (let i = 0; i < flatWords.length; i++) {
+      const w = flatWords[i];
+      const prev = buf[buf.length - 1];
+      const gap = prev ? w.start - prev.end : 0;
+      const prevEndsSent = prev && /[.!?。！？]$/.test(prev.word);
+      if (
+        buf.length > 0 &&
+        (buf.length >= spec.maxWords || bufChars + w.word.length + 1 > spec.maxChars || gap > pauseLimit || prevEndsSent)
+      ) {
+        flush();
+      }
+      buf.push(w);
+      bufChars += w.word.length + 1;
+    }
+    flush();
+
+    for (let i = 0; i < grouped.length - 1; i++) {
+      if (grouped[i].end > grouped[i + 1].start) {
+        grouped[i].end = Number(Math.max(grouped[i].start + 0.08, grouped[i + 1].start).toFixed(3));
+      }
+    }
+  }
+
+  store.pushUndo();
+  const nonSubs = store.project.textClips.filter((t) => !t.isSubtitle);
+  const newSubClips = grouped.map((g) => createTextClip({
+    text: g.text,
+    start: g.start,
+    duration: Number(Math.max(0.06, g.end - g.start).toFixed(3)),
+    position: templateSub.position || 'bottom',
+    posX: templateSub.posX ?? null,
+    posY: templateSub.posY ?? null,
+    fontScale: templateSub.fontScale ?? 1,
+    style: templateSub.style || 'viral_red',
+    animation: 'pop',
+    color: templateSub.color || '#ffffff',
+    isSubtitle: true,
+    words: g.words
+  }));
+  store.project.textClips = [...nonSubs, ...newSubClips].sort((a, b) => a.start - b.start);
+  store.emit('subtitles');
+  return { count: newSubClips.length, mode: spec.mode };
 }
 
 export async function autoGenerateSubtitles({
@@ -564,8 +738,10 @@ export async function autoGenerateSubtitles({
   language = 'en',
   style = 'viral_red',
   position = 'bottom',
+  chunkMode = 'multi',
   onProgress
 } = {}) {
+  const chunkSpec = getSubtitleChunkSpec(chunkMode);
   // Primary mode: local faster-whisper (CTranslate2 Batched, CPU int8, word_timestamps=True) with LIVE progress!
   // The timeline audio is rendered + transcribed in short chunks (~90s) so long videos stay well inside
   // low-RAM cloud hosts (Render Free 512MB) and are no longer cut off at 15 minutes.
@@ -595,11 +771,11 @@ export async function autoGenerateSubtitles({
     let anyAudioFound = false;
 
     const pushBatch = (items) => {
-      const fitted = splitLongSubtitleItems(items || [], 6, 36);
+      const fitted = splitLongSubtitleItems(items || [], chunkSpec.maxWords, chunkSpec.maxChars);
       if (fitted.length === 0) return;
       for (const item of fitted) {
         const start = Math.max(0, Number(item.start) || 0);
-        const end = Math.max(start + 0.25, Number(item.end) || start + 1.5);
+        const end = Math.max(start + chunkSpec.minDur, Number(item.end) || start + 0.6);
         store.project.textClips.push(
           createTextClip({
             text: item.text,
@@ -852,11 +1028,11 @@ export async function autoGenerateSubtitles({
     if (data.note) lastNote = data.note;
 
     const calibrated = calibrateChunkSubtitles(rawItems, slice, sampleRate, segDur, Boolean(data.exactTimestamps));
-    const fitted = splitLongSubtitleItems(calibrated, 6, 38);
+    const fitted = splitLongSubtitleItems(calibrated, chunkSpec.maxWords, chunkSpec.maxChars);
 
     for (const item of fitted) {
-      const absStart = Number((startSec + item.start).toFixed(2));
-      const absDur = Number(Math.max(0.25, item.end - item.start).toFixed(2));
+      const absStart = Number((startSec + item.start).toFixed(3));
+      const absDur = Number(Math.max(chunkSpec.minDur, item.end - item.start).toFixed(3));
       const absWords = Array.isArray(item.words)
         ? item.words.map((w) => ({
             word: w.word,
@@ -941,6 +1117,14 @@ export function shiftAllSubtitles(deltaSec) {
         end: Math.max(0, Number((w.end + actualDelta).toFixed(2)))
       }));
     }
+  }
+  if (Array.isArray(store.project.beepRanges) && store.project.beepRanges.length > 0) {
+    for (const b of store.project.beepRanges) {
+      const dur = Math.max(0.12, (Number(b.end) || 0) - (Number(b.start) || 0));
+      b.start = Math.max(0, Number(((Number(b.start) || 0) + deltaSec).toFixed(3)));
+      b.end = Number((b.start + dur).toFixed(3));
+    }
+    syncBeepMuteRangesToVideoClips();
   }
   store.project.textClips.sort((a, b) => a.start - b.start);
   store.emit('subtitles');
@@ -1055,4 +1239,395 @@ export function distributeLinesAsSubtitles(rawText, { style = 'viral_red', posit
   }));
   applySubtitleItems(items, { style, position, replaceExisting: true });
   return items.length;
+}
+
+// =========================================================================
+// SENSITIVE WORD DETECTION & AUTO-BEEP CENSORING (WHISPER WORD TIMESTAMPS)
+// =========================================================================
+export const DEFAULT_SENSITIVE_WORDS = [
+  // English profanity / slurs / explicit NSFW
+  'fuck', 'fucking', 'fucked', 'fucker', 'fuckers', 'motherfucker', 'motherfucking', 'mf',
+  'shit', 'shitty', 'shitting', 'bullshit', 'bitch', 'bitches', 'bitching',
+  'asshole', 'assholes', 'bastard', 'bastards', 'dick', 'dicks', 'cock', 'cocks',
+  'pussy', 'cunt', 'whore', 'whores', 'slut', 'sluts', 'hoe', 'hoes',
+  'nigger', 'nigga', 'niggas', 'faggot', 'fag', 'retard', 'retarded',
+  'wtf', 'stfu', 'prick', 'twat', 'wanker',
+  'porn', 'porno', 'hentai', 'nude', 'nudes',
+  // Vietnamese profanity / explicit slurs
+  'địt', 'đụ', 'lồn', 'cặc', 'buồi', 'đéo', 'đếch', 'đm', 'đmm', 'đcm', 'đkm',
+  'vcl', 'vkl', 'vl', 'cc', 'cl', 'clm', 'con đĩ', 'đĩ', 'khốn nạn', 'chết tiệt',
+  'mẹ mày', 'bố mày'
+];
+
+export const VIOLENCE_SENSITIVE_WORDS = [
+  'kill', 'killed', 'killing', 'killer', 'murder', 'murdered', 'murderer',
+  'suicide', 'suicidal', 'rape', 'raped', 'rapist', 'cocaine', 'meth', 'heroin',
+  'blood', 'gun', 'shoot', 'sex', 'sexual', 'naked', 'damn', 'goddamn', 'crap',
+  'tự tử', 'giết', 'ma túy', 'hiếp dâm', 'máu me'
+];
+
+function normalizeSensitiveToken(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    .trim();
+}
+
+export function normalizeCustomWordsList(customWordsRaw) {
+  const arr = Array.isArray(customWordsRaw)
+    ? customWordsRaw
+    : String(customWordsRaw || '').split(/[\n,;|]+/);
+  const seen = new Set();
+  const out = [];
+  for (const w of arr) {
+    const clean = String(w || '').trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function buildSensitiveWordSet(cfg = {}) {
+  const set = new Set();
+  if (cfg.useDefaultList !== false) {
+    for (const w of DEFAULT_SENSITIVE_WORDS) set.add(w.toLowerCase().trim());
+  }
+  if (cfg.includeViolence) {
+    for (const w of VIOLENCE_SENSITIVE_WORDS) set.add(w.toLowerCase().trim());
+  }
+  for (const w of normalizeCustomWordsList(cfg.customWords)) {
+    set.add(w);
+  }
+  return set;
+}
+
+// Compute a surgical, single-word beep window that NEVER bleeds into neighboring words
+// or gets inflated by Whisper DTW leading/trailing silence!
+function computeTightWordBeepWindow(words, idx, clipStart) {
+  const w = words[idx];
+  const rawWord = String(w._rawWord ?? w.word ?? '');
+  const coreLen = normalizeSensitiveToken(rawWord).length || 4;
+  // Natural spoken duration of 1 word (~0.24s - 0.55s depending on word length)
+  const maxWordDur = Math.max(0.24, Math.min(0.55, 0.20 + coreLen * 0.032));
+
+  let ws = Number.isFinite(Number(w.start)) ? Number(w.start) : clipStart;
+  let we = Number.isFinite(Number(w.end)) ? Number(w.end) : ws + 0.26;
+  if (we < ws) we = ws + 0.22;
+
+  const prevWord = idx > 0 ? words[idx - 1] : null;
+  const nextWord = idx < words.length - 1 ? words[idx + 1] : null;
+  const prevEnd = prevWord && Number.isFinite(Number(prevWord.end)) ? Number(prevWord.end) : null;
+  const nextStart = nextWord && Number.isFinite(Number(nextWord.start)) ? Number(nextWord.start) : null;
+
+  let bStart = ws;
+  let bEnd = we;
+  const rawDur = bEnd - bStart;
+
+  if (rawDur > maxWordDur) {
+    const hasLeadingGap = idx === 0 || (prevEnd !== null && ws - prevEnd > 0.18);
+    const hasTrailingGap = idx === words.length - 1 || (nextStart !== null && nextStart - we > 0.18);
+    if (hasLeadingGap && !hasTrailingGap) {
+      // Whisper frequently attaches preceding silence to the start of a word -> word is at the END
+      bStart = bEnd - maxWordDur;
+    } else if (hasTrailingGap && !hasLeadingGap) {
+      // Trailing silence attached -> word is at the START
+      bEnd = bStart + maxWordDur;
+    } else {
+      // Center tightly inside the span
+      const mid = (bStart + bEnd) / 2;
+      bStart = mid - maxWordDur / 2;
+      bEnd = mid + maxWordDur / 2;
+    }
+  }
+
+  // Tiny 12ms safety pad, strictly clamped so it NEVER overlaps the previous or next word!
+  const pad = 0.012;
+  const minBound = prevEnd !== null ? Math.max(0, prevEnd + 0.008) : 0;
+  const maxBound = nextStart !== null ? Math.max(minBound + 0.12, nextStart - 0.008) : Infinity;
+
+  bStart = Math.max(minBound, bStart - pad);
+  bEnd = Math.min(maxBound, Math.max(bStart + 0.16, bEnd + pad));
+  if (bEnd - bStart > 0.58) {
+    bEnd = bStart + 0.58;
+  }
+  return {
+    start: Number(Math.max(0, bStart).toFixed(3)),
+    end: Number(Math.max(bStart + 0.12, bEnd).toFixed(3))
+  };
+}
+
+function maskSensitiveToken(token) {
+  const s = String(token || '');
+  const m = s.match(/^([^\p{L}\p{N}]*)([\p{L}\p{N}]+)([^\p{L}\p{N}]*)$/u);
+  if (!m) return '***';
+  const [, pre, core, post] = m;
+  if (core.length <= 1) return `${pre}*${post}`;
+  if (core.length === 2) return `${pre}${core[0]}*${post}`;
+  return `${pre}${core[0]}${'*'.repeat(Math.min(5, core.length - 1))}${post}`;
+}
+
+function restoreRawSubtitleTexts() {
+  for (const tc of store.project.textClips) {
+    if (typeof tc._rawText === 'string') {
+      tc.text = tc._rawText;
+    }
+    if (Array.isArray(tc.words)) {
+      for (const w of tc.words) {
+        if (typeof w._rawWord === 'string') {
+          w.word = w._rawWord;
+        }
+      }
+    }
+  }
+}
+
+export function syncBeepMuteRangesToVideoClips() {
+  const beeps = (store.project.beepRanges || []).filter((b) => b && b.enabled !== false && Number(b.end) > Number(b.start));
+  const computed = store.getComputedVideoClips();
+  for (const { clip, start, end } of computed) {
+    // Keep any user/AI-defined mute ranges (non-beep), replace only censor-derived ones
+    const manualRanges = Array.isArray(clip._manualMuteRanges)
+      ? clip._manualMuteRanges
+      : (Array.isArray(clip.muteRanges) && !clip._hasBeepMuteRanges ? clip.muteRanges : []);
+    clip._manualMuteRanges = manualRanges;
+
+    const beepSrcRanges = [];
+    for (const b of beeps) {
+      const ovS = Math.max(start, Number(b.start) || 0);
+      const ovE = Math.min(end, Number(b.end) || 0);
+      if (ovE - ovS < 0.02) continue;
+      const spd = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
+      const srcS = Number((clip.trimStart + (ovS - start) * spd).toFixed(3));
+      const srcE = Number((clip.trimStart + (ovE - start) * spd).toFixed(3));
+      if (srcE > srcS) beepSrcRanges.push([srcS, srcE]);
+    }
+    clip._hasBeepMuteRanges = beepSrcRanges.length > 0;
+    clip.muteRanges = [...manualRanges, ...beepSrcRanges];
+  }
+}
+
+export function detectAndApplySensitiveBeeps({ maskSubtitle, customWords, beepVolume, useDefaultList, includeViolence } = {}) {
+  const cfg = store.project.censorConfig || (store.project.censorConfig = {
+    autoBeep: true,
+    maskSubtitle: true,
+    useDefaultList: true,
+    includeViolence: false,
+    beepVolume: 0.4,
+    customWords: []
+  });
+  if (maskSubtitle !== undefined) cfg.maskSubtitle = Boolean(maskSubtitle);
+  if (useDefaultList !== undefined) cfg.useDefaultList = Boolean(useDefaultList);
+  if (includeViolence !== undefined) cfg.includeViolence = Boolean(includeViolence);
+  if (customWords !== undefined) cfg.customWords = normalizeCustomWordsList(customWords);
+  if (beepVolume !== undefined) cfg.beepVolume = Math.max(0.05, Math.min(1.5, Number(beepVolume) || 0.4));
+
+  const wordSet = buildSensitiveWordSet(cfg);
+  const multiWordPhrases = [...wordSet].filter((w) => w.includes(' ')).map((p) => p.split(/\s+/));
+
+  store.pushUndo();
+  restoreRawSubtitleTexts();
+
+  const rawRanges = [];
+  let seq = 1;
+
+  for (const tc of store.project.textClips) {
+    if (!tc || !tc.text) continue;
+    if (typeof tc._rawText !== 'string') tc._rawText = tc.text;
+
+    const clipStart = Math.max(0, Number(tc.start) || 0);
+    const clipDur = Math.max(0.15, Number(tc.duration) || 1);
+
+    if (Array.isArray(tc.words) && tc.words.length > 0) {
+      for (const w of tc.words) {
+        if (typeof w._rawWord !== 'string') w._rawWord = w.word;
+      }
+      const matchedIdx = new Set();
+      const norms = tc.words.map((w) => normalizeSensitiveToken(w._rawWord));
+
+      for (let i = 0; i < tc.words.length; i++) {
+        if (norms[i] && wordSet.has(norms[i])) {
+          matchedIdx.add(i);
+        }
+        for (const phrase of multiWordPhrases) {
+          if (i + phrase.length <= norms.length) {
+            let ok = true;
+            for (let k = 0; k < phrase.length; k++) {
+              if (norms[i + k] !== phrase[k]) { ok = false; break; }
+            }
+            if (ok) {
+              for (let k = 0; k < phrase.length; k++) matchedIdx.add(i + k);
+            }
+          }
+        }
+      }
+
+      if (matchedIdx.size > 0) {
+        const sortedIdx = [...matchedIdx].sort((a, b) => a - b);
+        for (const idx of sortedIdx) {
+          const w = tc.words[idx];
+          const win = computeTightWordBeepWindow(tc.words, idx, clipStart);
+          const masked = maskSensitiveToken(w._rawWord);
+          if (cfg.maskSubtitle) {
+            w.word = masked;
+          }
+          rawRanges.push({
+            id: `beep_${Date.now().toString(36)}_${seq++}`,
+            start: win.start,
+            end: win.end,
+            word: w._rawWord.trim(),
+            masked: masked.trim(),
+            clipId: tc.id,
+            enabled: true
+          });
+        }
+        if (cfg.maskSubtitle) {
+          tc.text = tc.words.map((w) => w.word).join(' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+    } else {
+      // Fallback when word-level timestamps are absent (e.g., imported SRT / Cloud sub):
+      // Locate exact character offset proportionally & cap strictly to single-word duration!
+      const tokens = String(tc._rawText).split(/\s+/).filter(Boolean);
+      const norms = tokens.map((t) => normalizeSensitiveToken(t));
+      const matchedIdx = new Set();
+      for (let i = 0; i < tokens.length; i++) {
+        if (norms[i] && wordSet.has(norms[i])) matchedIdx.add(i);
+        for (const phrase of multiWordPhrases) {
+          if (i + phrase.length <= norms.length) {
+            let ok = true;
+            for (let k = 0; k < phrase.length; k++) {
+              if (norms[i + k] !== phrase[k]) { ok = false; break; }
+            }
+            if (ok) {
+              for (let k = 0; k < phrase.length; k++) matchedIdx.add(i + k);
+            }
+          }
+        }
+      }
+      if (matchedIdx.size > 0) {
+        const totalChars = Math.max(1, tokens.reduce((acc, t) => acc + t.length + 1, 0));
+        const newTokens = [...tokens];
+        let charCursor = 0;
+        for (let i = 0; i < tokens.length; i++) {
+          const tokLen = tokens[i].length;
+          if (matchedIdx.has(i)) {
+            const fracStart = charCursor / totalChars;
+            const fracEnd = (charCursor + tokLen) / totalChars;
+            const ws = clipStart + fracStart * clipDur;
+            const rawSpan = Math.max(0.18, (fracEnd - fracStart) * clipDur);
+            const tightSpan = Math.min(0.42, rawSpan);
+            const mid = ws + rawSpan / 2;
+            const bStart = Math.max(clipStart, mid - tightSpan / 2);
+            const bEnd = Math.min(clipStart + clipDur, bStart + tightSpan);
+            const masked = maskSensitiveToken(tokens[i]);
+            if (cfg.maskSubtitle) newTokens[i] = masked;
+            rawRanges.push({
+              id: `beep_${Date.now().toString(36)}_${seq++}`,
+              start: Number(Math.max(0, bStart).toFixed(3)),
+              end: Number(Math.max(bStart + 0.14, bEnd).toFixed(3)),
+              word: tokens[i],
+              masked,
+              clipId: tc.id,
+              enabled: true
+            });
+          }
+          charCursor += tokLen + 1;
+        }
+        if (cfg.maskSubtitle) {
+          tc.text = newTokens.join(' ');
+        }
+      }
+    }
+  }
+
+  rawRanges.sort((a, b) => a.start - b.start);
+  store.project.beepRanges = rawRanges;
+  syncBeepMuteRangesToVideoClips();
+  store.emit('subtitles');
+  return { count: rawRanges.length, ranges: rawRanges };
+}
+
+export function nudgeBeepRange(beepId, deltaSec) {
+  const target = (store.project.beepRanges || []).find((b) => b.id === beepId);
+  if (!target) return;
+  const dur = Math.max(0.12, (Number(target.end) || 0) - (Number(target.start) || 0));
+  target.start = Math.max(0, Number(((Number(target.start) || 0) + deltaSec).toFixed(3)));
+  target.end = Number((target.start + dur).toFixed(3));
+  syncBeepMuteRangesToVideoClips();
+  store.emit('subtitles');
+}
+
+export function clearSensitiveBeeps() {
+  store.pushUndo();
+  restoreRawSubtitleTexts();
+  store.project.beepRanges = [];
+  syncBeepMuteRangesToVideoClips();
+  store.emit('subtitles');
+}
+
+export function toggleOrRemoveBeepRange(beepId, remove = false) {
+  const list = store.project.beepRanges || [];
+  const target = list.find((b) => b.id === beepId);
+  if (!target) return;
+  store.pushUndo();
+  if (remove) {
+    store.project.beepRanges = list.filter((b) => b.id !== beepId);
+  } else {
+    target.enabled = target.enabled === false;
+  }
+  syncBeepMuteRangesToVideoClips();
+  store.emit('subtitles');
+}
+
+export function remapBeepRangesForKeptRanges(keptRanges) {
+  const beeps = store.project.beepRanges || [];
+  if (!Array.isArray(beeps) || beeps.length === 0 || !Array.isArray(keptRanges) || keptRanges.length === 0) return;
+  const sortedRanges = keptRanges
+    .map(([s, e]) => [Math.max(0, Number(s) || 0), Math.max(0, Number(e) || 0)])
+    .filter(([s, e]) => e - s > 0.05)
+    .sort((a, b) => a[0] - b[0]);
+
+  const mapped = [];
+  let cursor = 0;
+  for (const [rs, re] of sortedRanges) {
+    const segDur = re - rs;
+    for (const b of beeps) {
+      const bs = Number(b.start) || 0;
+      const be = Number(b.end) || 0;
+      const ovS = Math.max(rs, bs);
+      const ovE = Math.min(re, be);
+      if (ovE - ovS < 0.03) continue;
+      mapped.push({
+        ...b,
+        start: Number((cursor + (ovS - rs)).toFixed(3)),
+        end: Number((cursor + (ovE - rs)).toFixed(3))
+      });
+    }
+    cursor += segDur;
+  }
+  store.project.beepRanges = mapped.sort((a, b) => a.start - b.start);
+  syncBeepMuteRangesToVideoClips();
+}
+
+export function playTestBeepSound(volume = 0.4, durationSec = 0.28) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 1000;
+    const now = ctx.currentTime;
+    const vol = Math.max(0.05, Math.min(1, Number(volume) || 0.4));
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + 0.01);
+    gain.gain.setValueAtTime(vol, now + Math.max(0.05, durationSec - 0.015));
+    gain.gain.linearRampToValueAtTime(0.0001, now + durationSec);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.02);
+    setTimeout(() => ctx.close().catch(() => {}), Math.round((durationSec + 0.15) * 1000));
+  } catch { /* ignore */ }
 }

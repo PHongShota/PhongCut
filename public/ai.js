@@ -10,6 +10,7 @@ import {
   createTextClip
 } from './state.js';
 import { splitVideoAtTime, splitClipEqualParts, cutGlobalTimeRange } from './timeline.js';
+import { remapBeepRangesForKeptRanges } from './subtitles.js';
 
 // Remap all textClips (and per-word timestamps) cleanly onto a compacted list of kept [start, end] timeline ranges
 function remapSubtitlesForKeptRanges(keptRanges) {
@@ -48,6 +49,7 @@ function remapSubtitlesForKeptRanges(keptRanges) {
     cursor += segDur;
   }
   store.project.textClips = mapped.sort((a, b) => a.start - b.start);
+  remapBeepRangesForKeptRanges(sortedRanges);
 }
 
 // Keep ONLY the specified timeline ranges [[s1, e1], [s2, e2], ...] from videoClips & sync subtitles!
@@ -93,24 +95,25 @@ function keepGlobalRanges(ranges) {
   return true;
 }
 
-// Split timeline into ~partSeconds chunks snapped cleanly to subtitle sentence boundaries!
+// Split timeline into ~partSeconds chunks snapped cleanly to subtitle sentence boundaries (second-precision!)
 function splitByMinutesAndSubtitles(partSeconds = 60) {
   const totalDur = store.getVideoDuration();
-  const step = Math.max(10, Number(partSeconds) || 60);
-  if (totalDur <= step + 3) return 0;
+  const step = Math.max(2, Number(partSeconds) || 60);
+  if (totalDur <= step + 1) return 0;
 
   const subs = [...store.project.textClips].sort((a, b) => a.start - b.start);
   const splitTimes = [];
   let cursor = 0;
+  const snapWin = Math.min(5, Math.max(0.8, step * 0.16));
 
-  while (cursor + step < totalDur - 4) {
+  while (cursor + step < totalDur - 1.5) {
     const target = cursor + step;
     let bestSplit = target;
 
     if (subs.length > 0) {
-      // Search window [target - 10s, target + 10s] for the cleanest sentence end or pause between subtitles
-      const winMin = Math.max(cursor + 8, target - 10);
-      const winMax = Math.min(totalDur - 3, target + 10);
+      // Search tight window [target - snapWin, target + snapWin] for the cleanest sentence end or pause
+      const winMin = Math.max(cursor + Math.min(2, step * 0.4), target - snapWin);
+      const winMax = Math.min(totalDur - 0.8, target + snapWin);
       let bestScore = -Infinity;
 
       for (let i = 0; i < subs.length; i++) {
@@ -119,11 +122,11 @@ function splitByMinutesAndSubtitles(partSeconds = 60) {
         const nextStart = i < subs.length - 1 ? subs[i + 1].start : totalDur;
         const gap = Math.max(0, nextStart - subEnd);
         const endsSentence = /[.!?。！？]$/.test(String(subs[i].text || '').trim());
-        const distPenalty = Math.abs(subEnd - target) * 0.15;
+        const distPenalty = Math.abs(subEnd - target) * 0.35;
         const score = (endsSentence ? 5 : 0) + Math.min(3, gap * 2) - distPenalty;
         if (score > bestScore) {
           bestScore = score;
-          bestSplit = Number(Math.min(nextStart, subEnd + Math.min(0.15, gap / 2)).toFixed(2));
+          bestSplit = Number(Math.min(nextStart, subEnd + Math.min(0.12, gap / 2)).toFixed(2));
         }
       }
     }
@@ -140,25 +143,470 @@ function splitByMinutesAndSubtitles(partSeconds = 60) {
   return count;
 }
 
-// Parse time token like "1:30", "01:20", "2 phút 15", "1p30", "45s", "2 phút" into seconds
-function parseTimeToken(str) {
-  const s = String(str || '').trim().toLowerCase();
-  let m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+// Parse time token with full millisecond precision:
+//   "00:01:30.250", "00:01:30,250", "1:30.080", "01:20", "2 phút 15.5", "1p30.25s", "75.250s", "12500ms", or plain seconds "75.25"
+export function parseTimeToken(str, { allowPlainNumber = false } = {}) {
+  const s = String(str || '').trim().toLowerCase().replace(/,/g, '.');
+  if (!s) return null;
+  // Milliseconds token: "12500ms"
+  let m = s.match(/^(\d+(?:\.\d+)?)\s*(?:ms|msec|mili\s*giây|miligiay)$/);
+  if (m) return Number((Number(m[1]) / 1000).toFixed(3));
+  // HH:MM:SS(.mmm) or MM:SS(.mmm)
+  m = s.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?(\.\d+)?$/);
   if (m) {
-    return m[3] !== undefined
-      ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
-      : Number(m[1]) * 60 + Number(m[2]);
+    if (m[3] !== undefined) {
+      return Number((Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])).toFixed(3));
+    }
+    const secPart = Number(m[2] + (m[4] || ''));
+    return Number((Number(m[1]) * 60 + secPart).toFixed(3));
   }
-  m = s.match(/^(\d+(?:\.\d+)?)\s*(?:phút|phut|p|min|m)\s*(\d+(?:\.\d+)?)?\s*(?:giây|giay|s)?$/);
+  // X phút Y giây / XpYs / XmYs
+  m = s.match(/^(\d+(?:\.\d+)?)\s*(?:phút|phut|p|min|m)\s*(\d+(?:\.\d+)?)?\s*(?:giây|giay|sec|s)?$/);
   if (m) {
-    return Number(m[1]) * 60 + (m[2] ? Number(m[2]) : 0);
+    return Number((Number(m[1]) * 60 + (m[2] ? Number(m[2]) : 0)).toFixed(3));
   }
+  // X giây / Xs / Xsec
   m = s.match(/^(\d+(?:\.\d+)?)\s*(?:giây|giay|sec|s)$/);
-  if (m) return Number(m[1]);
+  if (m) return Number(Number(m[1]).toFixed(3));
+  if (allowPlainNumber) {
+    const num = Number(s);
+    if (Number.isFinite(num) && num >= 0) return Number(num.toFixed(3));
+  }
   return null;
 }
 
-// Offline instant smart parser for minute-based & subtitle-based auto-cut commands (NO API key required!)
+export function formatExactSecTime(sec, { alwaysMs = false } = {}) {
+  const safe = Math.max(0, Number(sec) || 0);
+  const totalMs = Math.round(safe * 1000);
+  const ms = totalMs % 1000;
+  const whole = Math.floor(totalMs / 1000);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const msStr = (alwaysMs || ms > 0) ? `.${String(ms).padStart(3, '0')}` : '';
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}${msStr}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}${msStr}`;
+}
+
+// Parse a single Part line in ANY common format with full MILLISECOND precision:
+//   "Part 1: 00:06:00.250 -> 00:07:23.800 / TOP / BOTTOM"
+//   "**Part 2** [01:15,250 - 02:30,500]: Tiêu đề"
+//   "Phần 3 (75.250s -> 135.800s) | Tiêu đề"
+//   "- 1. 00:15.120 -> 00:48.450 / Tiêu đề"
+export function parseSinglePartSpec(raw) {
+  let text = String(raw ?? '').trim();
+  if (!text) return null;
+  // Strip markdown bold/bullets/leading numbering noise
+  text = text
+    .replace(/^[-*•]+\s*/, '')
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    .trim();
+
+  const timeTok = '(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?:[.,]\\d{1,3})?|\\d+(?:[.,]\\d+)?\\s*(?:phút|phut|p|min|m)\\s*(?:\\d+(?:[.,]\\d+)?\\s*(?:giây|giay|sec|s)?)?|\\d+(?:[.,]\\d+)?\\s*(?:ms|msec|mili\\s*giây|miligiay|giây|giay|sec|s))';
+  const re = new RegExp(
+    `^(?:(?:part|phần|phan|clip|đoạn|doan|#)\\s*(\\d+)|(\\d+)\\s*[.)])?\\s*[:：.\\-]?\\s*[\\[\\(]?\\s*(${timeTok})\\s*(?:-->|->|→|=>|–|—|-|~|to|đến|den|tới|toi)\\s*(${timeTok})\\s*[\\]\\)]?(?:\\s*(?:[\\/|]|[:：]|\\s-\\s)\\s*(.+?))?\\s*$`,
+    'i'
+  );
+  const m = text.match(re);
+  if (!m) return null;
+
+  const partNum = m[1] ? Number(m[1]) : (m[2] ? Number(m[2]) : null);
+  let s = parseTimeToken(m[3]);
+  let e = parseTimeToken(m[4]);
+  if (s === null || e === null) return null;
+  s = Math.max(0, Number(s.toFixed(3)));
+  e = Number(e.toFixed(3));
+  if (e <= s + 0.05) return null;
+
+  const rawTitles = String(m[5] || '').replace(/\s+/g, ' ').trim();
+  const segs = rawTitles ? rawTitles.split(/\s*[\/|]\s*/).map((x) => x.trim()).filter(Boolean) : [];
+  const hasTopTitle = segs.length >= 2;
+  const titleTop = hasTopTitle ? segs[0] : '';
+  const titleBottom = hasTopTitle ? segs.slice(1).join(' / ') : (segs[0] || '');
+
+  return {
+    partNum,
+    start: s,
+    end: e,
+    duration: Number((e - s).toFixed(3)),
+    startText: formatExactSecTime(s),
+    endText: formatExactSecTime(e),
+    titleTop,
+    titleBottom,
+    hasTopTitle
+  };
+}
+
+// Normalize a single visual_censor rule from JSON or UI into a strict millisecond-accurate object.
+// Supports all 5 actions: zoom_crop, patch, sticker, box_blur, freeze_zoom.
+export function normalizeVisualCensorItem(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawAction = String(raw.action || raw.type || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const actionMap = {
+    zoom_crop: 'zoom_crop',
+    zoomcrop: 'zoom_crop',
+    punch_zoom: 'zoom_crop',
+    patch: 'patch',
+    fill: 'patch',
+    cover_box: 'patch',
+    sticker: 'sticker',
+    emoji: 'sticker',
+    box_blur: 'box_blur',
+    boxblur: 'box_blur',
+    blur: 'box_blur',
+    pixelate: 'box_blur',
+    freeze_zoom: 'freeze_zoom',
+    freezezoom: 'freeze_zoom',
+    freeze: 'freeze_zoom'
+  };
+  const action = actionMap[rawAction];
+  if (!action) return null;
+
+  const s = parseTimeToken(raw.start, { allowPlainNumber: true });
+  const e = parseTimeToken(raw.end, { allowPlainNumber: true });
+  if (s === null || e === null || e <= s + 0.03) return null;
+
+  const base = {
+    id: String(raw.id || `vc_${idx + 1}_${Math.round(s * 1000)}`),
+    action,
+    start: Number(Math.max(0, s).toFixed(3)),
+    end: Number(e.toFixed(3)),
+    enabled: raw.enabled !== false
+  };
+
+  if (action === 'zoom_crop') {
+    const zoom = clamp(Number(raw.zoom ?? raw.scale) || 1.32, 1.05, 3.0);
+    let focusX = raw.focus_x ?? raw.focusX;
+    let focusY = raw.focus_y ?? raw.focusY;
+    if (focusX === undefined && (raw.offset_x !== undefined || raw.offsetX !== undefined)) {
+      const ox = clamp(Number(raw.offset_x ?? raw.offsetX) || 0, 0, 1);
+      focusX = ox + 0.5 / zoom;
+    }
+    if (focusY === undefined && (raw.offset_y !== undefined || raw.offsetY !== undefined)) {
+      const oy = clamp(Number(raw.offset_y ?? raw.offsetY) || 0, 0, 1);
+      focusY = oy + 0.5 / zoom;
+    }
+    return {
+      ...base,
+      zoom: Number(zoom.toFixed(3)),
+      focus_x: Number(clamp(Number.isFinite(Number(focusX)) ? Number(focusX) : 0.5, 0, 1).toFixed(4)),
+      focus_y: Number(clamp(Number.isFinite(Number(focusY)) ? Number(focusY) : 0.5, 0, 1).toFixed(4))
+    };
+  }
+
+  if (action === 'patch') {
+    const x = clamp(Number(raw.x) || 0, 0, 0.98);
+    const y = clamp(Number(raw.y) || 0, 0, 0.98);
+    const w = clamp(Number(raw.w ?? raw.width) || 0.2, 0.02, 1 - x);
+    const h = clamp(Number(raw.h ?? raw.height) || 0.15, 0.02, 1 - y);
+    const rawColor = String(raw.color || '#FFFFFF').trim();
+    const color = rawColor.toLowerCase() === 'auto'
+      ? 'auto'
+      : (/^#[0-9a-fA-F]{3,6}$/.test(rawColor) ? rawColor.toUpperCase() : '#FFFFFF');
+    const text = String(raw.text ?? raw.label ?? '').trim();
+    const textColor = /^#[0-9a-fA-F]{3,6}$/.test(String(raw.text_color || raw.textColor || '').trim())
+      ? String(raw.text_color || raw.textColor).trim()
+      : '';
+    return {
+      ...base,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4)),
+      color,
+      text,
+      text_color: textColor,
+      radius: clamp(Number(raw.radius ?? 0.12), 0, 0.5)
+    };
+  }
+
+  if (action === 'sticker') {
+    const x = clamp(Number(raw.x) || 0.35, 0, 0.96);
+    const y = clamp(Number(raw.y) || 0.35, 0, 0.96);
+    const w = clamp(Number(raw.w ?? raw.width) || 0.22, 0.04, 1 - x);
+    const h = clamp(Number(raw.h ?? raw.height) || 0.18, 0.04, 1 - y);
+    const rawAsset = String(raw.asset || raw.sticker || raw.emoji || 'curse_emoji').trim();
+    const aliasKey = rawAsset.toLowerCase().replace(/[\s-]+/g, '_');
+    const assetAlias = {
+      curse_emoji: 'curse_emoji',
+      curse: 'curse_emoji',
+      swear: 'curse_emoji',
+      angry: 'curse_emoji',
+      '🤬': 'curse_emoji',
+      censored_bar: 'censored_bar',
+      censored: 'censored_bar',
+      censor_bar: 'censored_bar',
+      tape: 'censored_bar',
+      banner: 'censored_bar',
+      skull: 'skull',
+      '💀': 'skull',
+      no_entry: 'no_entry',
+      ban: 'no_entry',
+      prohibit: 'no_entry',
+      '🚫': 'no_entry',
+      warning: 'warning',
+      alert: 'warning',
+      '⚠️': 'warning',
+      bleep_bubble: 'bleep_bubble',
+      bleep: 'bleep_bubble'
+    };
+    const asset = assetAlias[aliasKey] || assetAlias[rawAsset] || rawAsset || 'curse_emoji';
+    return {
+      ...base,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4)),
+      asset
+    };
+  }
+
+  if (action === 'box_blur') {
+    const x = clamp(Number(raw.x) || 0.15, 0, 0.96);
+    const y = clamp(Number(raw.y) || 0.15, 0, 0.96);
+    const w = clamp(Number(raw.w ?? raw.width) || 0.3, 0.03, 1 - x);
+    const h = clamp(Number(raw.h ?? raw.height) || 0.18, 0.03, 1 - y);
+    const mode = rawAction === 'pixelate' || String(raw.mode || '').toLowerCase() === 'pixelate' ? 'pixelate' : 'blur';
+    const sigma = clamp(Number(raw.sigma ?? raw.strength) || 18, 4, 40);
+    return {
+      ...base,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4)),
+      sigma: Number(sigma.toFixed(1)),
+      mode
+    };
+  }
+
+  // freeze_zoom
+  const zoomTo = clamp(Number(raw.zoom_to ?? raw.zoomTo ?? raw.zoom) || 1.08, 1.0, 1.5);
+  const zoomFrom = clamp(Number(raw.zoom_from ?? raw.zoomFrom) || 1.0, 1.0, 1.5);
+  const freezeAtRaw = raw.freeze_at ?? raw.freezeAt;
+  const freezeAt = freezeAtRaw !== undefined && freezeAtRaw !== null && freezeAtRaw !== ''
+    ? parseTimeToken(freezeAtRaw, { allowPlainNumber: true })
+    : null;
+  return {
+    ...base,
+    zoom_from: Number(zoomFrom.toFixed(3)),
+    zoom_to: Number(zoomTo.toFixed(3)),
+    focus_x: Number(clamp(Number.isFinite(Number(raw.focus_x ?? raw.focusX)) ? Number(raw.focus_x ?? raw.focusX) : 0.5, 0, 1).toFixed(4)),
+    focus_y: Number(clamp(Number.isFinite(Number(raw.focus_y ?? raw.focusY)) ? Number(raw.focus_y ?? raw.focusY) : 0.5, 0, 1).toFixed(4)),
+    freeze_at: freezeAt !== null ? Number(Math.max(0, freezeAt).toFixed(3)) : null
+  };
+}
+
+export function normalizeVisualCensorList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = normalizeVisualCensorItem(list[i], i);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+// Parse structured JSON cut plans (supports { parts: [...] }, full { video_url, source_title, target_channel, render_settings, parts: [...] },
+// bare array [...], or JSON wrapped in ```json ... ``` markdown fences).
+// Supports multi-segment parts, exact milliseconds, titles, speed, audio censor, visual_censor (5 actions), caption & hashtags!
+export function parseJsonPartsPlan(rawText) {
+  let text = String(rawText || '').trim();
+  if (!text) return null;
+
+  // Strip markdown code fence if present
+  const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  } else {
+    // Extract outermost {...} or [...] if user pasted extra text around JSON
+    const firstObj = text.indexOf('{');
+    const firstArr = text.indexOf('[');
+    if (firstObj === -1 && firstArr === -1) return null;
+    if (firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)) {
+      const lastObj = text.lastIndexOf('}');
+      if (lastObj <= firstObj) return null;
+      text = text.slice(firstObj, lastObj + 1);
+    } else {
+      const lastArr = text.lastIndexOf(']');
+      if (lastArr <= firstArr) return null;
+      text = text.slice(firstArr, lastArr + 1);
+    }
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  const rawParts = Array.isArray(parsed)
+    ? parsed
+    : (Array.isArray(parsed?.parts) ? parsed.parts : null);
+  if (!rawParts || rawParts.length === 0) return null;
+
+  const items = [];
+  for (let idx = 0; idx < rawParts.length; idx++) {
+    const p = rawParts[idx];
+    if (!p || typeof p !== 'object') continue;
+
+    const rawSegs = Array.isArray(p.segments) && p.segments.length > 0
+      ? p.segments
+      : (p.start !== undefined && p.end !== undefined ? [{ start: p.start, end: p.end }] : []);
+
+    const segments = [];
+    for (const seg of rawSegs) {
+      if (!seg || typeof seg !== 'object') continue;
+      const s = parseTimeToken(seg.start, { allowPlainNumber: true });
+      const e = parseTimeToken(seg.end, { allowPlainNumber: true });
+      if (s === null || e === null || e <= s + 0.05) continue;
+      segments.push({
+        start: Number(Math.max(0, s).toFixed(3)),
+        end: Number(e.toFixed(3)),
+        startText: formatExactSecTime(s),
+        endText: formatExactSecTime(e)
+      });
+    }
+    if (segments.length === 0) continue;
+
+    const partNum = Number.isFinite(Number(p.part ?? p.part_number ?? p.index))
+      ? Number(p.part ?? p.part_number ?? p.index)
+      : (idx + 1);
+    const speed = clamp(Number(p.speed) || 1, 0.25, 4);
+    const titleTop = String(p.title_line_1 ?? p.titleTop ?? p.title_top ?? '').trim();
+    const titleBottom = String(p.title_line_2 ?? p.titleBottom ?? p.title_bottom ?? p.title ?? '').trim();
+    const caption = String(p.caption ?? '').trim();
+    const hashtags = Array.isArray(p.hashtags)
+      ? p.hashtags.map((h) => String(h || '').trim()).filter(Boolean).join(' ')
+      : String(p.hashtags ?? '').trim();
+    const censor = Array.isArray(p.censor) ? p.censor : [];
+    const globalVisuals = !Array.isArray(parsed) && Array.isArray(parsed?.visual_censor) ? parsed.visual_censor : [];
+    const partVisuals = Array.isArray(p.visual_censor)
+      ? p.visual_censor
+      : (Array.isArray(p.visualCensor) ? p.visualCensor : []);
+    const visualCensor = normalizeVisualCensorList([...globalVisuals, ...partVisuals]).filter((vc) =>
+      segments.some((seg) => vc.end > seg.start + 0.02 && vc.start < seg.end - 0.02)
+    );
+    const totalRawDur = segments.reduce((sum, seg) => sum + (seg.end - seg.start), 0);
+    const segSummary = segments.map((seg) => `${seg.startText} -> ${seg.endText}`).join(' + ');
+    const titleSummary = titleTop && titleBottom
+      ? ` / ${titleTop} / ${titleBottom}`
+      : (titleBottom ? ` / ${titleBottom}` : (titleTop ? ` / ${titleTop}` : ''));
+
+    items.push({
+      line: `Part ${partNum}: ${segSummary}${titleSummary}`,
+      spec: {
+        partNum,
+        priority: Boolean(p.priority),
+        segments,
+        start: segments[0].start,
+        end: segments[segments.length - 1].end,
+        duration: Number(totalRawDur.toFixed(3)),
+        startText: segments[0].startText,
+        endText: segments[segments.length - 1].endText,
+        speed,
+        titleTop,
+        titleBottom,
+        hasTopTitle: Boolean(titleTop),
+        censor,
+        visualCensor,
+        caption,
+        hashtags
+      }
+    });
+  }
+
+  if (items.length === 0) return null;
+
+  const meta = Array.isArray(parsed)
+    ? {}
+    : {
+        videoUrl: String(parsed.video_url || parsed.videoUrl || '').trim(),
+        sourceTitle: String(parsed.source_title || parsed.sourceTitle || '').trim(),
+        targetChannel: String(parsed.target_channel || parsed.targetChannel || '').trim(),
+        renderSettings: parsed.render_settings && typeof parsed.render_settings === 'object' ? parsed.render_settings : null
+      };
+
+  // Build formatted Caption & Hashtag Note text for the Note (.txt) box
+  const noteBlocks = [];
+  for (const { spec } of items) {
+    if (!spec.caption && !spec.hashtags) continue;
+    const star = spec.priority ? ' ⭐' : '';
+    const titleStr = [spec.titleTop, spec.titleBottom].filter(Boolean).join(' — ');
+    const header = titleStr ? `PART ${spec.partNum}${star} | ${titleStr}` : `PART ${spec.partNum}${star}`;
+    const lines = [header];
+    if (spec.caption) lines.push(spec.caption);
+    if (spec.hashtags) lines.push(spec.hashtags);
+    noteBlocks.push(lines.join('\n'));
+  }
+
+  return {
+    isJsonPlan: true,
+    meta,
+    items,
+    noteText: noteBlocks.join('\n\n'),
+    noteFilename: meta.sourceTitle
+      ? meta.sourceTitle.replace(/[<>:"/\\|?*\x00-\x1F]+/g, '').trim().replace(/\s+/g, '_').slice(0, 64)
+      : ''
+  };
+}
+
+// Parse a multi-line pasted AI block (supports JSON plans, single-line parts, AND multi-line "Part X: 0:15->0:50\nTITLE: ...")
+export function parseMultiPartFormBlock(rawText) {
+  const jsonPlan = parseJsonPartsPlan(rawText);
+  if (jsonPlan && jsonPlan.items.length > 0) {
+    return jsonPlan.items;
+  }
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const items = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const spec = parseSinglePartSpec(line);
+    if (spec) {
+      let fullLine = line;
+      // Check if following lines carry TITLE / TOP / BOTTOM metadata for this Part
+      while (i + 1 < lines.length && !parseSinglePartSpec(lines[i + 1])) {
+        const nextLine = lines[i + 1].replace(/^[-*•]+\s*/, '').replace(/\*\*/g, '').trim();
+        const topM = nextLine.match(/^(?:title\s*top|tiêu đề trên|tieu de tren|top)\s*[:：]\s*(.+)$/i);
+        const botM = nextLine.match(/^(?:title\s*bottom|tiêu đề dưới|tieu de duoi|bottom|title|tiêu đề|tieu de)\s*[:：]\s*(.+)$/i);
+        const spdM = nextLine.match(/^(?:speed|tốc độ|toc do)\s*[:：]\s*(\d+(?:\.\d+)?)x?$/i);
+        if (topM) {
+          spec.titleTop = topM[1].trim();
+          spec.hasTopTitle = true;
+          fullLine += ` / ${spec.titleTop}`;
+          i += 1;
+        } else if (botM) {
+          const val = botM[1].trim();
+          if (val.includes('/')) {
+            const parts = val.split(/\s*\/\s*/).filter(Boolean);
+            spec.titleTop = parts[0] || spec.titleTop;
+            spec.titleBottom = parts.slice(1).join(' / ');
+            spec.hasTopTitle = Boolean(spec.titleTop);
+          } else {
+            spec.titleBottom = val;
+          }
+          fullLine += ` / ${val}`;
+          i += 1;
+        } else if (spdM) {
+          spec.speed = Math.max(0.25, Math.min(4, Number(spdM[1]) || 1));
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      items.push({ line: fullLine, spec });
+    }
+  }
+  return items;
+}
+
+// Offline instant smart parser for second/minute-based & subtitle-based auto-cut commands (NO API key required!)
 export function tryLocalSmartCutPlan(rawPrompt) {
   const prompt = String(rawPrompt || '').trim();
   const low = prompt.toLowerCase();
@@ -191,30 +639,30 @@ export function tryLocalSmartCutPlan(rawPrompt) {
     };
   }
 
-  // 3. Split video into Parts by minutes/seconds aligned to subtitle sentence ends ("cắt thành các part 1 phút theo sub")
-  if (/(part|phần|phan|chia|tách|tach)/i.test(low) && /(phút|phut|giây|giay|s\b|p\b|sub|phụ đề|phu de)/i.test(low)) {
+  // 3. Split video into Parts by exact seconds/minutes aligned to subtitle sentence ends ("cắt thành các part 45s theo sub")
+  if (/(part|phần|phan|chia|tách|tach)/i.test(low) && /(phút|phut|giây|giay|sec|s\b|p\b|sub|phụ đề|phu de)/i.test(low)) {
     const durMatch = low.match(/(\d+(?:\.\d+)?)\s*(phút|phut|p|giây|giay|sec|s)\b/);
     if (durMatch) {
       const val = Number(durMatch[1]);
       const unit = durMatch[2];
       const partSec = unit.startsWith('p') ? val * 60 : val;
-      if (partSec >= 10) {
+      if (partSec >= 2) {
         return {
           localSmart: true,
-          summary: `Đã tự động chia video thành các Part ~${Math.round(partSec)}s khớp đúng cuối câu phụ đề (không cắt ngang chữ).`,
+          summary: `Đã tự động chia video thành các Part ~${Number(partSec.toFixed(1))}s khớp cuối câu phụ đề.`,
           operations: [{ op: 'split_by_subtitles', partSeconds: partSec }]
         };
       }
     }
   }
 
-  // 4. Keep or Cut exact minute/MM:SS range ("giữ lại từ 00:30 đến 01:30", "cắt bỏ từ phút 1 đến phút 2")
-  const timeTokenRe = /(\d{1,2}:\d{2}(?::\d{2})?|\d+(?:\.\d+)?\s*(?:phút|phut|p|min|m)\s*(?:\d+(?:\.\d+)?\s*(?:giây|giay|s)?)?|\d+(?:\.\d+)?\s*(?:giây|giay|sec|s))/gi;
-  const rangeMatch = low.match(new RegExp(`(?:từ|tu|from)?\\s*(?:phút|phut)?\\s*${timeTokenRe.source}\\s*(?:đến|den|tới|toi|-|–|→|to)\\s*(?:phút|phut)?\\s*${timeTokenRe.source}`, 'i'));
+  // 4. Keep or Cut exact millisecond / MM:SS.mmm range ("giữ lại từ 00:15.250 đến 00:48.800", "cắt bỏ từ 12.150s đến 25.400s")
+  const timeTokenRe = /(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?|\d+(?:[.,]\d+)?\s*(?:phút|phut|p|min|m)\s*(?:\d+(?:[.,]\d+)?\s*(?:giây|giay|sec|s)?)?|\d+(?:[.,]\d+)?\s*(?:ms|msec|mili\s*giây|miligiay|giây|giay|sec|s))/gi;
+  const rangeMatch = low.match(new RegExp(`(?:từ|tu|from)?\\s*(?:phút|phut|giây|giay)?\\s*${timeTokenRe.source}\\s*(?:đến|den|tới|toi|-->|->|-|–|→|to)\\s*(?:phút|phut|giây|giay)?\\s*${timeTokenRe.source}`, 'i'));
   if (rangeMatch) {
     const t1 = parseTimeToken(rangeMatch[1]);
     const t2 = parseTimeToken(rangeMatch[2]);
-    if (t1 !== null && t2 !== null && t2 > t1 + 0.2) {
+    if (t1 !== null && t2 !== null && t2 > t1 + 0.05) {
       const isKeep = /(giữ|giu|lấy|lay|keep|chỉ lấy|chi lay)/i.test(low);
       const ops = isKeep
         ? [{ op: 'keep_ranges', ranges: [[t1, t2]] }]
@@ -225,8 +673,8 @@ export function tryLocalSmartCutPlan(rawPrompt) {
       return {
         localSmart: true,
         summary: isKeep
-          ? `Đã giữ lại đoạn ${t1.toFixed(1)}s → ${t2.toFixed(1)}s và căn lại toàn bộ phụ đề.`
-          : `Đã cắt bỏ đoạn ${t1.toFixed(1)}s → ${t2.toFixed(1)}s và tự động dịch khớp phụ đề.`,
+          ? `Đã giữ lại đúng đoạn ${formatExactSecTime(t1)} (${t1.toFixed(3)}s) → ${formatExactSecTime(t2)} (${t2.toFixed(3)}s) và đồng bộ phụ đề.`
+          : `Đã cắt bỏ đúng đoạn ${formatExactSecTime(t1)} (${t1.toFixed(3)}s) → ${formatExactSecTime(t2)} (${t2.toFixed(3)}s) và đồng bộ phụ đề.`,
         operations: ops
       };
     }

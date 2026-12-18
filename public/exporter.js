@@ -214,6 +214,10 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1, onStag
     const baseVol = clamp(clip.volume ?? 1, 0, 2);
     gain.gain.setValueAtTime(baseVol, outStart);
 
+    const activeBeeps = (store.project.beepRanges || []).filter(
+      (b) => b && b.enabled !== false && Number(b.end) > winStart && Number(b.start) < winEnd
+    );
+
     if (Array.isArray(clip.muteRanges)) {
       for (const [ms, me] of clip.muteRanges) {
         const t1 = outStart + Math.max(0, (ms - srcOffset) / effSpeed);
@@ -222,6 +226,17 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1, onStag
           gain.gain.setValueAtTime(0, Math.max(outStart, t1));
           gain.gain.setValueAtTime(baseVol, Math.min(outStart + playOutDur, t2));
         }
+      }
+    }
+    for (const b of activeBeeps) {
+      const ovS = Math.max(s, Number(b.start) || 0);
+      const ovE = Math.min(e, Number(b.end) || 0);
+      if (ovE - ovS <= 0.01) continue;
+      const t1 = Math.max(outStart, (ovS - winStart) / spd);
+      const t2 = Math.min(outStart + playOutDur, (ovE - winStart) / spd);
+      if (t2 > t1) {
+        gain.gain.setValueAtTime(0, t1);
+        gain.gain.setValueAtTime(baseVol, t2);
       }
     }
 
@@ -266,6 +281,30 @@ async function renderExportAudioBuffer(winStart, winEnd, exportSpeed = 1, onStag
     gain.gain.value = clamp(aClip.volume ?? 0.8, 0, 2);
     src.connect(gain).connect(offlineCtx.destination);
     src.start(Math.max(0, (s - winStart) / spd), srcOffset, aClip.loop ? playDur : Math.min(playDur, buf.duration - srcOffset));
+    scheduled += 1;
+  }
+
+  // Schedule 1000Hz TV censor beep tones for detected sensitive words inside [winStart, winEnd]
+  const beepVol = clamp(Number(store.project.censorConfig?.beepVolume ?? 0.4), 0.05, 1.2);
+  const exportBeeps = (store.project.beepRanges || []).filter(
+    (b) => b && b.enabled !== false && Number(b.end) > winStart && Number(b.start) < winEnd
+  );
+  for (const b of exportBeeps) {
+    const bS = Math.max(0, (Math.max(winStart, Number(b.start) || 0) - winStart) / spd);
+    const bE = Math.min(outDuration, (Math.min(winEnd, Number(b.end) || 0) - winStart) / spd);
+    if (bE - bS < 0.03) continue;
+    const osc = offlineCtx.createOscillator();
+    const g = offlineCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 1000;
+    const fade = Math.min(0.01, (bE - bS) * 0.2);
+    g.gain.setValueAtTime(0.0001, bS);
+    g.gain.linearRampToValueAtTime(beepVol, bS + fade);
+    g.gain.setValueAtTime(beepVol, Math.max(bS + fade, bE - fade));
+    g.gain.linearRampToValueAtTime(0.0001, bE);
+    osc.connect(g).connect(offlineCtx.destination);
+    osc.start(bS);
+    osc.stop(bE + 0.01);
     scheduled += 1;
   }
 
@@ -631,7 +670,13 @@ export class VideoExporter {
       const cur = computed[activeIdx];
       const prev = activeIdx > 0 ? computed[activeIdx - 1] : null;
       const localTime = clamp(t - cur.start, 0, cur.duration);
-      const curSrcTime = clamp(cur.clip.trimStart + localTime * (cur.clip.speed || 1), cur.clip.trimStart, cur.clip.trimEnd);
+      let curSrcTime = clamp(cur.clip.trimStart + localTime * (cur.clip.speed || 1), cur.clip.trimStart, cur.clip.trimEnd);
+      const activeFreeze = Array.isArray(cur.clip.visualCensors)
+        ? cur.clip.visualCensors.find((vc) => vc && vc.enabled !== false && vc.action === 'freeze_zoom' && curSrcTime >= vc.start && curSrcTime < vc.end)
+        : null;
+      if (activeFreeze) {
+        curSrcTime = clamp(activeFreeze.freeze_at ?? (activeFreeze.start - 0.08), 0, Math.max(0, cur.clip.trimEnd));
+      }
 
       const addReq = (clipObj, srcTime) => {
         const media = store.getMediaById(clipObj.mediaId);

@@ -97,11 +97,14 @@ CRITICAL RULES:
    - If the user asks for transitions on a single-clip video without splitting, split it smartly OR apply fade in, and explain clearly in summary.
 5. Respect actual clip durations from the provided timeline state. Never produce invalid negative trims.
 6. If the timeline is empty and media exists in mediaPool, first emit { "op": "add_media_to_timeline", "mediaIndex": 0 } (or all media if requested) before editing.
-7. TIMESTAMPS & CUT-LISTS: When the user provides timestamps like "00:05:55 -> 00:07:14" or "5:55 - 7:14" (HH:MM:SS or MM:SS), convert them accurately to seconds (e.g. 00:05:55 = 355, 00:07:14 = 434) and emit { "op": "trim_clip", "target": 0, "start": 355, "end": 434 }.
+7. TIMESTAMPS & CUT-LISTS (EXACT MILLISECOND PRECISION): When the user provides timestamps like "00:05:55.250 -> 00:07:14.800", "0:15.125 -> 0:48.450", or "15.250s - 48.800s", convert them accurately to exact seconds with 3 decimal places (milliseconds!) and NEVER round them to whole seconds or minutes.
    - If the user provides "TITLE: ..." split it nicely into 2 balanced uppercase lines for set_template { "enabled": true, "titleTop": "...", "titleBottom": "..." }.
    - If the user provides "Part 1" / "Part 2" etc., set set_template { "partText": "PART 1" }.
    - If the user provides a speed like "1.1x", emit { "op": "set_speed", "target": "all", "speed": 1.1 }.
-   - If the user pastes multiple Parts (Part 1, Part 2, ...) for a single source video: if they didn't specify which single part, keep all requested parts in order by duplicating clip 0 as needed and trimming each clip to its corresponding [start, end] range and speed!
+   - If the user pastes multiple Parts (Part 1, Part 2, ...) for a single source video: keep ALL requested parts in exact order using the exact timestamps provided!
+8. STRICT ANTI-HALLUCINATION RULE: You CANNOT see video frames or hear audio directly — you ONLY see "textClips" (Whisper subtitles) and "totalDuration".
+   - If the user asks to cut by story/content/topic/quotes, ONLY pick timestamps strictly from the provided "textClips" entries.
+   - If "textClips" is empty AND the user gave NO explicit timestamps, DO NOT invent random cut times! Return "operations": [] and explain in "summary" that the user should run faster-whisper subtitles first or provide exact second timestamps.
 
 SUPPORTED OPERATIONS:
 - { "op": "add_media_to_timeline", "mediaIndex": 0 } // mediaIndex or "all"
@@ -961,6 +964,65 @@ async function handleApi(req, res, pathname, url) {
         await fs.writeFile(tplFile, JSON.stringify(next, null, 2), 'utf8');
       }
       return sendJson(res, 200, { ok: true, ...next });
+    }
+
+    // 4e. Permanent sensitive-word censor config (saved to .saved-censor-config.json on local disk!)
+    if (pathname === '/api/censor/config' && req.method === 'GET') {
+      const cfgFile = path.join(__dirname, '.saved-censor-config.json');
+      try {
+        if (fsSync.existsSync(cfgFile)) {
+          const parsed = JSON.parse(await fs.readFile(cfgFile, 'utf8'));
+          if (parsed && typeof parsed === 'object') {
+            return sendJson(res, 200, {
+              ok: true,
+              config: {
+                autoBeep: parsed.autoBeep !== false,
+                maskSubtitle: parsed.maskSubtitle !== false,
+                useDefaultList: parsed.useDefaultList !== false,
+                includeViolence: Boolean(parsed.includeViolence),
+                beepVolume: Number.isFinite(Number(parsed.beepVolume)) ? Math.max(0.05, Math.min(1, Number(parsed.beepVolume))) : 0.4,
+                customWords: Array.isArray(parsed.customWords)
+                  ? parsed.customWords.map((w) => String(w || '').trim().toLowerCase()).filter(Boolean)
+                  : String(parsed.customWords || '')
+                      .split(/[\n,;|]+/)
+                      .map((w) => w.trim().toLowerCase())
+                      .filter(Boolean)
+              }
+            });
+          }
+        }
+      } catch { /* ignore */ }
+      return sendJson(res, 200, { ok: true, config: null });
+    }
+
+    if (pathname === '/api/censor/config' && req.method === 'POST') {
+      const body = await readJsonBody(req, 512 * 1024);
+      const rawWords = Array.isArray(body.customWords)
+        ? body.customWords
+        : String(body.customWords || '').split(/[\n,;|]+/);
+      const seen = new Set();
+      const customWords = [];
+      for (const w of rawWords) {
+        const clean = String(w || '').trim().toLowerCase();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        customWords.push(clean);
+        if (customWords.length >= 500) break;
+      }
+      const next = {
+        autoBeep: body.autoBeep !== false,
+        maskSubtitle: body.maskSubtitle !== false,
+        useDefaultList: body.useDefaultList !== false,
+        includeViolence: Boolean(body.includeViolence),
+        beepVolume: Number.isFinite(Number(body.beepVolume)) ? Math.max(0.05, Math.min(1, Number(body.beepVolume))) : 0.4,
+        customWords,
+        updatedAt: Date.now()
+      };
+      if (!IS_RENDER) {
+        const cfgFile = path.join(__dirname, '.saved-censor-config.json');
+        await fs.writeFile(cfgFile, JSON.stringify(next, null, 2), 'utf8');
+      }
+      return sendJson(res, 200, { ok: true, config: next });
     }
 
     if (pathname === '/api/export/config' && req.method === 'GET') {

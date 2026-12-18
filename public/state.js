@@ -51,7 +51,15 @@ export const TEXT_STYLES = [
   { id: 'capcut_karaoke', name: 'Karaoke Highlight', icon: '🎤', desc: 'Chạy nổi từng từ' },
   { id: 'capcut_box', name: 'Hộp Nền Đen', icon: '💬', desc: 'Sub nền hộp gọn đẹp' },
   { id: 'neon', name: 'Neon Glow', icon: '✨', desc: 'Phát sáng cyan' },
-  { id: 'minimal', name: 'Minimal', icon: '▫️', desc: 'Thanh mảnh tinh tế' }
+  { id: 'minimal', name: 'Minimal', icon: '▫️', desc: 'Thanh mảnh tinh tế' },
+  { id: 'vt_electric_cyan', name: 'Thế Giới Neon', icon: '⚡', desc: 'Gradient xanh dương điện phát sáng' },
+  { id: 'vt_crimson_pill', name: 'Đích Thực Pill', icon: '🔴', desc: 'Đỏ rực + khung pill phát sáng' },
+  { id: 'vt_hot_pink_mint', name: 'Hồng Ngọc Neon', icon: '💖', desc: 'Hồng Neon + nổi xanh bạc hà' },
+  { id: 'vt_gold_luxury', name: 'Vàng Kim Sang', icon: '👑', desc: 'Ánh vàng kim loại phát sáng' },
+  { id: 'vt_magenta_velvet', name: 'Tím Hồng Glow', icon: '💜', desc: 'Bạc ánh tím hồng phát sáng mượt' },
+  { id: 'vt_ice_crimson', name: 'Băng Xanh Đỏ', icon: '🧊', desc: 'Băng trắng xanh + nhấn đỏ rực' },
+  { id: 'vt_emerald_nature', name: 'Xanh Lục Chrome', icon: '🌿', desc: 'Xanh lá ánh kim nổi khối' },
+  { id: 'vt_lime_aqua', name: 'Chanh Aqua Nghiêng', icon: '🚀', desc: 'Nghiêng gradient chanh → xanh ngọc' }
 ];
 
 export const SUBTITLE_PRESETS = [
@@ -99,10 +107,12 @@ export function clamp(val, min, max) {
 
 export function formatTime(sec) {
   const safe = Math.max(0, Number(sec) || 0);
-  const mins = Math.floor(safe / 60);
-  const secs = Math.floor(safe % 60);
-  const cs = Math.floor((safe - Math.floor(safe)) * 100);
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+  const totalMs = Math.round(safe * 1000);
+  const ms = totalMs % 1000;
+  const whole = Math.floor(totalMs / 1000);
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
 }
 
 export function getClipDuration(clip) {
@@ -110,6 +120,23 @@ export function getClipDuration(clip) {
   const speed = clamp(Number(clip.speed) || 1, 0.25, 4);
   return sourceSpan / speed;
 }
+
+export const VISUAL_CENSOR_ACTIONS = [
+  { id: 'zoom_crop', label: 'Zoom Lệch Tâm', icon: '🔍', desc: 'Phóng to lệch tâm đẩy vùng nhạy cảm ra khỏi khung' },
+  { id: 'patch', label: 'Che Tàng Hình', icon: '⬜', desc: 'Tô đè tiệp màu nền bóng thoại (Manga/Meme)' },
+  { id: 'sticker', label: 'Dán Sticker', icon: '🤬', desc: 'Dán Emoji/Nhãn TikTok đè đúng chữ tục' },
+  { id: 'box_blur', label: 'Làm Mờ Cục Bộ', icon: '🌫️', desc: 'Chỉ làm mờ đúng vùng nhỏ, giữ 90% nét' },
+  { id: 'freeze_zoom', label: 'Đóng Băng + Zoom', icon: '🧊', desc: 'Đóng băng khung sạch + zoom chậm, giữ nguyên tiếng' }
+];
+
+export const STICKER_ASSETS = [
+  { id: 'curse_emoji', label: '🤬 Mặt chửi thề (#@!$%)', file: '/stickers/curse_emoji.png' },
+  { id: 'censored_bar', label: '🟨 Băng rôn CENSORED', file: '/stickers/censored_bar.png' },
+  { id: 'skull', label: '💀 Đầu lâu TikTok', file: '/stickers/skull.png' },
+  { id: 'no_entry', label: '🚫 Biển cấm đỏ', file: '/stickers/no_entry.png' },
+  { id: 'warning', label: '⚠️ Tam giác cảnh báo', file: '/stickers/warning.png' },
+  { id: 'bleep_bubble', label: '💥 Bong bóng #@!$%', file: '/stickers/bleep_bubble.png' }
+];
 
 export function createVideoClipFromMedia(media, fitMode = 'cover') {
   return {
@@ -136,7 +163,8 @@ export function createVideoClipFromMedia(media, fitMode = 'cover') {
     saturation: 1,
     volume: 1,
     muted: false,
-    muteRanges: []
+    muteRanges: [],
+    visualCensors: []
   };
 }
 
@@ -147,10 +175,11 @@ export function createTextClip(opts = {}) {
     id: nextId('tclip'),
     text: opts.text || 'PROMPTCUT PRO',
     start: Math.max(0, Number(opts.start) || 0),
-    duration: Math.max(0.25, Number(opts.duration) || 3),
+    duration: Math.max(0.06, Number(opts.duration) || 3),
     position: opts.position || (opts.isSubtitle ? 'bottom' : 'center'),
     posX: (opts.posX === null || opts.posX === undefined || !Number.isFinite(Number(opts.posX))) ? null : clamp(Number(opts.posX), 0, 1),
     posY: (opts.posY === null || opts.posY === undefined || !Number.isFinite(Number(opts.posY))) ? null : clamp(Number(opts.posY), 0, 1),
+    fontScale: (opts.fontScale === null || opts.fontScale === undefined || !Number.isFinite(Number(opts.fontScale))) ? 1 : clamp(Number(opts.fontScale), 0.45, 2.2),
     style,
     animation: opts.animation || 'pop',
     color: opts.color || defaultColor,
@@ -243,11 +272,27 @@ export const TITLE_STYLE_PRESETS = [
   { id: 'cc_green_hi', name: 'THE QUICK Xanh', sample: '<em>THE</em> QUICK', cls: 'cc-pv-green-hi', desc: 'Chữ nổi Xanh lá + Trắng viền đen (Hình 2 #5)' },
   { id: 'cc_gold_bold', name: 'The Vàng Kem', sample: 'The', cls: 'cc-pv-gold-bold', desc: 'Vàng kem đậm đổ bóng đen (Hình 2 #6)' },
   { id: 'cc_lemon_stroke', name: 'quick Vàng Chanh', sample: 'quick', cls: 'cc-pv-lemon-stroke', desc: 'Vàng chanh viền đen dày (Hình 2 #7)' },
-  { id: 'cc_mint_italic', name: 'QUICK Xanh Ngọc', sample: 'QUICK', cls: 'cc-pv-mint-italic', desc: 'Xanh ngọc nghiêng viền đen dày (Hình 2 #8)' }
+  { id: 'cc_mint_italic', name: 'QUICK Xanh Ngọc', sample: 'QUICK', cls: 'cc-pv-mint-italic', desc: 'Xanh ngọc nghiêng viền đen dày (Hình 2 #8)' },
+  { id: 'vt_electric_cyan', name: '⚡ Thế Giới Neon', sample: 'THẾ GIỚI', cls: 'vt-pv-electric-cyan', desc: 'Chữ xanh dương điện gradient phát sáng rực (Viral Neon)' },
+  { id: 'vt_crimson_pill', name: '🔴 Đích Thực Pill', sample: 'ĐÍCH THỰC', cls: 'vt-pv-crimson-pill', desc: 'Đỏ rực phát sáng kèm khung pill viền trắng' },
+  { id: 'vt_hot_pink_mint', name: '💖 Tìm Kiếm Hồng', sample: 'TÌM <em>KIẾM</em>', cls: 'vt-pv-hot-pink-mint', desc: 'Hồng Neon nổi bật kết hợp xanh bạc hà' },
+  { id: 'vt_gold_luxury', name: '👑 Vàng Kim Sang', sample: 'THIẾT BỊ', cls: 'vt-pv-gold-luxury', desc: 'Gradient vàng kim loại phát sáng sang trọng' },
+  { id: 'vt_magenta_velvet', name: '💜 Điềm Viên Tím', sample: 'ĐIỀM VIÊN', cls: 'vt-pv-magenta-velvet', desc: 'Bạc ánh tím hồng Neon mềm mại' },
+  { id: 'vt_ice_crimson', name: '🧊 Sinh Thái Băng', sample: 'SINH <em>THÁI</em>', cls: 'vt-pv-ice-crimson', desc: 'Băng trắng xanh sắc nét + nhấn đỏ rực' },
+  { id: 'vt_emerald_nature', name: '🌿 Thiên Nhiên Lục', sample: 'THIÊN NHIÊN', cls: 'vt-pv-emerald-nature', desc: 'Xanh lục ánh kim chrome phát sáng' },
+  { id: 'vt_lime_aqua', name: '🚀 Dự Án Chanh', sample: 'DỰ ÁN', cls: 'vt-pv-lime-aqua', desc: 'Chữ nghiêng gradient xanh chanh → aqua rực rỡ' }
 ];
 
 export const SUBTITLE_STYLE_PRESETS = [
   { id: 'viral_red', name: '🔥 Viral Trắng Đỏ', sample: 'VIRAL <em>RED</em>', cls: 'cc-pv-viral-red', desc: 'Chữ trắng viền đen, từ đang nói đỏ' },
+  { id: 'vt_electric_cyan', name: '⚡ Thế Giới Neon', sample: 'THẾ GIỚI', cls: 'vt-pv-electric-cyan', desc: 'Neon xanh dương điện phát sáng (đỉnh cho Sub 1 chữ!)' },
+  { id: 'vt_crimson_pill', name: '🔴 Đích Thực Pill', sample: 'ĐÍCH THỰC', cls: 'vt-pv-crimson-pill', desc: 'Khung pill đỏ phát sáng viền trắng kiểu Viral' },
+  { id: 'vt_hot_pink_mint', name: '💖 Hồng Bạc Hà', sample: 'TÌM <em>KIẾM</em>', cls: 'vt-pv-hot-pink-mint', desc: 'Hồng Neon + nhấn từ đang nói xanh bạc hà' },
+  { id: 'vt_gold_luxury', name: '👑 Vàng Kim Sang', sample: 'HIỆN ĐẠI', cls: 'vt-pv-gold-luxury', desc: 'Vàng kim loại phát sáng cực sang' },
+  { id: 'vt_magenta_velvet', name: '💜 Tím Hồng Glow', sample: 'ĐIỀM VIÊN', cls: 'vt-pv-magenta-velvet', desc: 'Gradient bạc tím hồng phát sáng cực mịn' },
+  { id: 'vt_ice_crimson', name: '🧊 Băng Xanh Đỏ', sample: 'SINH <em>THÁI</em>', cls: 'vt-pv-ice-crimson', desc: 'Xanh băng phát sáng + từ đang nói đỏ rực' },
+  { id: 'vt_emerald_nature', name: '🌿 Xanh Lục Kim', sample: 'NHÀ PHỐ', cls: 'vt-pv-emerald-nature', desc: 'Xanh lá ánh kim chrome viền sáng' },
+  { id: 'vt_lime_aqua', name: '🚀 Chanh Aqua', sample: 'DỰ ÁN', cls: 'vt-pv-lime-aqua', desc: 'Nghiêng gradient chanh → aqua siêu nổi' },
   { id: 'capcut_karaoke', name: '🎤 Karaoke Từng Từ', sample: 'KARAOKE', cls: 'cc-pv-karaoke', desc: 'Từ đang đọc có hộp màu nổi bật' },
   { id: 'capcut_yellow', name: '💛 TikTok Vàng', sample: 'TikTok', cls: 'cc-pv-gold-bold', desc: 'Chữ vàng viền đen kiểu CapCut' },
   { id: 'capcut_box', name: '⬛ CapCut Box', sample: 'Subtitle', cls: 'cc-pv-box', desc: 'Hộp đen mờ sau chữ trắng' },
@@ -402,7 +447,16 @@ class StudioStore {
       template: createDefaultTemplate(),
       videoClips: [],
       textClips: [],
-      audioClips: []
+      audioClips: [],
+      beepRanges: [],
+      censorConfig: {
+        autoBeep: true,
+        maskSubtitle: true,
+        useDefaultList: true,
+        includeViolence: false,
+        beepVolume: 0.4,
+        customWords: []
+      }
     };
     this.selected = null; // { track: 'video'|'text'|'audio', id }
     this.currentTime = 0;
@@ -436,7 +490,9 @@ class StudioStore {
       template: this.project.template,
       videoClips: this.project.videoClips,
       textClips: this.project.textClips,
-      audioClips: this.project.audioClips
+      audioClips: this.project.audioClips,
+      beepRanges: this.project.beepRanges || [],
+      censorConfig: this.project.censorConfig || { autoBeep: true, maskSubtitle: true, useDefaultList: true, includeViolence: false, beepVolume: 0.4, customWords: [] }
     });
   }
 
@@ -554,24 +610,24 @@ class StudioStore {
       aspectRatio: this.project.aspectRatio,
       globalFitMode: this.project.globalFitMode,
       template: this.project.template,
-      playheadTime: Number(this.currentTime.toFixed(2)),
-      totalDuration: Number(this.getTotalDuration().toFixed(2)),
+      playheadTime: Number(this.currentTime.toFixed(3)),
+      totalDuration: Number(this.getTotalDuration().toFixed(3)),
       mediaPool: this.mediaPool.map((m, i) => ({
         mediaIndex: i,
         name: m.name,
         kind: m.kind,
-        duration: Number((m.duration || 0).toFixed(2)),
+        duration: Number((m.duration || 0).toFixed(3)),
         width: m.width || 0,
         height: m.height || 0
       })),
       videoClips: computed.map(({ clip, index, start, end, duration }) => ({
         clipIndex: index,
         name: clip.name,
-        timelineStart: Number(start.toFixed(2)),
-        timelineEnd: Number(end.toFixed(2)),
-        timelineDuration: Number(duration.toFixed(2)),
-        sourceTrimStart: Number(clip.trimStart.toFixed(2)),
-        sourceTrimEnd: Number(clip.trimEnd.toFixed(2)),
+        timelineStart: Number(start.toFixed(3)),
+        timelineEnd: Number(end.toFixed(3)),
+        timelineDuration: Number(duration.toFixed(3)),
+        sourceTrimStart: Number(clip.trimStart.toFixed(3)),
+        sourceTrimEnd: Number(clip.trimEnd.toFixed(3)),
         speed: clip.speed,
         fitMode: clip.fitMode,
         scale: clip.scale,
@@ -585,9 +641,9 @@ class StudioStore {
       textClips: this.project.textClips.map((t, i) => ({
         index: i,
         text: t.text,
-        start: Number(t.start.toFixed(2)),
-        end: Number((t.start + t.duration).toFixed(2)),
-        duration: Number(t.duration.toFixed(2)),
+        start: Number(t.start.toFixed(3)),
+        end: Number((t.start + t.duration).toFixed(3)),
+        duration: Number(t.duration.toFixed(3)),
         position: t.position,
         style: t.style,
         color: t.color,

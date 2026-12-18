@@ -1,4 +1,6 @@
-import { store, ASPECT_RATIOS, COLOR_FILTERS, TITLE_FONTS, clamp } from './state.js';
+import { store, ASPECT_RATIOS, COLOR_FILTERS, TITLE_FONTS, STICKER_ASSETS, clamp } from './state.js';
+
+const BUILTIN_STICKER_SET = new Set(STICKER_ASSETS.map((s) => s.id));
 
 function easeOutCubic(t) {
   return 1 - Math.pow(1 - clamp(t, 0, 1), 3);
@@ -20,6 +22,377 @@ export class VideoEngine {
     this.onTimeUpdate = null;
     this.onHudUpdate = null;
     this.isExporting = false;
+    this._beepCtx = null;
+    this._beepOsc = null;
+    this._beepGain = null;
+    this._beepActive = false;
+    this._vcCanvas = null;
+    this._vcZoomCanvas = null;
+    this._vcPixCanvas = null;
+    this._stickerImages = new Map(); // assetId -> { img, loaded, failed }
+    this._freezeFrameCache = new Map(); // key -> HTMLCanvasElement
+    this._freezePending = new Set();
+  }
+
+  getStickerImage(assetId) {
+    if (!BUILTIN_STICKER_SET.has(assetId)) return null;
+    let rec = this._stickerImages.get(assetId);
+    if (!rec) {
+      const img = new Image();
+      rec = { img, loaded: false, failed: false };
+      img.onload = () => {
+        rec.loaded = true;
+        if (!this.isExporting) this.renderCurrentFrame();
+      };
+      img.onerror = () => {
+        rec.failed = true;
+      };
+      img.src = `/stickers/${assetId}.png`;
+      this._stickerImages.set(assetId, rec);
+    }
+    return rec.loaded && !rec.failed ? rec.img : null;
+  }
+
+  captureCleanFreezeFrameAsync(clip, freezeSec, cacheKey) {
+    if (this._freezePending.has(cacheKey) || this._freezeFrameCache.has(cacheKey)) return;
+    const media = store.getMediaById(clip.mediaId);
+    if (!media || media.kind !== 'video' || !media.url) return;
+    this._freezePending.add(cacheKey);
+
+    const v = document.createElement('video');
+    v.src = media.url;
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.crossOrigin = 'anonymous';
+
+    const cleanup = () => {
+      this._freezePending.delete(cacheKey);
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+      } catch { /* ignore */ }
+    };
+
+    const grab = () => {
+      try {
+        const vw = v.videoWidth || 640;
+        const vh = v.videoHeight || 360;
+        const scale = Math.min(1, 1280 / Math.max(vw, vh));
+        const cw = Math.max(2, Math.round(vw * scale));
+        const ch = Math.max(2, Math.round(vh * scale));
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        c.getContext('2d').drawImage(v, 0, 0, cw, ch);
+        this._freezeFrameCache.set(cacheKey, c);
+        if (!this.isExporting) this.renderCurrentFrame();
+      } catch { /* ignore */ }
+      cleanup();
+    };
+
+    const timer = setTimeout(cleanup, 4000);
+    v.addEventListener('seeked', () => { clearTimeout(timer); grab(); }, { once: true });
+    v.addEventListener('error', () => { clearTimeout(timer); cleanup(); }, { once: true });
+    v.addEventListener('loadeddata', () => {
+      const safeT = clamp(freezeSec, 0, Math.max(0, (v.duration || freezeSec) - 0.04));
+      if (Math.abs(v.currentTime - safeT) < 0.03) {
+        clearTimeout(timer);
+        grab();
+      } else {
+        try { v.currentTime = safeT; } catch { clearTimeout(timer); grab(); }
+      }
+    }, { once: true });
+    v.load();
+  }
+
+  sampleBorderColor(vcCtx, workW, workH, x, y, w, h) {
+    try {
+      const pad = 4;
+      const pts = [
+        [x - pad, y + h * 0.25], [x - pad, y + h * 0.75],
+        [x + w + pad, y + h * 0.25], [x + w + pad, y + h * 0.75],
+        [x + w * 0.25, y - pad], [x + w * 0.75, y - pad],
+        [x + w * 0.25, y + h + pad], [x + w * 0.75, y + h + pad]
+      ];
+      let r = 0; let g = 0; let b = 0; let cnt = 0;
+      for (const [px, py] of pts) {
+        const ix = Math.round(clamp(px, 0, workW - 1));
+        const iy = Math.round(clamp(py, 0, workH - 1));
+        const d = vcCtx.getImageData(ix, iy, 1, 1).data;
+        r += d[0]; g += d[1]; b += d[2]; cnt += 1;
+      }
+      if (cnt > 0) {
+        return `rgb(${Math.round(r / cnt)}, ${Math.round(g / cnt)}, ${Math.round(b / cnt)})`;
+      }
+    } catch { /* ignore */ }
+    return '#FFFFFF';
+  }
+
+  getActiveVisualCensors(clip, localTime) {
+    const list = clip?.visualCensors;
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const speed = clamp(clip.speed || 1, 0.25, 4);
+    const srcTime = (Number(clip.trimStart) || 0) + localTime * speed;
+    return list.filter((vc) => vc && vc.enabled !== false && srcTime >= vc.start && srcTime < vc.end);
+  }
+
+  composeVisualCensoredFrame(clip, localTime, srcW, srcH, rawDrawFn, sampleOverride, el) {
+    const list = clip?.visualCensors;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const speed = clamp(clip.speed || 1, 0.25, 4);
+    const srcTime = (Number(clip.trimStart) || 0) + localTime * speed;
+
+    // Opportunistically snapshot clean frame right before entering any freeze_zoom window during playback
+    if (!sampleOverride && el && el.videoWidth > 0) {
+      for (const vc of list) {
+        if (!vc || vc.enabled === false || vc.action !== 'freeze_zoom') continue;
+        const freezeSec = Math.max(0, vc.freeze_at ?? (vc.start - 0.08));
+        const cacheKey = `${clip.mediaId}_${freezeSec.toFixed(2)}`;
+        if (!this._freezeFrameCache.has(cacheKey) && Math.abs(srcTime - freezeSec) <= 0.28) {
+          const scale = Math.min(1, 1280 / Math.max(srcW, srcH));
+          const c = document.createElement('canvas');
+          c.width = Math.max(2, Math.round(srcW * scale));
+          c.height = Math.max(2, Math.round(srcH * scale));
+          try {
+            c.getContext('2d').drawImage(el, 0, 0, c.width, c.height);
+            this._freezeFrameCache.set(cacheKey, c);
+          } catch { /* ignore */ }
+        }
+      }
+    }
+
+    const activeVcs = list.filter((vc) => vc && vc.enabled !== false && srcTime >= vc.start && srcTime < vc.end);
+    if (activeVcs.length === 0) return null;
+
+    const workScale = Math.min(1, 1280 / Math.max(srcW, srcH));
+    const workW = Math.max(2, Math.round(srcW * workScale));
+    const workH = Math.max(2, Math.round(srcH * workScale));
+
+    if (!this._vcCanvas) this._vcCanvas = document.createElement('canvas');
+    if (this._vcCanvas.width !== workW || this._vcCanvas.height !== workH) {
+      this._vcCanvas.width = workW;
+      this._vcCanvas.height = workH;
+    }
+    const vcCtx = this._vcCanvas.getContext('2d');
+    vcCtx.save();
+    vcCtx.setTransform(1, 0, 0, 1, 0, 0);
+    vcCtx.filter = 'none';
+    vcCtx.globalAlpha = 1;
+    vcCtx.clearRect(0, 0, workW, workH);
+
+    // 1. Check freeze_zoom first (replaces sensitive frames with clean frozen frame + smooth zoom)
+    const activeFreeze = activeVcs.find((vc) => vc.action === 'freeze_zoom');
+    if (activeFreeze) {
+      const progress = clamp((srcTime - activeFreeze.start) / Math.max(0.05, activeFreeze.end - activeFreeze.start), 0, 1);
+      const zFrom = clamp(Number(activeFreeze.zoom_from) || 1.0, 1.0, 1.5);
+      const zTo = clamp(Number(activeFreeze.zoom_to) || 1.08, 1.0, 1.5);
+      const z = zFrom + (zTo - zFrom) * progress;
+      const fx = clamp(Number(activeFreeze.focus_x ?? 0.5), 0, 1);
+      const fy = clamp(Number(activeFreeze.focus_y ?? 0.5), 0, 1);
+
+      if (sampleOverride) {
+        // WebCodecs export already decoded the exact clean frame at freezeSec!
+        rawDrawFn(vcCtx, 0, 0, workW, workH);
+        const cw = workW / z;
+        const ch = workH / z;
+        const cx = clamp(fx * workW - cw / 2, 0, workW - cw);
+        const cy = clamp(fy * workH - ch / 2, 0, workH - ch);
+        if (!this._vcZoomCanvas) this._vcZoomCanvas = document.createElement('canvas');
+        if (this._vcZoomCanvas.width !== workW || this._vcZoomCanvas.height !== workH) {
+          this._vcZoomCanvas.width = workW;
+          this._vcZoomCanvas.height = workH;
+        }
+        const zCtx = this._vcZoomCanvas.getContext('2d');
+        zCtx.clearRect(0, 0, workW, workH);
+        zCtx.drawImage(this._vcCanvas, cx, cy, cw, ch, 0, 0, workW, workH);
+        vcCtx.restore();
+        return this._vcZoomCanvas;
+      }
+
+      const freezeSec = Math.max(0, activeFreeze.freeze_at ?? (activeFreeze.start - 0.08));
+      const cacheKey = `${clip.mediaId}_${freezeSec.toFixed(2)}`;
+      const cachedFrame = this._freezeFrameCache.get(cacheKey);
+      if (cachedFrame) {
+        const cw = cachedFrame.width / z;
+        const ch = cachedFrame.height / z;
+        const cx = clamp(fx * cachedFrame.width - cw / 2, 0, cachedFrame.width - cw);
+        const cy = clamp(fy * cachedFrame.height - ch / 2, 0, cachedFrame.height - ch);
+        vcCtx.drawImage(cachedFrame, cx, cy, cw, ch, 0, 0, workW, workH);
+      } else {
+        // Trigger clean background frame grab and keep sensitive frame safely blurred until ready
+        this.captureCleanFreezeFrameAsync(clip, freezeSec, cacheKey);
+        vcCtx.filter = 'blur(28px) brightness(0.45)';
+        rawDrawFn(vcCtx, 0, 0, workW, workH);
+        vcCtx.filter = 'none';
+      }
+      vcCtx.restore();
+      return this._vcCanvas;
+    }
+
+    // 2. Draw raw source frame onto scratch canvas
+    rawDrawFn(vcCtx, 0, 0, workW, workH);
+
+    // 3. Apply all active spatial overlays (patch, box_blur, sticker) in source-video space
+    for (const vc of activeVcs) {
+      if (vc.action === 'patch') {
+        const px = vc.x * workW;
+        const py = vc.y * workH;
+        const pw = Math.max(4, vc.w * workW);
+        const ph = Math.max(4, vc.h * workH);
+        const fill = vc.color === 'auto'
+          ? this.sampleBorderColor(vcCtx, workW, workH, px, py, pw, ph)
+          : (vc.color || '#FFFFFF');
+        const rad = Math.min(pw, ph) * clamp(Number(vc.radius ?? 0.12), 0, 0.5);
+        vcCtx.save();
+        vcCtx.fillStyle = fill;
+        vcCtx.beginPath();
+        vcCtx.roundRect(px, py, pw, ph, rad);
+        vcCtx.fill();
+        if (vc.text) {
+          const isDark = /^#0[0-5]|^rgb\(\s*[0-8]?\d\s*,/i.test(fill);
+          vcCtx.fillStyle = vc.text_color || (isDark ? '#FFFFFF' : '#111111');
+          const fs = Math.max(12, Math.min(ph * 0.55, pw / Math.max(1, vc.text.length * 0.62)));
+          vcCtx.font = `900 ${Math.round(fs)}px Impact, "Arial Black", sans-serif`;
+          vcCtx.textAlign = 'center';
+          vcCtx.textBaseline = 'middle';
+          vcCtx.fillText(vc.text, px + pw / 2, py + ph / 2);
+        }
+        vcCtx.restore();
+      } else if (vc.action === 'box_blur') {
+        const bx = Math.max(0, Math.round(vc.x * workW));
+        const by = Math.max(0, Math.round(vc.y * workH));
+        const bw = Math.min(workW - bx, Math.max(8, Math.round(vc.w * workW)));
+        const bh = Math.min(workH - by, Math.max(8, Math.round(vc.h * workH)));
+        vcCtx.save();
+        vcCtx.beginPath();
+        vcCtx.roundRect(bx, by, bw, bh, Math.min(bw, bh) * 0.08);
+        vcCtx.clip();
+        if (vc.mode === 'pixelate') {
+          const pw = Math.max(4, Math.round(bw / 12));
+          const ph = Math.max(4, Math.round(bh / 12));
+          if (!this._vcPixCanvas) this._vcPixCanvas = document.createElement('canvas');
+          this._vcPixCanvas.width = pw;
+          this._vcPixCanvas.height = ph;
+          const pCtx = this._vcPixCanvas.getContext('2d');
+          pCtx.imageSmoothingEnabled = true;
+          pCtx.clearRect(0, 0, pw, ph);
+          pCtx.drawImage(this._vcCanvas, bx, by, bw, bh, 0, 0, pw, ph);
+          vcCtx.imageSmoothingEnabled = false;
+          vcCtx.drawImage(this._vcPixCanvas, 0, 0, pw, ph, bx, by, bw, bh);
+        } else {
+          const blurPx = Math.max(4, Math.round((Number(vc.sigma) || 18) * (workW / 1280) * 0.85));
+          vcCtx.filter = `blur(${blurPx}px)`;
+          rawDrawFn(vcCtx, 0, 0, workW, workH);
+        }
+        vcCtx.restore();
+      } else if (vc.action === 'sticker') {
+        const sx = vc.x * workW;
+        const sy = vc.y * workH;
+        const sw = Math.max(12, vc.w * workW);
+        const sh = Math.max(12, vc.h * workH);
+        const img = this.getStickerImage(vc.asset);
+        vcCtx.save();
+        if (img) {
+          // Preserve native image aspect ratio (1:1 for emojis) centered inside [x, y, w, h] so stickers never stretch wide!
+          const natW = img.naturalWidth || 256;
+          const natH = img.naturalHeight || 256;
+          const fit = Math.min(sw / natW, sh / natH);
+          const drawW = Math.max(12, natW * fit);
+          const drawH = Math.max(12, natH * fit);
+          const drawX = sx + (sw - drawW) / 2;
+          const drawY = sy + (sh - drawH) / 2;
+          vcCtx.drawImage(img, drawX, drawY, drawW, drawH);
+        } else {
+          // Custom emoji or text fallback sticker (centered 1:1 square)
+          const side = Math.max(12, Math.min(sw, sh));
+          const drawX = sx + (sw - side) / 2;
+          const drawY = sy + (sh - side) / 2;
+          vcCtx.fillStyle = '#ffd60a';
+          vcCtx.strokeStyle = '#111111';
+          vcCtx.lineWidth = Math.max(3, Math.round(side * 0.06));
+          vcCtx.beginPath();
+          vcCtx.roundRect(drawX, drawY, side, side, side * 0.22);
+          vcCtx.fill();
+          vcCtx.stroke();
+          const label = BUILTIN_STICKER_SET.has(vc.asset) ? '🤬' : (vc.asset || '🤬');
+          const fs = Math.max(14, Math.round(side * 0.62));
+          vcCtx.font = `900 ${fs}px "Segoe UI Emoji", "Apple Color Emoji", Impact, sans-serif`;
+          vcCtx.fillStyle = '#111111';
+          vcCtx.textAlign = 'center';
+          vcCtx.textBaseline = 'middle';
+          vcCtx.fillText(label, drawX + side / 2, drawY + side / 2);
+        }
+        vcCtx.restore();
+      }
+    }
+
+    // 4. Apply zoom_crop last (crops zoomed safe focus window out of source space, pushing banned edge off-screen!)
+    const activeZoom = activeVcs.find((vc) => vc.action === 'zoom_crop');
+    if (activeZoom) {
+      const z = clamp(Number(activeZoom.zoom) || 1.32, 1.05, 3.0);
+      const cw = workW / z;
+      const ch = workH / z;
+      const cx = clamp((activeZoom.focus_x ?? 0.5) * workW - cw / 2, 0, workW - cw);
+      const cy = clamp((activeZoom.focus_y ?? 0.5) * workH - ch / 2, 0, workH - ch);
+      if (!this._vcZoomCanvas) this._vcZoomCanvas = document.createElement('canvas');
+      if (this._vcZoomCanvas.width !== workW || this._vcZoomCanvas.height !== workH) {
+        this._vcZoomCanvas.width = workW;
+        this._vcZoomCanvas.height = workH;
+      }
+      const zCtx = this._vcZoomCanvas.getContext('2d');
+      zCtx.clearRect(0, 0, workW, workH);
+      zCtx.drawImage(this._vcCanvas, cx, cy, cw, ch, 0, 0, workW, workH);
+      vcCtx.restore();
+      return this._vcZoomCanvas;
+    }
+
+    vcCtx.restore();
+    return this._vcCanvas;
+  }
+
+  syncBeepAudio(t, playing) {
+    const beeps = store.project.beepRanges || [];
+    const shouldBeep = Boolean(
+      playing &&
+      !store.masterMuted &&
+      !this.isExporting &&
+      beeps.some((b) => b && b.enabled !== false && t >= Number(b.start) && t <= Number(b.end))
+    );
+    if (shouldBeep) {
+      try {
+        if (!this._beepCtx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          this._beepCtx = new AudioCtx();
+          this._beepOsc = this._beepCtx.createOscillator();
+          this._beepGain = this._beepCtx.createGain();
+          this._beepOsc.type = 'sine';
+          this._beepOsc.frequency.value = 1000;
+          this._beepGain.gain.setValueAtTime(0.0001, this._beepCtx.currentTime);
+          this._beepOsc.connect(this._beepGain).connect(this._beepCtx.destination);
+          this._beepOsc.start();
+        }
+        if (this._beepCtx.state === 'suspended') {
+          this._beepCtx.resume().catch(() => {});
+        }
+        if (!this._beepActive) {
+          const vol = clamp(Number(store.project.censorConfig?.beepVolume ?? 0.4), 0.05, 1.0);
+          const now = this._beepCtx.currentTime;
+          this._beepGain.gain.cancelScheduledValues(now);
+          this._beepGain.gain.setTargetAtTime(vol, now, 0.008);
+          this._beepActive = true;
+        }
+      } catch { /* ignore Web Audio errors */ }
+    } else if (this._beepActive && this._beepCtx && this._beepGain) {
+      try {
+        const now = this._beepCtx.currentTime;
+        this._beepGain.gain.cancelScheduledValues(now);
+        this._beepGain.gain.setTargetAtTime(0.0001, now, 0.008);
+      } catch { /* ignore */ }
+      this._beepActive = false;
+    }
   }
 
   getCanvasDimensions(hd = false) {
@@ -128,6 +501,7 @@ export class VideoEngine {
       this.rafId = null;
     }
     this.pauseAllMedia();
+    this.syncBeepAudio(store.currentTime, false);
     store.emit('playback');
     this.renderCurrentFrame();
   }
@@ -224,9 +598,14 @@ export class VideoEngine {
       const inMuteRange =
         Array.isArray(clip.muteRanges) &&
         clip.muteRanges.some(([ms, me]) => targetSrcTime >= ms && targetSrcTime <= me);
+      const inBeepRange = (store.project.beepRanges || []).some(
+        (b) => b && b.enabled !== false && t >= Number(b.start) && t <= Number(b.end)
+      );
 
-      video.muted = Boolean(store.masterMuted || clip.muted || inMuteRange || !inRange);
-      video.volume = clamp(clip.volume ?? 1, 0, 1);
+      // Use zero-latency volume ducking for beep/mute ranges instead of toggling video.muted,
+      // which avoids Chrome's 200-400ms audio pipeline dropout after unmuting!
+      video.muted = Boolean(store.masterMuted || clip.muted || !inRange);
+      video.volume = (inMuteRange || inBeepRange) ? 0 : clamp(clip.volume ?? 1, 0, 1);
       video.playbackRate = clamp(clip.speed || 1, 0.25, 4);
 
       if (playing && inRange) {
@@ -278,6 +657,8 @@ export class VideoEngine {
         audio.pause();
       }
     }
+
+    this.syncBeepAudio(t, playing);
   }
 
   renderCurrentFrame() {
@@ -361,11 +742,29 @@ export class VideoEngine {
     const srcH = sampleOverride ? sampleOverride.displayHeight : (entry.kind === 'video' ? el.videoHeight : el.naturalHeight);
     if (!srcW || !srcH) return;
 
-    const drawSource = (dx, dy, dw, dh) => {
+    const rawDrawSource = (targetCtx, dx, dy, dw, dh) => {
       if (sampleOverride) {
-        sampleOverride.draw(ctx, dx, dy, dw, dh);
+        sampleOverride.draw(targetCtx, dx, dy, dw, dh);
       } else {
-        ctx.drawImage(el, dx, dy, dw, dh);
+        targetCtx.drawImage(el, dx, dy, dw, dh);
+      }
+    };
+
+    const censoredCanvas = this.composeVisualCensoredFrame(
+      clip,
+      localTime,
+      srcW,
+      srcH,
+      rawDrawSource,
+      sampleOverride,
+      el
+    );
+
+    const drawSource = (dx, dy, dw, dh) => {
+      if (censoredCanvas) {
+        ctx.drawImage(censoredCanvas, dx, dy, dw, dh);
+      } else {
+        rawDrawSource(ctx, dx, dy, dw, dh);
       }
     };
 
@@ -595,7 +994,8 @@ export class VideoEngine {
       const isCcGoldBold = tStyle === 'cc_gold_bold';
       const isCcLemonStroke = tStyle === 'cc_lemon_stroke';
       const isCcMintItalic = tStyle === 'cc_mint_italic';
-      const isItalicTitle = isCcRedGlow || isCcMintItalic;
+      const isVtStyle = tStyle.startsWith('vt_');
+      const isItalicTitle = isCcRedGlow || isCcMintItalic || tStyle === 'vt_lime_aqua';
       const isBlackStroke =
         tStyle === 'white_black_stroke' ||
         isTallWhite ||
@@ -615,6 +1015,10 @@ export class VideoEngine {
       const topHeaderY = bottomHeaderY - Math.round(Math.max(baseSize1, baseSize2) * 0.96);
 
       const renderStyledTitleLine = (rawLine, x, y, sz, isBottomLine) => {
+        if (isVtStyle) {
+          this.drawViralNeonText(ctx, tStyle, rawLine.replace(/\*/g, ''), x, y, sz, { isBottomLine, isActive: true });
+          return;
+        }
         if (isYellow3D) {
           const d = Math.max(3, Math.round(sz * 0.075));
           ctx.shadowBlur = 0;
@@ -883,6 +1287,127 @@ export class VideoEngine {
     return c.toDataURL('image/png');
   }
 
+  // Shared renderer for the 8 Viral Neon / Glow Typography presets (Titles, Text Overlays & Subtitles)
+  drawViralNeonText(ctx, style, text, cx, cy, sz, { isBottomLine = false, isActive = true } = {}) {
+    const clean = String(text || '');
+    if (!clean) return;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    const w = Math.max(20, ctx.measureText(clean).width);
+    const makeVertGrad = (stops) => {
+      const g = ctx.createLinearGradient(cx, cy - sz * 0.55, cx, cy + sz * 0.55);
+      stops.forEach(([pos, col]) => g.addColorStop(pos, col));
+      return g;
+    };
+    const makeHorizGrad = (stops) => {
+      const g = ctx.createLinearGradient(cx - w / 2, cy, cx + w / 2, cy);
+      stops.forEach(([pos, col]) => g.addColorStop(pos, col));
+      return g;
+    };
+
+    if (style === 'vt_crimson_pill') {
+      if (isBottomLine || isActive) {
+        const padX = Math.round(sz * 0.34);
+        const padY = Math.round(sz * 0.18);
+        const pw = w + padX * 2;
+        const ph = sz * 1.12 + padY;
+        const pGrad = ctx.createLinearGradient(cx - pw / 2, cy, cx + pw / 2, cy);
+        pGrad.addColorStop(0, 'rgba(235, 38, 56, 0.94)');
+        pGrad.addColorStop(1, 'rgba(185, 22, 42, 0.94)');
+        ctx.save();
+        ctx.shadowColor = '#ff2a40';
+        ctx.shadowBlur = Math.max(14, Math.round(sz * 0.36));
+        ctx.fillStyle = pGrad;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = Math.max(2.5, Math.round(sz * 0.055));
+        ctx.beginPath();
+        ctx.roundRect(cx - pw / 2, cy - ph / 2, pw, ph, Math.round(ph * 0.24));
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = 'rgba(0,0,0,0.45)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(clean, cx, cy + 1);
+      } else {
+        ctx.lineWidth = Math.max(5, Math.round(sz * 0.14));
+        ctx.strokeStyle = '#240407';
+        ctx.shadowColor = '#ff1e38';
+        ctx.shadowBlur = Math.max(16, Math.round(sz * 0.38));
+        ctx.strokeText(clean, cx, cy);
+        ctx.fillStyle = makeVertGrad([[0, '#ff6b78'], [0.5, '#ff1f36'], [1, '#b80a1c']]);
+        ctx.fillText(clean, cx, cy);
+      }
+      ctx.restore();
+      return;
+    }
+
+    let fill = '#ffffff';
+    let stroke = '#050814';
+    let strokeW = Math.max(5, Math.round(sz * 0.14));
+    let glowColor = '#00b4ff';
+    let glowBlur = Math.max(16, Math.round(sz * 0.38));
+
+    if (style === 'vt_electric_cyan') {
+      fill = isActive
+        ? makeVertGrad([[0, '#d8fcff'], [0.45, '#38e8ff'], [1, '#1a75ff']])
+        : '#d6f4ff';
+      stroke = '#041a40';
+      glowColor = '#00b4ff';
+    } else if (style === 'vt_hot_pink_mint') {
+      if (isBottomLine || isActive) {
+        fill = makeVertGrad([[0, '#a7ffdc'], [0.5, '#2ef5a0'], [1, '#08b874']]);
+        stroke = '#04261a';
+        glowColor = '#2ef5a0';
+      } else {
+        fill = makeVertGrad([[0, '#ff9ec8'], [0.5, '#ff3385'], [1, '#d60d63']]);
+        stroke = '#2b0416';
+        glowColor = '#ff2a85';
+      }
+    } else if (style === 'vt_gold_luxury') {
+      fill = isActive
+        ? makeVertGrad([[0, '#fff7ba'], [0.45, '#ffd42e'], [1, '#cc7a00']])
+        : '#f7e6b0';
+      stroke = '#1f1200';
+      glowColor = '#ffb700';
+    } else if (style === 'vt_magenta_velvet') {
+      fill = makeHorizGrad([[0, '#ede9fe'], [0.52, '#f59eff'], [1, '#e84ce8']]);
+      stroke = '#1e0624';
+      glowColor = '#e879f9';
+    } else if (style === 'vt_ice_crimson') {
+      if (isBottomLine || isActive) {
+        fill = makeVertGrad([[0, '#ff7588'], [0.5, '#ff2640'], [1, '#c40c24']]);
+        stroke = '#240308';
+        glowColor = '#ff2942';
+      } else {
+        fill = makeVertGrad([[0, '#f0fdff'], [0.5, '#a8f0ff'], [1, '#4cd3f5']]);
+        stroke = '#061a24';
+        glowColor = '#38bdf8';
+      }
+    } else if (style === 'vt_emerald_nature') {
+      fill = makeVertGrad([[0, '#e2ffe0'], [0.45, '#4ade80'], [1, '#0f7a38']]);
+      stroke = '#052e16';
+      glowColor = '#22c55e';
+    } else if (style === 'vt_lime_aqua') {
+      fill = makeHorizGrad([[0, '#d9ff2e'], [0.5, '#66ff99'], [1, '#38f2ff']]);
+      stroke = '#041f1a';
+      glowColor = '#22d3ee';
+    }
+
+    // Pass 1: Vibrant neon outer aura + crisp rim stroke
+    ctx.lineWidth = strokeW;
+    ctx.strokeStyle = stroke;
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = glowBlur;
+    ctx.strokeText(clean, cx, cy);
+
+    // Pass 2: Crisp gradient core with subtle inner glow
+    ctx.shadowBlur = Math.max(6, Math.round(glowBlur * 0.45));
+    ctx.fillStyle = fill;
+    ctx.fillText(clean, cx, cy);
+    ctx.restore();
+  }
+
   drawTextOverlays(ctx, width, height, t, viewport = null) {
     for (const tc of store.project.textClips) {
       if (t < tc.start || t > tc.start + tc.duration) continue;
@@ -906,6 +1431,7 @@ export class VideoEngine {
       }
 
       const style = tc.style || 'capcut_bold';
+      const isVtStyle = style.startsWith('vt_');
       const isSub =
         tc.isSubtitle ||
         style === 'viral_red' ||
@@ -913,7 +1439,17 @@ export class VideoEngine {
         style === 'capcut_box' ||
         style === 'capcut_yellow' ||
         style === 'capcut_karaoke' ||
-        style.startsWith('cc_');
+        style.startsWith('cc_') ||
+        isVtStyle;
+
+      const rawWordList = String(tc.text || '').trim().split(/\s+/).filter(Boolean);
+      const isSingleWordSub = Boolean(tc.isSubtitle && rawWordList.length === 1);
+      // Punchy 1-word TikTok pop-in bounce (118% -> 100% over first 90ms)
+      if (isSingleWordSub && local < 0.11) {
+        const popP = clamp(local / 0.095, 0, 1);
+        scale = 1.18 - 0.18 * easeOutCubic(popP);
+        alpha = Math.min(1, 0.72 + popP * 0.28);
+      }
 
       const inTemplateBox = Boolean(viewport?.enabled);
       const boxX = inTemplateBox ? viewport.x : 0;
@@ -926,9 +1462,10 @@ export class VideoEngine {
         if (style === 'minimal') return `600 ${Math.round(sz * 0.85)}px "Segoe UI", sans-serif`;
         if (style === 'viral_red') return `900 ${Math.round(sz * 1.06)}px Impact, "Arial Black", "Segoe UI", sans-serif`;
         if (style === 'cc_red_glow') return `italic 900 ${Math.round(sz * 1.08)}px "Anton", Impact, "Arial Black", sans-serif`;
-        if (style === 'cc_cyan_hi') return `900 ${Math.round(sz * 1.08)}px "Anton", "Bebas Neue", Impact, sans-serif`;
+        if (style === 'cc_cyan_hi' || style === 'vt_ice_crimson') return `900 ${Math.round(sz * 1.08)}px "Anton", "Bebas Neue", Impact, sans-serif`;
         if (style === 'cc_yellow_hi' || style === 'cc_green_hi') return `900 ${Math.round(sz * 1.02)}px "Montserrat", "Arial Black", Impact, sans-serif`;
-        if (style === 'cc_mint_italic') return `italic 900 ${Math.round(sz * 1.04)}px "Montserrat", "Arial Black", Impact, sans-serif`;
+        if (style === 'cc_mint_italic' || style === 'vt_lime_aqua') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
+        if (isVtStyle) return `900 ${Math.round(sz * 1.04)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
         if (style === 'cc_white_stroke' || style === 'cc_gold_bold' || style === 'cc_lemon_stroke') {
           return `900 ${Math.round(sz * 1.0)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
         }
@@ -941,32 +1478,33 @@ export class VideoEngine {
         style === 'cc_cyan_hi' ||
         style === 'cc_yellow_hi' ||
         style === 'cc_green_hi' ||
-        style === 'cc_mint_italic';
+        style === 'cc_mint_italic' ||
+        isVtStyle;
       const renderText = wantsUpper ? String(tc.text || '').toUpperCase() : String(tc.text || '');
-      const maxTextWidth = inTemplateBox ? boxW * 0.92 : width * 0.88;
-      let fontSize = Math.round(Math.min(boxW, boxH) * (isSub ? (inTemplateBox ? 0.072 : 0.056) : 0.072));
+      // Always keep horizontal subtitle width cleanly inside the video width (90% max) for aesthetics
+      const maxTextWidth = width * 0.90;
+      const userFontScale = clamp(Number(tc.fontScale) || 1, 0.45, 2.2);
+      const singleWordBoost = isSingleWordSub ? 1.24 : 1;
+      let baseFontSize = Math.round(Math.min(boxW, boxH) * (isSub ? (inTemplateBox ? 0.072 : 0.056) : 0.072));
       if (inTemplateBox && isSub) {
-        // Match reference 4:3 subtitle proportion (~5.4% of 4:3 width = ~39px on 720px)
-        fontSize = Math.round(boxW * 0.054);
+        // Match reference 4:3 subtitle proportion (~5.4% of width = ~39px on 720px)
+        baseFontSize = Math.round(width * 0.054);
       }
+      let fontSize = Math.max(12, Math.round(baseFontSize * userFontScale * singleWordBoost));
 
       ctx.save();
-      if (inTemplateBox && isSub) {
-        // Guarantee subtitles NEVER bleed outside the 4:3 video frame
-        ctx.beginPath();
-        ctx.rect(boxX, boxY, boxW, boxH);
-        ctx.clip();
-      }
+      // Do NOT clip subtitles inside the 4:3 box so X/Y & fontScale can extend freely above/below the 4:3 frame!
+      // Horizontal width is enforced below by maxTextWidth + centerX clamping inside [0, width].
 
       ctx.font = buildFont(fontSize);
       const singleLineText = renderText.replace(/\s+/g, ' ').trim();
       const singleLineW = ctx.measureText(singleLineText).width;
-      const minOneLineSize = Math.max(16, Math.round(boxW * 0.036));
-      const minTwoLineSize = Math.max(14, Math.round(boxW * 0.028));
+      const minOneLineSize = Math.max(12, Math.round(width * 0.024));
+      const minTwoLineSize = Math.max(12, Math.round(width * 0.020));
 
       let lines;
-      if (isSub && !renderText.includes('\n') && singleLineW <= maxTextWidth * 1.52) {
-        // Auto-fit short/medium subtitles cleanly onto 1 single line (just like reference 4:3 shorts!)
+      if (isSub && !renderText.includes('\n') && singleLineW <= maxTextWidth * 1.38 && userFontScale <= 1.25) {
+        // Auto-fit short/medium subtitles cleanly onto 1 single line when at normal scale
         if (singleLineW > maxTextWidth) {
           const fitted = Math.max(minOneLineSize, Math.floor(fontSize * (maxTextWidth / singleLineW)));
           fontSize = fitted;
@@ -977,23 +1515,26 @@ export class VideoEngine {
         lines = this.wrapTextLines(ctx, renderText, maxTextWidth);
       }
 
-      // Strictly keep subtitles to at most 2 lines — never overflow into 3+ lines!
+      // Keep subtitles aesthetically clean (max 2-3 lines when enlarged) and NEVER wider than maxTextWidth!
       if (isSub) {
-        while (lines.length > 2 && fontSize > minTwoLineSize) {
+        const maxLines = userFontScale > 1.35 ? 3 : 2;
+        while (lines.length > maxLines && fontSize > minTwoLineSize) {
           fontSize = Math.max(minTwoLineSize, fontSize - 2);
           ctx.font = buildFont(fontSize);
           lines = this.wrapTextLines(ctx, renderText, maxTextWidth);
         }
-        // If still > 2 lines even at min font, rebalance cleanly into 2 balanced lines & fit width
-        if (lines.length > 2) {
+        if (lines.length > maxLines) {
           const words = singleLineText.split(/\s+/).filter(Boolean);
-          const mid = Math.ceil(words.length / 2);
-          lines = [words.slice(0, mid).join(' '), words.slice(mid).join(' ')].filter(Boolean);
-          const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
-          if (widest > maxTextWidth && widest > 0) {
-            fontSize = Math.max(12, Math.floor(fontSize * (maxTextWidth / widest)));
-            ctx.font = buildFont(fontSize);
+          const perLine = Math.ceil(words.length / maxLines);
+          lines = [];
+          for (let li = 0; li < words.length; li += perLine) {
+            lines.push(words.slice(li, li + perLine).join(' '));
           }
+        }
+        const widest = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
+        if (widest > maxTextWidth) {
+          fontSize = Math.max(12, Math.floor(fontSize * (maxTextWidth / widest)));
+          ctx.font = buildFont(fontSize);
         }
       }
 
@@ -1002,21 +1543,26 @@ export class VideoEngine {
       const strokePad = Math.ceil(fontSize * 0.18);
       const boxPadY = (style === 'capcut_box' || style === 'subtitle') ? Math.round(fontSize * 0.34) : strokePad;
       const halfBlockH = halfSpan + fontSize * 0.56 + boxPadY;
+      const widestLineFinal = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
+      const halfBlockW = widestLineFinal / 2 + strokePad;
 
-      // Free positioning: tc.posX / tc.posY (0..1 inside the video frame) can place subtitles/text anywhere.
+      // Free positioning: tc.posX / tc.posY (0..1 across FULL 9:16 canvas height & width — NOT trapped in 4:3 box!).
+      // Horizontal centerX is always clamped by halfBlockW so subtitle text NEVER clips outside the video's horizontal edges.
       const hasFreePos = Number.isFinite(Number(tc.posX)) && Number.isFinite(Number(tc.posY)) &&
         tc.posX !== null && tc.posY !== null;
-      let centerX = boxX + boxW / 2;
+      const safeMarginX = Math.max(12, Math.round(width * 0.04));
+      const minCenterX = Math.min(width / 2, safeMarginX + halfBlockW);
+      const maxCenterX = Math.max(width / 2, width - safeMarginX - halfBlockW);
+      let centerX = width / 2;
       let yPos;
       if (hasFreePos) {
         const fx = clamp(Number(tc.posX), 0, 1);
         const fy = clamp(Number(tc.posY), 0, 1);
-        centerX = boxX + boxW * fx;
-        yPos = boxY + boxH * fy;
-        const padX = Math.min(boxW * 0.03, 14);
-        const padY = Math.min(boxH * 0.025, 16);
-        centerX = clamp(centerX, boxX + padX, boxX + boxW - padX);
-        yPos = clamp(yPos, boxY + Math.min(halfBlockH, boxH * 0.5) + padY * 0.25, boxY + boxH - Math.min(halfBlockH, boxH * 0.5) - padY * 0.25);
+        centerX = clamp(width * fx, minCenterX, maxCenterX);
+        const padY = Math.max(10, Math.round(height * 0.015));
+        const minY = Math.min(height / 2, halfBlockH + padY);
+        const maxY = Math.max(height / 2, height - halfBlockH - padY);
+        yPos = clamp(height * fy, minY, maxY);
       } else if (inTemplateBox) {
         const edgeMargin = Math.max(8, Math.round(boxH * 0.032));
         if (tc.position === 'top') {
@@ -1067,7 +1613,49 @@ export class VideoEngine {
         return Math.min(wordCount - 1, Math.floor(progress * wordCount));
       };
 
-      if (style === 'viral_red' || style === 'cc_cyan_hi' || style === 'cc_yellow_hi' || style === 'cc_green_hi') {
+      if (isVtStyle) {
+        // 8 Viral Neon / Glow Typography Presets (both 1-word punch AND multi-word active highlight!)
+        const allWords = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
+        const multiHighlight = allWords.length > 1 && (
+          style === 'vt_crimson_pill' ||
+          style === 'vt_hot_pink_mint' ||
+          style === 'vt_ice_crimson' ||
+          style === 'vt_electric_cyan'
+        );
+        if (multiHighlight) {
+          const activeIdx = computeActiveWordIdx(allWords.length);
+          let globalIdx = 0;
+          const spaceW = ctx.measureText(' ').width;
+          lines.forEach((line, lineIdx) => {
+            const ly = startY + lineIdx * lineHeight;
+            const words = line.split(/\s+/).filter(Boolean);
+            const widths = words.map((w) => ctx.measureText(w).width);
+            const totalW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, words.length - 1);
+            let cursorX = -totalW / 2;
+            words.forEach((word, wi) => {
+              const w = widths[wi];
+              const cx = cursorX + w / 2;
+              const isAct = globalIdx === activeIdx;
+              ctx.save();
+              if (isAct) {
+                ctx.translate(cx, ly);
+                ctx.scale(1.07, 1.07);
+                this.drawViralNeonText(ctx, style, word, 0, 0, fontSize, { isActive: true, isBottomLine: false });
+              } else {
+                this.drawViralNeonText(ctx, style, word, cx, ly, fontSize, { isActive: false, isBottomLine: false });
+              }
+              ctx.restore();
+              cursorX += w + spaceW;
+              globalIdx += 1;
+            });
+          });
+        } else {
+          lines.forEach((line, idx) => {
+            const ly = startY + idx * lineHeight;
+            this.drawViralNeonText(ctx, style, line, 0, ly, fontSize, { isActive: true, isBottomLine: idx > 0 });
+          });
+        }
+      } else if (style === 'viral_red' || style === 'cc_cyan_hi' || style === 'cc_yellow_hi' || style === 'cc_green_hi') {
         // Active-word highlight styles: Viral Red, CapCut Cyan, CapCut Yellow, CapCut Neon Green!
         const activeColor =
           style === 'cc_cyan_hi'
@@ -1288,6 +1876,12 @@ export class VideoEngine {
       if (cur.clip.speed !== 1) hudTags.push(`${cur.clip.speed}x`);
       if (cur.clip.effect !== 'none') hudTags.push(`FX: ${cur.clip.effect}`);
       if (cur.clip.filter !== 'none') hudTags.push(`Màu: ${cur.clip.filter}`);
+      const activeVcTags = this.getActiveVisualCensors(cur.clip, localTime);
+      if (activeVcTags.length > 0) {
+        const iconMap = { zoom_crop: '🔍 Zoom', patch: '⬜ Patch', sticker: '🤬 Sticker', box_blur: '🌫️ Blur', freeze_zoom: '🧊 Freeze' };
+        const uniq = [...new Set(activeVcTags.map((v) => iconMap[v.action] || v.action))];
+        hudTags.push(uniq.join(' + '));
+      }
 
       // Full-frame frosted dark blur backdrop behind Top Title & Bottom Part when blur_bg (or template.outerBlur) is active (matching Reference Image 1!)
       const activeFit = cur.clip.fitMode || store.project.globalFitMode || 'cover';
