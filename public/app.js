@@ -4008,8 +4008,27 @@ function bindTemplateControls() {
     if (!preset?.template) return;
     store.pushUndo();
     activeTemplatePresetId = preset.id || '';
-    store.project.template = { ...createDefaultTemplate(), ...structuredClone(preset.template) };
-    store.project.aspectRatio = '9:16';
+    const mergedTpl = { ...createDefaultTemplate(), ...structuredClone(preset.template) };
+    // Clamp numeric geometry safely
+    for (const k of ['titleTopX', 'titleTopY', 'titleBottomX', 'titleBottomY']) {
+      if (mergedTpl[k] !== null && mergedTpl[k] !== undefined && Number.isFinite(Number(mergedTpl[k]))) {
+        mergedTpl[k] = Math.max(0.03, Math.min(0.97, Number(mergedTpl[k])));
+      } else {
+        mergedTpl[k] = null;
+      }
+    }
+    mergedTpl.titleScale = Math.max(0.65, Math.min(1.4, Number(mergedTpl.titleScale) || 1));
+    mergedTpl.boxOffsetY = Math.max(-100, Math.min(100, Number(mergedTpl.boxOffsetY) || 0));
+    store.project.template = mergedTpl;
+
+    if (preset.aspectRatio && ASPECT_RATIOS[preset.aspectRatio]) {
+      store.project.aspectRatio = preset.aspectRatio;
+      document.querySelectorAll('.aspect-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.aspect === preset.aspectRatio);
+      });
+    } else {
+      store.project.aspectRatio = '9:16';
+    }
     if (preset.fitMode) {
       store.project.globalFitMode = preset.fitMode;
       for (const c of store.project.videoClips) c.fitMode = preset.fitMode;
@@ -4021,10 +4040,40 @@ function bindTemplateControls() {
       });
       applyStyleToAllSubtitles({ style: preset.subtitleStyle });
     }
+    const subLay = preset.subtitleLayout;
+    if (subLay && typeof subLay === 'object') {
+      const hasX = Number.isFinite(Number(subLay.posX));
+      const hasY = Number.isFinite(Number(subLay.posY));
+      const hasScale = Number.isFinite(Number(subLay.fontScale));
+      const targets = store.project.textClips.filter((t) => t.isSubtitle);
+      for (const tc of targets) {
+        if (hasX) tc.posX = Math.max(0.05, Math.min(0.95, Number(subLay.posX)));
+        if (hasY) tc.posY = Math.max(0.05, Math.min(0.95, Number(subLay.posY)));
+        if (hasScale) tc.fontScale = Math.max(0.5, Math.min(2.0, Number(subLay.fontScale)));
+      }
+      if (hasX && $('subPosX')) $('subPosX').value = String(Math.round(Math.max(0, Math.min(1, Number(subLay.posX))) * 100));
+      if (hasY && $('subPosY')) $('subPosY').value = String(Math.round(Math.max(0, Math.min(1, Number(subLay.posY))) * 100));
+      if (hasScale && $('subFontScale')) {
+        const pct = Math.round(Math.max(0.5, Math.min(2.0, Number(subLay.fontScale))) * 100);
+        $('subFontScale').value = String(pct);
+        if ($('subScaleValue')) $('subScaleValue').textContent = `${pct}%`;
+      }
+      syncSubtitlePosSliders();
+      if (subLay.chunkMode && ['1word', 'short', 'multi'].includes(subLay.chunkMode)) {
+        if ($('subChunkMode')) $('subChunkMode').value = subLay.chunkMode;
+        $('subChunkModePills')?.querySelectorAll('[data-submode]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.submode === subLay.chunkMode);
+        });
+        if (targets.length > 0) {
+          rechunkExistingSubtitles(subLay.chunkMode);
+        }
+      }
+    }
     store.emit('template');
     renderTemplatePresetList();
     schedulePersistActiveForm();
-    showToast(`Đã áp dụng Form "${preset.name}"!`, 'success');
+    const detail = preset._cloneSummary ? ` (${preset._cloneSummary})` : '';
+    showToast(`Đã áp dụng Form "${preset.name}"${detail}!`, 'success');
   }
 
   function renderTemplatePresetList() {
@@ -4120,8 +4169,15 @@ function bindTemplateControls() {
     const entry = {
       id: sameIdx !== -1 ? list[sameIdx].id : nextId('tpl'),
       name: cleanName,
+      aspectRatio: store.project.aspectRatio || '9:16',
       fitMode: store.project.globalFitMode,
       subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
+      subtitleLayout: {
+        posX: (Number($('subPosX')?.value) || 50) / 100,
+        posY: (Number($('subPosY')?.value) || 90) / 100,
+        fontScale: (Number($('subFontScale')?.value) || 100) / 100,
+        chunkMode: $('subChunkMode')?.value || 'multi'
+      },
       template: structuredClone(store.project.template)
     };
     if (sameIdx !== -1) {
@@ -4182,13 +4238,269 @@ function bindTemplateControls() {
     });
   }
 
-  // Offline smart fallback if user creates template by prompt/image without API key
-  function buildOfflineTemplateFromPrompt(rawText) {
-    const p = String(rawText || '').toLowerCase();
-    const tpl = structuredClone(store.project.template);
-    let fitMode = store.project.globalFitMode;
-    let subtitleStyle = $('subDefaultStyle')?.value || 'viral_red';
+  // Real pixel & geometry analyzer for uploaded reference template screenshots!
+  // Measures actual background bar color, 4:3 box bounds, outer blur, title/accent hex colors, white Part box, and aspect ratio.
+  function analyzeReferenceTemplateImage(dataUrl) {
+    return new Promise((resolve) => {
+      if (!dataUrl) return resolve(null);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || 720;
+          const natH = img.naturalHeight || 1280;
+          const aspect = natW / Math.max(1, natH);
+          const W = 180;
+          const H = Math.max(80, Math.min(360, Math.round(W / Math.max(0.4, Math.min(2.2, aspect)))));
+          const c = document.createElement('canvas');
+          c.width = W;
+          c.height = H;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, W, H);
+          const data = ctx.getImageData(0, 0, W, H).data;
 
+          const rgbToHex = (r, g, b) =>
+            `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+          const rgbToHsv = (r, g, b) => {
+            const rn = r / 255; const gn = g / 255; const bn = b / 255;
+            const mx = Math.max(rn, gn, bn); const mn = Math.min(rn, gn, bn);
+            const d = mx - mn;
+            let h = 0;
+            if (d > 0.001) {
+              if (mx === rn) h = ((gn - bn) / d) % 6;
+              else if (mx === gn) h = (bn - rn) / d + 2;
+              else h = (rn - gn) / d + 4;
+              h = (h * 60 + 360) % 360;
+            }
+            const s = mx === 0 ? 0 : d / mx;
+            return { h, s, v: mx };
+          };
+          const pxAt = (x, y) => {
+            const idx = (y * W + x) * 4;
+            return [data[idx], data[idx + 1], data[idx + 2]];
+          };
+
+          // 1. Sample left/right outer margins of top (0..10%) & bottom (90..100%) to measure real background bar color & uniformity
+          let bgR = 0; let bgG = 0; let bgB = 0; let bgCnt = 0;
+          const bgSamples = [];
+          const sampleStrip = (y0, y1) => {
+            for (let y = y0; y < y1; y++) {
+              for (const x of [2, 5, 8, W - 9, W - 6, W - 3]) {
+                const rgb = pxAt(x, y);
+                bgR += rgb[0]; bgG += rgb[1]; bgB += rgb[2]; bgCnt += 1;
+                bgSamples.push(rgb);
+              }
+            }
+          };
+          sampleStrip(0, Math.max(4, Math.floor(H * 0.08)));
+          sampleStrip(Math.min(H - 4, Math.floor(H * 0.92)), H);
+          const avgBg = [bgR / Math.max(1, bgCnt), bgG / Math.max(1, bgCnt), bgB / Math.max(1, bgCnt)];
+          const bgStd = Math.sqrt(
+            bgSamples.reduce((acc, p) => acc + ((p[0] - avgBg[0]) ** 2 + (p[1] - avgBg[1]) ** 2 + (p[2] - avgBg[2]) ** 2) / 3, 0) / Math.max(1, bgSamples.length)
+          );
+          const bgColor = rgbToHex(avgBg[0], avgBg[1], avgBg[2]);
+          const bgLum = (avgBg[0] * 0.299 + avgBg[1] * 0.587 + avgBg[2] * 0.114);
+
+          // 2. Compute per-row edge detail & distance from bgColor to locate the middle video box [boxTopRow .. boxBotRow]
+          const rowEdge = new Float32Array(H);
+          const rowNonBg = new Float32Array(H);
+          for (let y = 0; y < H; y++) {
+            let eSum = 0; let nbCnt = 0;
+            for (let x = 2; x < W - 2; x++) {
+              const p = pxAt(x, y);
+              const p2 = pxAt(x + 1, y);
+              eSum += (Math.abs(p[0] - p2[0]) + Math.abs(p[1] - p2[1]) + Math.abs(p[2] - p2[2])) / 3;
+              const dist = Math.abs(p[0] - avgBg[0]) + Math.abs(p[1] - avgBg[1]) + Math.abs(p[2] - avgBg[2]);
+              if (dist > 42) nbCnt += 1;
+            }
+            rowEdge[y] = eSum / (W - 4);
+            rowNonBg[y] = nbCnt / (W - 4);
+          }
+
+          const avgBand = (arr, f0, f1) => {
+            const a = Math.floor(H * f0); const b = Math.max(a + 1, Math.floor(H * f1));
+            let s = 0;
+            for (let i = a; i < b; i++) s += arr[i];
+            return s / (b - a);
+          };
+          const topEdge = avgBand(rowEdge, 0.01, 0.12);
+          const midEdge = avgBand(rowEdge, 0.35, 0.65);
+          const botEdge = avgBand(rowEdge, 0.88, 0.99);
+          const topNonBg = avgBand(rowNonBg, 0.01, 0.10);
+          const midNonBg = avgBand(rowNonBg, 0.35, 0.65);
+
+          // Solid letterbox bars vs blurred backdrop vs full-screen video
+          const isSolidBars = bgStd < 18 && topNonBg < 0.28 && midNonBg > 0.45;
+          const isBlurredBackdrop = !isSolidBars && midEdge > Math.max(5, topEdge * 1.85) && midEdge > Math.max(5, botEdge * 1.65);
+          const has43Frame = isSolidBars || isBlurredBackdrop;
+
+          // Estimate vertical box bounds if framed
+          let boxTopPct = 0.27;
+          let boxBotPct = 0.72;
+          if (isSolidBars) {
+            for (let y = Math.floor(H * 0.14); y < Math.floor(H * 0.48); y++) {
+              if (rowNonBg[y] > 0.55) { boxTopPct = y / H; break; }
+            }
+            for (let y = Math.floor(H * 0.86); y > Math.floor(H * 0.52); y--) {
+              if (rowNonBg[y] > 0.55) { boxBotPct = y / H; break; }
+            }
+          }
+          const boxCenterPct = (boxTopPct + boxBotPct) / 2;
+          const boxOffsetY = has43Frame ? Math.round(Math.max(-100, Math.min(100, (boxCenterPct - 0.49) / 0.25 * 100))) : 0;
+
+          // 3. Extract real foreground text & accent colors from top header zone (4% .. boxTopPct)
+          const hdrEndY = Math.max(Math.floor(H * 0.12), Math.floor(H * Math.min(0.30, boxTopPct)));
+          let vividBest = null;
+          let vividWeight = 0;
+          const hueBuckets = {};
+          let brightYRows = [];
+          for (let y = Math.floor(H * 0.04); y < hdrEndY; y++) {
+            let rowBright = 0;
+            for (let x = Math.floor(W * 0.08); x < Math.floor(W * 0.92); x++) {
+              const [r, g, b] = pxAt(x, y);
+              const distBg = Math.abs(r - avgBg[0]) + Math.abs(g - avgBg[1]) + Math.abs(b - avgBg[2]);
+              if (distBg < 65) continue;
+              const hsv = rgbToHsv(r, g, b);
+              if (hsv.v > 0.55) rowBright += 1;
+              if (hsv.s > 0.42 && hsv.v > 0.45) {
+                const hKey = Math.round(hsv.h / 20) * 20;
+                const bkt = (hueBuckets[hKey] = hueBuckets[hKey] || { r: 0, g: 0, b: 0, n: 0, ySum: 0 });
+                bkt.r += r; bkt.g += g; bkt.b += b; bkt.n += 1; bkt.ySum += y / H;
+                if (bkt.n > vividWeight) {
+                  vividWeight = bkt.n;
+                  vividBest = bkt;
+                }
+              }
+            }
+            if (rowBright > W * 0.08) brightYRows.push(y / H);
+          }
+
+          const accentHex = vividBest && vividBest.n >= 12
+            ? rgbToHex(vividBest.r / vividBest.n, vividBest.g / vividBest.n, vividBest.b / vividBest.n)
+            : '#ffffff';
+          const accentHsv = vividBest && vividBest.n >= 12
+            ? rgbToHsv(vividBest.r / vividBest.n, vividBest.g / vividBest.n, vividBest.b / vividBest.n)
+            : { h: 0, s: 0, v: 1 };
+
+          // Locate top & bottom title line Y coordinates from bright text bands
+          let titleTopY = null;
+          let titleBottomY = null;
+          if (brightYRows.length >= 2) {
+            const firstY = brightYRows[0];
+            const lastY = brightYRows[brightYRows.length - 1];
+            if (lastY - firstY > 0.055) {
+              titleTopY = Number((firstY + (lastY - firstY) * 0.25).toFixed(3));
+              titleBottomY = Number((firstY + (lastY - firstY) * 0.78).toFixed(3));
+            } else {
+              titleTopY = Number(((firstY + lastY) / 2).toFixed(3));
+            }
+          }
+
+          // 4. Detect bottom Part badge style (white_box vs underline vs pill) in 74%..92%
+          let whiteBoxPixels = 0; let botCheckTotal = 0; let coloredBarPixels = 0;
+          for (let y = Math.floor(H * 0.75); y < Math.floor(H * 0.90); y++) {
+            for (let x = Math.floor(W * 0.30); x < Math.floor(W * 0.70); x++) {
+              const [r, g, b] = pxAt(x, y);
+              botCheckTotal += 1;
+              if (r > 225 && g > 225 && b > 225) whiteBoxPixels += 1;
+              const hsv = rgbToHsv(r, g, b);
+              if (hsv.s > 0.5 && hsv.v > 0.45) coloredBarPixels += 1;
+            }
+          }
+          const whiteRatio = whiteBoxPixels / Math.max(1, botCheckTotal);
+          const colorBarRatio = coloredBarPixels / Math.max(1, botCheckTotal);
+          const detectedPartStyle = whiteRatio > 0.16 && bgLum < 160
+            ? 'white_box'
+            : (colorBarRatio > 0.015 ? 'underline' : 'pill_outline');
+
+          const aspectRatio = aspect < 0.7 ? '9:16' : aspect < 0.9 ? '4:5' : aspect < 1.15 ? '1:1' : aspect < 1.55 ? '4:3' : '16:9';
+
+          resolve({
+            aspectRatio,
+            bgColor,
+            bgIsDark: bgLum < 90,
+            has43Frame,
+            isSolidBars,
+            isBlurredBackdrop,
+            boxTopPct: Number(boxTopPct.toFixed(3)),
+            boxBotPct: Number(boxBotPct.toFixed(3)),
+            boxOffsetY,
+            titleTopY,
+            titleBottomY,
+            detectedAccentHex: accentHex,
+            detectedAccentHue: Math.round(accentHsv.h),
+            detectedAccentSat: Number(accentHsv.s.toFixed(2)),
+            detectedPartStyle
+          });
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+
+  // Smart pixel-driven + prompt-driven template builder (works even WITHOUT API key!)
+  function buildOfflineTemplateFromImageAndPrompt(rawText, metrics = null) {
+    const p = String(rawText || '').toLowerCase();
+    const tpl = structuredClone(createDefaultTemplate());
+    let aspectRatio = metrics?.aspectRatio || '9:16';
+    let fitMode = 'cover';
+    let subtitleStyle = $('subDefaultStyle')?.value || 'viral_red';
+    const subtitleLayout = { posX: 0.5, posY: 0.84, fontScale: 1.0, chunkMode: $('subChunkMode')?.value || 'multi' };
+    const tags = [];
+
+    if (metrics) {
+      tpl.enabled = Boolean(metrics.has43Frame);
+      tpl.bgColor = metrics.bgColor || '#09090b';
+      tpl.outerBlur = Boolean(metrics.isBlurredBackdrop);
+      tpl.boxOffsetY = metrics.boxOffsetY || 0;
+      if (metrics.titleTopY) tpl.titleTopY = metrics.titleTopY;
+      if (metrics.titleBottomY) tpl.titleBottomY = metrics.titleBottomY;
+      fitMode = metrics.isBlurredBackdrop ? 'blur_bg' : 'cover';
+      tpl.partStyle = metrics.detectedPartStyle || 'underline';
+      tpl.showPartUnderline = tpl.partStyle === 'underline';
+
+      // Map measured accent hue & saturation directly to the closest viral title + subtitle preset!
+      const hue = metrics.detectedAccentHue;
+      const sat = metrics.detectedAccentSat;
+      if (sat >= 0.42) {
+        tpl.accentColor = metrics.detectedAccentHex;
+        tpl.highlightColor = metrics.detectedAccentHex;
+        if (hue >= 340 || hue < 18) {
+          tpl.titleStyle = metrics.isBlurredBackdrop ? 'cc_red_glow' : 'viral_red_outline';
+          subtitleStyle = 'viral_red';
+        } else if (hue >= 18 && hue < 68) {
+          tpl.titleStyle = 'vt_gold_luxury';
+          subtitleStyle = 'vt_gold_luxury';
+        } else if (hue >= 68 && hue < 165) {
+          tpl.titleStyle = 'vt_emerald_nature';
+          subtitleStyle = 'vt_lime_aqua';
+        } else if (hue >= 165 && hue < 245) {
+          tpl.titleStyle = 'vt_electric_cyan';
+          subtitleStyle = 'vt_electric_cyan';
+        } else if (hue >= 245 && hue < 340) {
+          tpl.titleStyle = 'vt_hot_pink_mint';
+          subtitleStyle = 'vt_magenta_velvet';
+        }
+      } else {
+        tpl.titleStyle = 'white_black_stroke';
+        tpl.accentColor = '#ffffff';
+        tpl.highlightColor = '#ffe600';
+        subtitleStyle = 'cc_white_stroke';
+      }
+      if (metrics.has43Frame) {
+        subtitleLayout.posY = metrics.isSolidBars ? Math.min(0.92, metrics.boxBotPct + 0.08) : Math.max(0.60, metrics.boxBotPct - 0.06);
+      }
+      tags.push(metrics.has43Frame ? (metrics.isBlurredBackdrop ? '4:3 Mờ nền' : `4:3 Nền ${tpl.bgColor}`) : 'Full 9:16');
+      tags.push(`Màu ${tpl.accentColor}`);
+    }
+
+    // Apply explicit user text overrides on top
+    if (p.includes('full') || p.includes('không khung') || p.includes('tràn viền')) {
+      tpl.enabled = false;
+      fitMode = 'cover';
+    }
     if (p.includes('blur') || p.includes('mờ')) {
       fitMode = 'blur_bg';
       tpl.outerBlur = true;
@@ -4196,32 +4508,56 @@ function bindTemplateControls() {
       fitMode = 'contain';
       tpl.outerBlur = false;
     }
+    if (p.includes('1 chữ') || p.includes('1 tu') || p.includes('một chữ')) {
+      subtitleLayout.chunkMode = '1word';
+      subtitleLayout.fontScale = 1.2;
+    } else if (p.includes('2-3 chữ') || p.includes('ngắn')) {
+      subtitleLayout.chunkMode = 'short';
+    }
     if (p.includes('hộp trắng') || p.includes('white box') || p.includes('hình 1')) {
       tpl.partStyle = 'white_box';
+      tpl.showPartUnderline = false;
       tpl.titleStyle = 'white_black_stroke';
       tpl.accentColor = '#ffffff';
     } else if (p.includes('viên thuốc') || p.includes('pill') || p.includes('hình 2')) {
       tpl.partStyle = 'pill_outline';
-      tpl.titleStyle = 'white_black_stroke';
-      tpl.accentColor = '#ffffff';
+      tpl.showPartUnderline = false;
     } else if (p.includes('gạch chân') || p.includes('đỏ đen')) {
       tpl.partStyle = 'underline';
+      tpl.showPartUnderline = true;
       tpl.titleStyle = 'viral_red_outline';
       tpl.accentColor = '#f02229';
     }
-    if (p.includes('vàng') || p.includes('yellow')) {
-      tpl.highlightColor = '#ffe600';
-      subtitleStyle = 'capcut_yellow';
-    } else if (p.includes('xanh dương') || p.includes('cyan') || p.includes('xanh')) {
-      tpl.highlightColor = '#00e5ff';
-    } else if (p.includes('xanh lá') || p.includes('green')) {
-      tpl.highlightColor = '#22c55e';
+    if (p.includes('neon') && (p.includes('xanh') || p.includes('cyan'))) {
+      tpl.titleStyle = 'vt_electric_cyan';
+      subtitleStyle = 'vt_electric_cyan';
+    } else if (p.includes('vàng') || p.includes('gold') || p.includes('yellow')) {
+      tpl.highlightColor = '#ffd42e';
+      tpl.titleStyle = p.includes('3d') ? 'yellow_red_3d' : 'vt_gold_luxury';
+      subtitleStyle = 'vt_gold_luxury';
+    } else if (p.includes('hồng') || p.includes('pink')) {
+      tpl.titleStyle = 'vt_hot_pink_mint';
+      subtitleStyle = 'vt_hot_pink_mint';
     } else if (p.includes('tím') || p.includes('purple')) {
-      tpl.highlightColor = '#c084fc';
+      tpl.titleStyle = 'vt_magenta_velvet';
+      subtitleStyle = 'vt_magenta_velvet';
+    } else if (p.includes('xanh lá') || p.includes('green')) {
+      tpl.titleStyle = 'vt_emerald_nature';
+      subtitleStyle = 'vt_emerald_nature';
     } else if (p.includes('đỏ') || p.includes('red')) {
       tpl.highlightColor = '#f02229';
+      if (p.includes('pill')) { tpl.titleStyle = 'vt_crimson_pill'; subtitleStyle = 'vt_crimson_pill'; }
     }
-    return { name: 'Template Tự Động', fitMode, subtitleStyle, template: tpl };
+
+    return {
+      name: metrics ? '📷 Template từ Ảnh Mẫu' : '✨ Template Tự Động',
+      aspectRatio,
+      fitMode,
+      subtitleStyle,
+      subtitleLayout,
+      template: tpl,
+      _cloneSummary: tags.join(' • ')
+    };
   }
 
   $('btnAutoTemplate')?.addEventListener('click', async () => {
@@ -4234,35 +4570,57 @@ function bindTemplateControls() {
     const lbl = btn.querySelector('.btn-ai-label');
     const sp = btn.querySelector('.spinner');
     btn.disabled = true;
-    if (lbl) lbl.textContent = 'Đang tạo...';
+    if (lbl) lbl.textContent = 'Đang phân tích ảnh...';
     sp?.classList.remove('hidden');
 
     try {
+      // Stage 1: Always run real Canvas pixel & geometry analyzer on the reference image!
+      const imageMetrics = pendingSampleImage?.dataUrl
+        ? await analyzeReferenceTemplateImage(pendingSampleImage.dataUrl)
+        : null;
+
       let preset;
       if (store.apiConfig.apiKey || store.serverCapabilities?.serverHasApiKey) {
+        if (lbl) lbl.textContent = 'AI Vision đang nhân bản mẫu...';
         const res = await fetch('/api/ai/template', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             apiKey: store.apiConfig.apiKey,
             provider: store.apiConfig.provider,
+            model: store.apiConfig.model,
             baseUrl: store.apiConfig.baseUrl,
             imageBase64: pendingSampleImage?.base64 || '',
             imageMime: pendingSampleImage?.mime || 'image/jpeg',
+            imageMetrics,
             prompt: promptTxt
           })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Lỗi tạo Template (${res.status})`);
+        const subLay = data.subtitleLayout && typeof data.subtitleLayout === 'object' ? data.subtitleLayout : null;
+        const sumParts = [
+          data.template?.enabled === false ? 'Full 9:16' : `Khung 4:3 (${data.template?.bgColor || '#000'})`,
+          data.template?.titleFont ? `Font ${data.template.titleFont}` : '',
+          data.template?.titleStyle ? `Title ${data.template.titleStyle}` : '',
+          data.subtitleStyle ? `Sub ${data.subtitleStyle}` : '',
+          subLay?.chunkMode === '1word' ? 'Sub 1 chữ' : ''
+        ].filter(Boolean);
         preset = {
           id: nextId('tpl'),
-          name: `🤖 ${data.name || 'Template AI'}`,
-          fitMode: data.fitMode || 'blur_bg',
+          name: `🤖 ${data.name || 'Template AI Sát Mẫu'}`,
+          aspectRatio: data.aspectRatio || imageMetrics?.aspectRatio || '9:16',
+          fitMode: data.fitMode || (imageMetrics?.isBlurredBackdrop ? 'blur_bg' : 'cover'),
           subtitleStyle: data.subtitleStyle || 'viral_red',
-          template: data.template
+          subtitleLayout: subLay,
+          template: data.template,
+          _cloneSummary: sumParts.join(' • ')
         };
       } else {
-        preset = { id: nextId('tpl'), ...buildOfflineTemplateFromPrompt(promptTxt) };
+        preset = {
+          id: nextId('tpl'),
+          ...buildOfflineTemplateFromImageAndPrompt(promptTxt, imageMetrics)
+        };
       }
 
       applyTemplatePreset(preset);

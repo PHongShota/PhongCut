@@ -1210,51 +1210,88 @@ async function handleApi(req, res, pathname, url) {
     }
 
     if (pathname === '/api/ai/template') {
-      const { imageBase64 = '', imageMime = 'image/jpeg', prompt: tplPrompt = '' } = body;
-      const instruction = `You are a viral TikTok/Shorts video template designer.
-Analyze the provided reference screenshot (if given) and/or the user's description, and output ONLY valid JSON describing a PromptCut 4:3 viral template that matches its visual style:
+      const { imageBase64 = '', imageMime = 'image/jpeg', prompt: tplPrompt = '', imageMetrics = null } = body;
+      const metricsNote = imageMetrics && typeof imageMetrics === 'object'
+        ? `\nPRE-MEASURED REAL PIXEL METRICS FROM THE REFERENCE IMAGE (trust these hex colors & vertical geometry closely!):\n${JSON.stringify(imageMetrics, null, 2)}`
+        : '';
+      const instruction = `You are a precision TikTok/Reels/Shorts video template cloner.
+Analyze the provided reference screenshot (and pre-measured pixel telemetry if provided) + user note, and output ONLY valid JSON to replicate the reference image's EXACT visual layout, colors, typography, framing, and subtitle style inside PromptCut Studio:
 {
-  "name": "Short Vietnamese template name",
+  "name": "Short descriptive Vietnamese template name",
+  "aspectRatio": "9:16" | "16:9" | "4:3" | "1:1" | "4:5",
   "fitMode": "cover" | "contain" | "blur_bg",
-  "subtitleStyle": "viral_red" | "capcut_yellow" | "capcut_karaoke" | "capcut_box",
+  "subtitleStyle": "viral_red" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua" | "capcut_karaoke" | "capcut_yellow" | "capcut_box" | "capcut_bold" | "minimal" | "neon" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic",
+  "subtitleLayout": {
+    "posX": 0.5,
+    "posY": 0.82,
+    "fontScale": 1.0,
+    "chunkMode": "1word" | "short" | "multi"
+  },
   "template": {
-    "enabled": true,
-    "titleTop": "UPPERCASE LINE 1 (or keep sample)",
-    "titleBottom": "UPPERCASE LINE 2",
+    "enabled": true | false,
+    "titleTop": "EXACT LINE 1 TEXT FROM IMAGE (or clean short sample if none)",
+    "titleBottom": "EXACT LINE 2 TEXT FROM IMAGE (or empty string if 1 line or no header)",
+    "titleTopX": 0.5,
+    "titleTopY": 0.12,
+    "titleBottomX": 0.5,
+    "titleBottomY": 0.185,
     "titleTopColor": "#ffffff",
+    "titleBottomStroke": "#ffffff",
+    "titleFont": "Anton" | "Bebas Neue" | "Impact" | "Oswald" | "Bangers" | "Montserrat",
+    "titleStyle": "viral_red_outline" | "yellow_red_3d" | "tall_white_outline" | "white_black_stroke" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua",
+    "partText": "PART 1 (or empty string if no Part label in image)",
+    "partStyle": "underline" | "white_box" | "pill_outline",
+    "watermark": "@handle if visible in image else empty string",
     "accentColor": "#f02229",
     "highlightColor": "#f02229",
-    "titleStyle": "viral_red_outline" | "white_black_stroke",
-    "partText": "PART 1",
-    "partStyle": "underline" | "white_box" | "pill_outline",
-    "watermark": "@Channel",
-    "bgColor": "#09090b",
+    "bgColor": "#000000",
     "outerBlur": true | false,
     "titleScale": 1.0,
     "boxOffsetY": 0,
     "showPartUnderline": true | false
   }
 }
-Guidelines:
-- If the reference has blurred video behind top/bottom titles and/or blurred sides inside the middle box, set "fitMode": "blur_bg" and "outerBlur": true.
-- If the Part badge is a solid white rounded rectangle with black text, set "partStyle": "white_box".
-- If the Part badge is a dark rounded pill with white outline border, set "partStyle": "pill_outline".
-- If the Part badge is plain white text with colored underline bar, set "partStyle": "underline" and "showPartUnderline": true.
-- If titles are bold white with thick black outline, set "titleStyle": "white_black_stroke" and "accentColor": "#ffffff".
-- Return ONLY the JSON object.`;
+
+CRITICAL CLONING RULES (match the screenshot as faithfully as possible!):
+1. FRAMING:
+   - If the reference is a FULL-SCREEN vertical 9:16 video with NO top/bottom letterbox bars and NO header title block, set "template.enabled": false and "fitMode": "cover".
+   - If the reference has a centered 4:3 / 16:9 video window with solid black/colored top & bottom bars, set "template.enabled": true, "outerBlur": false, "bgColor" to the exact measured bar hex (e.g. "#000000"), and "boxOffsetY" (-100..100, 0 = centered, negative = higher, positive = lower) to match where the video window sits vertically!
+   - If the reference has blurred video filling behind the top/bottom titles and/or blurred sides around the video, set "template.enabled": true, "fitMode": "blur_bg", "outerBlur": true.
+2. EXACT TITLE STYLE & FONT MATCHING:
+   - Tall condensed uppercase fonts -> "Anton" or "Bebas Neue"; chunky geometric bold -> "Montserrat"; comic/anime punch -> "Bangers"; classic thick viral -> "Impact".
+   - Match the exact visual style:
+     * Red text with white outline -> "viral_red_outline" or "cc_red_glow" (if italic/glowing).
+     * Yellow text with hard red 3D shadow -> "yellow_red_3d".
+     * Thick white text with black stroke -> "white_black_stroke" or "cc_white_stroke" or "tall_white_outline".
+     * Neon blue/cyan glow -> "vt_electric_cyan"; crimson pill banner -> "vt_crimson_pill"; pink+mint neon -> "vt_hot_pink_mint"; gold metallic glow -> "vt_gold_luxury"; silver-magenta neon -> "vt_magenta_velvet"; ice-cyan + crimson -> "vt_ice_crimson"; emerald chrome -> "vt_emerald_nature"; italic lime-aqua neon -> "vt_lime_aqua".
+   - Measure ACTUAL normalized coordinates (0.0 to 1.0) of the top title line (titleTopX, titleTopY) and second title line (titleBottomX, titleBottomY) directly from the image! If there is only 1 title line, put it in titleTop and set titleBottom to "".
+   - If a specific word inside the title is highlighted in a different color, wrap that word in *asterisks* (e.g. "HE STOLE *EVERYTHING*") and set "highlightColor" to that word's hex!
+3. EXACT SUBTITLE MATCHING:
+   - Look at any visible captions/subtitles on the screenshot:
+     * Count how many words appear at once: 1 big punchy word -> chunkMode "1word" & fontScale ~1.25; 2-3 words -> "short"; full sentence -> "multi".
+     * Measure exact vertical position posY (0.0 = top edge, 0.5 = center, 0.72 = lower inside video, 0.85 = bottom bar) and posX (usually 0.5).
+     * Pick the closest matching subtitleStyle from the full 23-style list above!
+4. EXACT PART BADGE & WATERMARK:
+   - Solid white rounded box with black text -> "partStyle": "white_box", "showPartUnderline": false.
+   - Dark pill with white border -> "partStyle": "pill_outline", "showPartUnderline": false.
+   - Plain text with colored underline bar -> "partStyle": "underline", "showPartUnderline": true.
+   - If NO Part badge exists in the reference screenshot, set "partText": "" and "showPartUnderline": false.
+   - Copy visible @watermark verbatim if present, else "".
+Return ONLY the JSON object.`;
 
       const parsed = await withServerKeyFallback(async (k, p) => {
         if (p === 'openai') {
-          const content = [{ type: 'text', text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
+          const content = [{ type: 'text', text: `${instruction}${metricsNote}\n\nUser note: ${tplPrompt || 'Clone this reference screenshot as closely as possible.'}` }];
           if (imageBase64) {
-            content.push({ type: 'image_url', image_url: { url: `data:${imageMime};base64,${imageBase64}` } });
+            content.push({ type: 'image_url', image_url: { url: `data:${imageMime};base64,${imageBase64}`, detail: 'high' } });
           }
           const cleanBase = (baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+          const chosenModel = model && /gpt-4o|gpt-4\.1/i.test(model) ? model : 'gpt-4o-mini';
           const r = await fetch(`${cleanBase}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${k}` },
             body: JSON.stringify({
-              model: 'gpt-4o-mini',
+              model: chosenModel,
               messages: [{ role: 'user', content }],
               temperature: 0.1,
               response_format: { type: 'json_object' }
@@ -1264,7 +1301,7 @@ Guidelines:
           if (!r.ok) throw new Error(d?.error?.message || `OpenAI error (${r.status})`);
           return extractJsonObject(d?.choices?.[0]?.message?.content || '');
         }
-        const parts = [{ text: `${instruction}\n\nUser note: ${tplPrompt || 'Match this reference image style accurately.'}` }];
+        const parts = [{ text: `${instruction}${metricsNote}\n\nUser note: ${tplPrompt || 'Clone this reference screenshot as closely as possible.'}` }];
         if (imageBase64) {
           parts.push({ inlineData: { mimeType: imageMime, data: imageBase64 } });
         }
@@ -1274,7 +1311,7 @@ Guidelines:
             contents: [{ role: 'user', parts }],
             generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
           },
-          timeoutMs: 30000
+          timeoutMs: 35000
         });
         const text = data?.candidates?.[0]?.content?.parts?.map((pt) => pt.text || '').join('') || '';
         return extractJsonObject(text);
