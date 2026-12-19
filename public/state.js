@@ -233,6 +233,64 @@ export function saveApiConfig(cfg) {
   } catch { /* ignore */ }
 }
 
+export const VOICE_FILTER_PRESETS = [
+  {
+    id: 'none',
+    name: '🔊 Giọng gốc (Tắt lọc)',
+    badge: 'Gốc',
+    desc: 'Giữ nguyên âm thanh gốc của video, không áp bộ lọc giọng.',
+    defaults: { pitchPct: 0, reverbMs: 0, haasMs: 0, noiseDb: -38, bgmVol: 0.2, useDemucs: false, dynaudnorm: false }
+  },
+  {
+    id: 'podcast_pro',
+    name: '🎙️ Podcast Pro',
+    badge: 'Phát thanh',
+    desc: 'Pitch vi mô -3% (hoặc +2.5%) tách tốc độ • EQ ấm 120–220Hz, gọn mũi 500Hz, nét 4–8kHz • Nén nhẹ.',
+    defaults: { pitchPct: -3, reverbMs: 0, haasMs: 0, noiseDb: -38, bgmVol: 0.2, useDemucs: false, dynaudnorm: false }
+  },
+  {
+    id: 'anime_stealth',
+    name: '⚡ Anime Stealth',
+    badge: 'Chống trùng',
+    desc: 'Pitch siêu nhỏ ±1.5% • Micro-Reverb cực ngắn 18–22ms • Lệch pha Stereo nhẹ (Haas 8ms).',
+    defaults: { pitchPct: 1.5, reverbMs: 20, haasMs: 8, noiseDb: -38, bgmVol: 0.2, useDemucs: false, dynaudnorm: false }
+  },
+  {
+    id: 'punchy_comedy',
+    name: '🔥 Punchy Comedy',
+    badge: 'Sắc nét',
+    desc: 'Pitch +3% đến +4% (hợp speed 1.05x–1.15x) • Cắt trầm highpass 95Hz • Tăng độ sắc 3.5kHz.',
+    defaults: { pitchPct: 3.5, reverbMs: 0, haasMs: 0, noiseDb: -38, bgmVol: 0.2, useDemucs: false, dynaudnorm: false }
+  },
+  {
+    id: 'bgm_swap',
+    name: '🎵 BGM Swap (Tách Vocal)',
+    badge: 'Demucs/Vocal',
+    desc: 'Tách Vocal (Demucs / lọc giữa) → áp nhẹ Podcast Pro lên Vocal → lồng nhạc nền riêng 8–12%.',
+    defaults: { pitchPct: -2, reverbMs: 0, haasMs: 0, noiseDb: -38, bgmVol: 0.1, useDemucs: true, dynaudnorm: false }
+  },
+  {
+    id: 'ambient_bed',
+    name: '🌊 Ambient Bed',
+    badge: 'Room Tone',
+    desc: 'Trộn lớp Room Tone / Pink Noise siêu êm (-36dB đến -40dB) • Cân bằng động Dynamic Norm.',
+    defaults: { pitchPct: 0, reverbMs: 0, haasMs: 0, noiseDb: -38, bgmVol: 0.2, useDemucs: false, dynaudnorm: true }
+  }
+];
+
+export function createDefaultVoiceFilter() {
+  return {
+    preset: 'none', // 'none' | 'podcast_pro' | 'anime_stealth' | 'punchy_comedy' | 'bgm_swap' | 'ambient_bed'
+    pitchPct: 0, // -6 .. +6 (%)
+    reverbMs: 20, // 18 .. 22 (ms) for anime_stealth
+    haasMs: 8, // 0 .. 14 (ms) right-ear stereo delay for anime_stealth
+    bgmVol: 0.1, // 0.08 .. 0.12 for bgm_swap
+    useDemucs: true, // try Demucs stem separation for bgm_swap, auto fallback to FFmpeg vocal focus
+    noiseDb: -38, // -40 .. -36 (dB) pink noise bed for ambient_bed
+    dynaudnorm: true // Dynamic Normalization for ambient_bed
+  };
+}
+
 export function createDefaultTemplate() {
   return {
     enabled: true,
@@ -253,8 +311,20 @@ export function createDefaultTemplate() {
     accentColor: '#f02229',
     highlightColor: '#f02229',
     bgColor: '#09090b',
+    bgImageDataUrl: '',
+    customBox: null, // { x, y, w, h, radius } normalized 0..1 when cloning custom graphic frames
+    boxBorderColor: '',
+    partX: null, // normalized 0..1 horizontal center for Part (null = 0.5 center)
+    partY: null, // normalized 0..1 vertical center for Part
+    partScale: 1.0, // 0.5 .. 1.8
+    partDrawnInFrame: false, // true if the Part pill/box graphic is already baked into bgImageDataUrl
+    partBorderColor: '',
+    watermarkX: null, // normalized 0..1 horizontal center for Watermark
+    watermarkY: null, // normalized 0..1 vertical center for Watermark
+    watermarkScale: 1.0, // 0.5 .. 1.8
     outerBlur: false,
     titleScale: 1.0,
+    boxOffsetX: 0,
     boxOffsetY: 0,
     showPartUnderline: true
   };
@@ -445,6 +515,7 @@ class StudioStore {
       aspectRatio: '9:16',
       globalFitMode: 'cover',
       template: createDefaultTemplate(),
+      voiceFilter: createDefaultVoiceFilter(),
       videoClips: [],
       textClips: [],
       audioClips: [],
@@ -488,6 +559,7 @@ class StudioStore {
       aspectRatio: this.project.aspectRatio,
       globalFitMode: this.project.globalFitMode,
       template: this.project.template,
+      voiceFilter: this.project.voiceFilter,
       videoClips: this.project.videoClips,
       textClips: this.project.textClips,
       audioClips: this.project.audioClips,
@@ -610,6 +682,7 @@ class StudioStore {
       aspectRatio: this.project.aspectRatio,
       globalFitMode: this.project.globalFitMode,
       template: this.project.template,
+      voiceFilter: this.project.voiceFilter,
       playheadTime: Number(this.currentTime.toFixed(3)),
       totalDuration: Number(this.getTotalDuration().toFixed(3)),
       mediaPool: this.mediaPool.map((m, i) => ({

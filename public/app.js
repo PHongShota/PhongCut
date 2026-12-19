@@ -10,6 +10,8 @@ import {
   nextId,
   createTextClip,
   createDefaultTemplate,
+  createDefaultVoiceFilter,
+  VOICE_FILTER_PRESETS,
   BUILTIN_TEMPLATES,
   TITLE_STYLE_PRESETS,
   SUBTITLE_STYLE_PRESETS,
@@ -3767,10 +3769,20 @@ function renderTemplateControls() {
     $('tplTitleScale').value = tpl.titleScale ?? 1;
     $('valTplScale').textContent = `${Math.round((tpl.titleScale ?? 1) * 100)}%`;
   }
-  if ($('tplBoxOffsetY')) {
-    $('tplBoxOffsetY').value = tpl.boxOffsetY ?? 0;
-    $('valTplOffsetY').textContent = `${tpl.boxOffsetY ?? 0}%`;
-  }
+  if ($('tplBoxOffsetX')) $('tplBoxOffsetX').value = tpl.boxOffsetX ?? 0;
+  if ($('tplBoxOffsetY')) $('tplBoxOffsetY').value = tpl.boxOffsetY ?? 0;
+  if ($('valTplOffsetY')) $('valTplOffsetY').textContent = `X ${tpl.boxOffsetX ?? 0}% • Y ${tpl.boxOffsetY ?? 0}%`;
+
+  const vpNow = engine.getTemplateViewport(720, 1280);
+  const boxWPct = vpNow?.enabled ? Number(((vpNow.w / 720) * 100).toFixed(1)) : 100;
+  const boxHPct = vpNow?.enabled ? Number(((vpNow.h / 1280) * 100).toFixed(1)) : 42.2;
+  const boxRadPct = tpl.customBox ? Number(((Number(tpl.customBox.radius) || 0) * 100).toFixed(1)) : 0;
+  if ($('tplBoxW')) $('tplBoxW').value = String(boxWPct);
+  if ($('tplBoxH')) $('tplBoxH').value = String(boxHPct);
+  if ($('tplBoxRadius')) $('tplBoxRadius').value = String(boxRadPct);
+  if ($('valTplBoxSize')) $('valTplBoxSize').textContent = `W ${boxWPct}% • H ${boxHPct}%`;
+  if ($('valTplBoxRadius')) $('valTplBoxRadius').textContent = `${boxRadPct}%`;
+
   if ($('tplUnderline')) $('tplUnderline').checked = tpl.showPartUnderline !== false;
   const anchors = engine.titleDefaultAnchors || {};
   for (const key of ['Top', 'Bottom']) {
@@ -3785,6 +3797,32 @@ function renderTemplateControls() {
     if ($(`tplTitle${key}Y`)) $(`tplTitle${key}Y`).value = String(yPct);
     if ($(`valTplTitle${key}`)) $(`valTplTitle${key}`).textContent = `X ${xPct}% • Y ${yPct}%`;
   }
+
+  // Sync Part position & scale sliders
+  const defPart = anchors.part || { x: 0.5, y: 0.78 };
+  const pX = tpl.partX !== null && tpl.partX !== undefined && Number.isFinite(Number(tpl.partX)) ? Number(tpl.partX) : defPart.x;
+  const pY = tpl.partY !== null && tpl.partY !== undefined && Number.isFinite(Number(tpl.partY)) ? Number(tpl.partY) : defPart.y;
+  const pScale = Number.isFinite(Number(tpl.partScale)) ? Number(tpl.partScale) : 1;
+  const pXPct = Number((pX * 100).toFixed(1));
+  const pYPct = Number((pY * 100).toFixed(1));
+  if ($('tplPartX')) $('tplPartX').value = String(pXPct);
+  if ($('tplPartY')) $('tplPartY').value = String(pYPct);
+  if ($('tplPartScale')) $('tplPartScale').value = String(pScale);
+  if ($('valTplPart')) $('valTplPart').textContent = `X ${pXPct}% • Y ${pYPct}%`;
+  if ($('valTplPartScale')) $('valTplPartScale').textContent = `${Math.round(pScale * 100)}%`;
+
+  // Sync Watermark position & scale sliders
+  const defWm = anchors.watermark || { x: 0.5, y: 0.86 };
+  const wX = tpl.watermarkX !== null && tpl.watermarkX !== undefined && Number.isFinite(Number(tpl.watermarkX)) ? Number(tpl.watermarkX) : defWm.x;
+  const wY = tpl.watermarkY !== null && tpl.watermarkY !== undefined && Number.isFinite(Number(tpl.watermarkY)) ? Number(tpl.watermarkY) : defWm.y;
+  const wScale = Number.isFinite(Number(tpl.watermarkScale)) ? Number(tpl.watermarkScale) : 1;
+  const wXPct = Number((wX * 100).toFixed(1));
+  const wYPct = Number((wY * 100).toFixed(1));
+  if ($('tplWatermarkX')) $('tplWatermarkX').value = String(wXPct);
+  if ($('tplWatermarkY')) $('tplWatermarkY').value = String(wYPct);
+  if ($('tplWatermarkScale')) $('tplWatermarkScale').value = String(wScale);
+  if ($('valTplWatermark')) $('valTplWatermark').textContent = `X ${wXPct}% • Y ${wYPct}%`;
+  if ($('valTplWatermarkScale')) $('valTplWatermarkScale').textContent = `${Math.round(wScale * 100)}%`;
 }
 
 const CUSTOM_TPL_KEY = 'promptcut_custom_templates_v1';
@@ -3797,7 +3835,8 @@ function buildCurrentActiveFormPayload() {
     activePresetId: activeTemplatePresetId || '',
     fitMode: store.project.globalFitMode || 'cover',
     subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
-    template: structuredClone(store.project.template)
+    template: structuredClone(store.project.template),
+    voiceFilter: structuredClone(store.project.voiceFilter || createDefaultVoiceFilter())
   };
 }
 
@@ -3809,7 +3848,22 @@ function loadCustomTemplatesLocal() {
 }
 
 function saveCustomTemplatesLocal(list) {
-  try { localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  try {
+    localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(list));
+  } catch {
+    // If localStorage hits ~5MB quota due to multiple embedded bgImageDataUrl frames, keep newest 3 full frames and strip older bgImageDataUrl in localStorage (server .saved-templates.json keeps all!)
+    try {
+      const compact = list.map((item, idx) => {
+        if (idx >= 3 && item?.template?.bgImageDataUrl) {
+          const copy = structuredClone(item);
+          copy.template.bgImageDataUrl = '';
+          return copy;
+        }
+        return item;
+      });
+      localStorage.setItem(CUSTOM_TPL_KEY, JSON.stringify(compact));
+    } catch { /* ignore */ }
+  }
 }
 
 function saveActiveFormLocal(activeForm) {
@@ -3859,6 +3913,9 @@ function applyRestoredActiveForm(activeForm) {
     });
   }
   if (activeForm.activePresetId) activeTemplatePresetId = activeForm.activePresetId;
+  if (activeForm.voiceFilter && typeof activeForm.voiceFilter === 'object') {
+    store.project.voiceFilter = { ...createDefaultVoiceFilter(), ...structuredClone(activeForm.voiceFilter) };
+  }
   return true;
 }
 
@@ -3972,7 +4029,25 @@ function bindTemplateControls() {
   }
   $('tplTitleTopColor')?.addEventListener('input', (e) => updateTpl((t) => { t.titleTopColor = e.target.value; }));
   $('tplPartText').addEventListener('input', (e) => updateTpl((t) => { t.partText = e.target.value; }));
+  $('tplPartX')?.addEventListener('input', (e) => updateTpl((t) => { t.partX = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
+  $('tplPartY')?.addEventListener('input', (e) => updateTpl((t) => { t.partY = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
+  $('tplPartScale')?.addEventListener('input', (e) => updateTpl((t) => { t.partScale = Math.max(0.5, Math.min(1.8, Number(e.target.value) || 1)); }));
+  $('btnPartPosReset')?.addEventListener('click', () => updateTpl((t) => {
+    t.partX = 0.5;
+    t.partScale = 1.0;
+    if (!t.partDrawnInFrame) t.partY = null;
+  }, true));
+
   $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => { t.watermark = e.target.value; }));
+  $('tplWatermarkX')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkX = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
+  $('tplWatermarkY')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkY = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
+  $('tplWatermarkScale')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkScale = Math.max(0.5, Math.min(1.8, Number(e.target.value) || 1)); }));
+  $('btnWatermarkPosReset')?.addEventListener('click', () => updateTpl((t) => {
+    t.watermarkX = null;
+    t.watermarkY = null;
+    t.watermarkScale = 1.0;
+  }, true));
+
   $('tplAccentColor').addEventListener('input', (e) => updateTpl((t) => { t.accentColor = e.target.value; }));
   $('tplHighlightColor')?.addEventListener('input', (e) => updateTpl((t) => { t.highlightColor = e.target.value; }));
   $('highlightColorSwatches')?.addEventListener('click', (e) => {
@@ -3983,7 +4058,50 @@ function bindTemplateControls() {
   });
   $('tplBgColor').addEventListener('input', (e) => updateTpl((t) => { t.bgColor = e.target.value; }));
   $('tplTitleScale').addEventListener('input', (e) => updateTpl((t) => { t.titleScale = Number(e.target.value); }));
+  $('tplBoxOffsetX')?.addEventListener('input', (e) => updateTpl((t) => { t.boxOffsetX = Number(e.target.value); }));
   $('tplBoxOffsetY').addEventListener('input', (e) => updateTpl((t) => { t.boxOffsetY = Number(e.target.value); }));
+
+  const ensureEditableCustomBox = (t) => {
+    if (t.customBox && typeof t.customBox === 'object') return t.customBox;
+    const vp = engine.getTemplateViewport(720, 1280);
+    t.customBox = {
+      x: Number((vp.x / 720).toFixed(4)),
+      y: Number((vp.y / 1280).toFixed(4)),
+      w: Number((vp.w / 720).toFixed(4)),
+      h: Number((vp.h / 1280).toFixed(4)),
+      radius: 0
+    };
+    t.boxOffsetX = 0;
+    t.boxOffsetY = 0;
+    return t.customBox;
+  };
+  $('tplBoxW')?.addEventListener('input', (e) => updateTpl((t) => {
+    const cb = ensureEditableCustomBox(t);
+    const nextW = Math.max(0.35, Math.min(1, Number(e.target.value) / 100));
+    const cx = cb.x + cb.w / 2;
+    cb.w = Number(nextW.toFixed(4));
+    cb.x = Number(Math.max(0, Math.min(1 - cb.w, cx - cb.w / 2)).toFixed(4));
+  }));
+  $('tplBoxH')?.addEventListener('input', (e) => updateTpl((t) => {
+    const cb = ensureEditableCustomBox(t);
+    const nextH = Math.max(0.2, Math.min(0.85, Number(e.target.value) / 100));
+    const cy = cb.y + cb.h / 2;
+    cb.h = Number(nextH.toFixed(4));
+    cb.y = Number(Math.max(0.04, Math.min(0.96 - cb.h, cy - cb.h / 2)).toFixed(4));
+  }));
+  $('tplBoxRadius')?.addEventListener('input', (e) => updateTpl((t) => {
+    const cb = ensureEditableCustomBox(t);
+    cb.radius = Number(Math.max(0, Math.min(0.14, Number(e.target.value) / 100)).toFixed(4));
+  }));
+  $('btnBoxPosReset')?.addEventListener('click', () => updateTpl((t) => {
+    t.boxOffsetX = 0;
+    t.boxOffsetY = 0;
+    if (t.customBox && !t.bgImageDataUrl) {
+      t.customBox = null;
+    } else if (t.customBox) {
+      t.customBox.x = Number(((1 - t.customBox.w) / 2).toFixed(4));
+    }
+  }, true));
   $('tplUnderline').addEventListener('change', (e) => updateTpl((t) => { t.showPartUnderline = e.target.checked; }, true));
 
   $('btnTplReset').addEventListener('click', () => {
@@ -4238,8 +4356,8 @@ function bindTemplateControls() {
     });
   }
 
-  // Real pixel & geometry analyzer for uploaded reference template screenshots!
-  // Measures actual background bar color, 4:3 box bounds, outer blur, title/accent hex colors, white Part box, and aspect ratio.
+  // Real pixel & geometry analyzer for uploaded reference template screenshots & blank graphic frame mockups!
+  // Measures actual background bar color, blank-frame cutout rectangle (x, y, w, h, radius), pre-drawn Part pill badge, 4:3 box bounds, outer blur, title/accent hex colors, and aspect ratio.
   function analyzeReferenceTemplateImage(dataUrl) {
     return new Promise((resolve) => {
       if (!dataUrl) return resolve(null);
@@ -4249,8 +4367,8 @@ function bindTemplateControls() {
           const natW = img.naturalWidth || 720;
           const natH = img.naturalHeight || 1280;
           const aspect = natW / Math.max(1, natH);
-          const W = 180;
-          const H = Math.max(80, Math.min(360, Math.round(W / Math.max(0.4, Math.min(2.2, aspect)))));
+          const W = 360;
+          const H = Math.max(160, Math.min(720, Math.round(W / Math.max(0.4, Math.min(2.2, aspect)))));
           const c = document.createElement('canvas');
           c.width = W;
           c.height = H;
@@ -4275,24 +4393,172 @@ function bindTemplateControls() {
             return { h, s, v: mx };
           };
           const pxAt = (x, y) => {
-            const idx = (y * W + x) * 4;
+            const cx = Math.max(0, Math.min(W - 1, Math.round(x)));
+            const cy = Math.max(0, Math.min(H - 1, Math.round(y)));
+            const idx = (cy * W + cx) * 4;
             return [data[idx], data[idx + 1], data[idx + 2]];
           };
+          const colorDist = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+          const median = (arr) => {
+            if (!arr.length) return 0;
+            const s = [...arr].sort((a, b) => a - b);
+            return s[Math.floor(s.length / 2)];
+          };
+
+          // 0. PRECISION BLANK GRAPHIC FRAME DETECTOR (detects mockup frames with an empty video cutout box on grid/gradient/solid backgrounds!)
+          let inR = 0; let inG = 0; let inB = 0; let inCnt = 0; let inEdgeSum = 0;
+          const inSamples = [];
+          for (let y = Math.floor(H * 0.42); y < Math.floor(H * 0.58); y += 2) {
+            for (let x = Math.floor(W * 0.25); x < Math.floor(W * 0.75); x += 2) {
+              const p = pxAt(x, y);
+              const p2 = pxAt(x + 1, y);
+              inR += p[0]; inG += p[1]; inB += p[2]; inCnt += 1;
+              inEdgeSum += colorDist(p, p2) / 3;
+              inSamples.push(p);
+            }
+          }
+          const centerMean = [inR / Math.max(1, inCnt), inG / Math.max(1, inCnt), inB / Math.max(1, inCnt)];
+          const centerStd = Math.sqrt(
+            inSamples.reduce((acc, p) => acc + ((p[0] - centerMean[0]) ** 2 + (p[1] - centerMean[1]) ** 2 + (p[2] - centerMean[2]) ** 2) / 3, 0) / Math.max(1, inSamples.length)
+          );
+          const centerEdge = inEdgeSum / Math.max(1, inCnt);
+
+          let isBlankFrameTemplate = false;
+          let customBox = null;
+          let boxBorderHex = '';
+          let partBadge = null;
+
+          if (centerStd < 18 && centerEdge < 5.5) {
+            const cyMid = Math.floor(H * 0.5);
+            const cxMid = Math.floor(W * 0.5);
+            const colXs = [0.34, 0.42, 0.50, 0.58, 0.66].map((f) => Math.floor(W * f));
+            const topHits = [];
+            const botHits = [];
+            for (const x of colXs) {
+              for (let y = cyMid; y >= Math.floor(H * 0.08); y--) {
+                if (colorDist(pxAt(x, y), centerMean) > 22) { topHits.push(y); break; }
+              }
+              for (let y = cyMid; y <= Math.floor(H * 0.90); y++) {
+                if (colorDist(pxAt(x, y), centerMean) > 22) { botHits.push(y); break; }
+              }
+            }
+            if (topHits.length >= 4 && botHits.length >= 4) {
+              const topSpread = Math.max(...topHits) - Math.min(...topHits);
+              const botSpread = Math.max(...botHits) - Math.min(...botHits);
+              const y1 = median(topHits);
+              const y2 = median(botHits);
+              const boxHPct = (y2 - y1) / H;
+              if (topSpread <= H * 0.03 && botSpread <= H * 0.03 && boxHPct >= 0.18 && boxHPct <= 0.72) {
+                const rowYs = [0.25, 0.37, 0.50, 0.63, 0.75].map((f) => Math.floor(y1 + (y2 - y1) * f));
+                const leftHits = [];
+                const rightHits = [];
+                for (const y of rowYs) {
+                  let lx = 0;
+                  for (let x = cxMid; x >= 0; x--) {
+                    if (colorDist(pxAt(x, y), centerMean) > 22) { lx = x; break; }
+                  }
+                  leftHits.push(lx);
+                  let rx = W - 1;
+                  for (let x = cxMid; x < W; x++) {
+                    if (colorDist(pxAt(x, y), centerMean) > 22) { rx = x; break; }
+                  }
+                  rightHits.push(rx);
+                }
+                const leftSpread = Math.max(...leftHits) - Math.min(...leftHits);
+                const rightSpread = Math.max(...rightHits) - Math.min(...rightHits);
+                const x1 = median(leftHits);
+                const x2 = median(rightHits);
+                const boxWPct = (x2 - x1) / W;
+
+                if (leftSpread <= W * 0.035 && rightSpread <= W * 0.035 && boxWPct >= 0.48) {
+                  isBlankFrameTemplate = true;
+                  // Estimate corner radius by scanning rightwards from x1 along y = y1 + 3..5
+                  let radiusPx = 0;
+                  const probeY = Math.min(y2 - 2, y1 + Math.max(2, Math.round(H * 0.005)));
+                  for (let dx = 0; dx < Math.floor((x2 - x1) * 0.14); dx++) {
+                    if (colorDist(pxAt(x1 + dx, probeY), centerMean) <= 22) {
+                      radiusPx = dx;
+                      break;
+                    }
+                  }
+                  // If border is rounded, radius at probeY is slightly smaller than true radius — boost cleanly or default 0.025 if corner is clearly curved
+                  const cornerDist = colorDist(pxAt(x1 + 2, y1 + 2), centerMean);
+                  const estRadius = cornerDist > 20 ? Math.max(0.022, Math.min(0.08, (radiusPx * 1.45) / W)) : 0;
+
+                  customBox = {
+                    x: Number((x1 / W).toFixed(4)),
+                    y: Number((y1 / H).toFixed(4)),
+                    w: Number(((x2 - x1) / W).toFixed(4)),
+                    h: Number(((y2 - y1) / H).toFixed(4)),
+                    radius: Number(estRadius.toFixed(4))
+                  };
+                  const bPx = pxAt(cxMid, y1);
+                  boxBorderHex = rgbToHex(bPx[0], bPx[1], bPx[2]);
+
+                  // Detect pre-drawn Part pill / box badge below the video box (y2 + 1.5% .. 90%)
+                  // Group contiguous hits into clusters (gap <= 7.5% H) and pick the FIRST pill cluster right below the video box so bottom icons/sparkles never shift centerY!
+                  const badgeHits = [];
+                  const yScanStart = Math.min(H - 4, y2 + Math.max(6, Math.floor(H * 0.015)));
+                  const yScanEnd = Math.floor(H * 0.90);
+                  for (let y = yScanStart; y < yScanEnd; y++) {
+                    let maxD = 0;
+                    let bestPx = null;
+                    for (let dx = -12; dx <= 12; dx += 2) {
+                      const p = pxAt(cxMid + dx, y);
+                      const d = colorDist(p, centerMean);
+                      if (d > maxD) { maxD = d; bestPx = p; }
+                    }
+                    if (maxD > 48 && bestPx) {
+                      badgeHits.push({ y, px: bestPx, d: maxD });
+                    }
+                  }
+                  if (badgeHits.length >= 2) {
+                    const maxGap = Math.max(12, Math.floor(H * 0.075));
+                    const firstCluster = [badgeHits[0]];
+                    for (let i = 1; i < badgeHits.length; i++) {
+                      if (badgeHits[i].y - firstCluster[firstCluster.length - 1].y <= maxGap) {
+                        firstCluster.push(badgeHits[i]);
+                      } else {
+                        break;
+                      }
+                    }
+                    const py1 = firstCluster[0].y;
+                    const py2 = firstCluster[firstCluster.length - 1].y;
+                    const phPct = (py2 - py1) / H;
+                    if (phPct >= 0.018 && phPct <= 0.12) {
+                      let bestHit = firstCluster[0];
+                      for (const h of firstCluster) {
+                        if (h.d > bestHit.d) bestHit = h;
+                      }
+                      partBadge = {
+                        found: true,
+                        topY: Number((py1 / H).toFixed(4)),
+                        botY: Number((py2 / H).toFixed(4)),
+                        centerY: Number(((py1 + py2) / (2 * H)).toFixed(4)),
+                        height: Number(phPct.toFixed(4)),
+                        borderHex: rgbToHex(bestHit.px[0], bestHit.px[1], bestHit.px[2])
+                      };
+                    }
+                  }
+                }
+              }
+            }
+          }
 
           // 1. Sample left/right outer margins of top (0..10%) & bottom (90..100%) to measure real background bar color & uniformity
           let bgR = 0; let bgG = 0; let bgB = 0; let bgCnt = 0;
           const bgSamples = [];
           const sampleStrip = (y0, y1) => {
-            for (let y = y0; y < y1; y++) {
-              for (const x of [2, 5, 8, W - 9, W - 6, W - 3]) {
+            for (let y = y0; y < y1; y += 2) {
+              for (const x of [4, 10, 16, W - 17, W - 11, W - 5]) {
                 const rgb = pxAt(x, y);
                 bgR += rgb[0]; bgG += rgb[1]; bgB += rgb[2]; bgCnt += 1;
                 bgSamples.push(rgb);
               }
             }
           };
-          sampleStrip(0, Math.max(4, Math.floor(H * 0.08)));
-          sampleStrip(Math.min(H - 4, Math.floor(H * 0.92)), H);
+          sampleStrip(0, Math.max(6, Math.floor(H * 0.08)));
+          sampleStrip(Math.min(H - 6, Math.floor(H * 0.92)), H);
           const avgBg = [bgR / Math.max(1, bgCnt), bgG / Math.max(1, bgCnt), bgB / Math.max(1, bgCnt)];
           const bgStd = Math.sqrt(
             bgSamples.reduce((acc, p) => acc + ((p[0] - avgBg[0]) ** 2 + (p[1] - avgBg[1]) ** 2 + (p[2] - avgBg[2]) ** 2) / 3, 0) / Math.max(1, bgSamples.length)
@@ -4305,15 +4571,16 @@ function bindTemplateControls() {
           const rowNonBg = new Float32Array(H);
           for (let y = 0; y < H; y++) {
             let eSum = 0; let nbCnt = 0;
-            for (let x = 2; x < W - 2; x++) {
+            for (let x = 4; x < W - 4; x += 2) {
               const p = pxAt(x, y);
-              const p2 = pxAt(x + 1, y);
+              const p2 = pxAt(x + 2, y);
               eSum += (Math.abs(p[0] - p2[0]) + Math.abs(p[1] - p2[1]) + Math.abs(p[2] - p2[2])) / 3;
               const dist = Math.abs(p[0] - avgBg[0]) + Math.abs(p[1] - avgBg[1]) + Math.abs(p[2] - avgBg[2]);
               if (dist > 42) nbCnt += 1;
             }
-            rowEdge[y] = eSum / (W - 4);
-            rowNonBg[y] = nbCnt / (W - 4);
+            const samplesPerRow = Math.max(1, Math.floor((W - 8) / 2));
+            rowEdge[y] = eSum / samplesPerRow;
+            rowNonBg[y] = nbCnt / samplesPerRow;
           }
 
           const avgBand = (arr, f0, f1) => {
@@ -4329,13 +4596,13 @@ function bindTemplateControls() {
           const midNonBg = avgBand(rowNonBg, 0.35, 0.65);
 
           // Solid letterbox bars vs blurred backdrop vs full-screen video
-          const isSolidBars = bgStd < 18 && topNonBg < 0.28 && midNonBg > 0.45;
-          const isBlurredBackdrop = !isSolidBars && midEdge > Math.max(5, topEdge * 1.85) && midEdge > Math.max(5, botEdge * 1.65);
-          const has43Frame = isSolidBars || isBlurredBackdrop;
+          const isSolidBars = !isBlankFrameTemplate && bgStd < 18 && topNonBg < 0.28 && midNonBg > 0.45;
+          const isBlurredBackdrop = !isBlankFrameTemplate && !isSolidBars && midEdge > Math.max(5, topEdge * 1.85) && midEdge > Math.max(5, botEdge * 1.65);
+          const has43Frame = isBlankFrameTemplate || isSolidBars || isBlurredBackdrop;
 
           // Estimate vertical box bounds if framed
-          let boxTopPct = 0.27;
-          let boxBotPct = 0.72;
+          let boxTopPct = customBox ? customBox.y : 0.27;
+          let boxBotPct = customBox ? (customBox.y + customBox.h) : 0.72;
           if (isSolidBars) {
             for (let y = Math.floor(H * 0.14); y < Math.floor(H * 0.48); y++) {
               if (rowNonBg[y] > 0.55) { boxTopPct = y / H; break; }
@@ -4345,7 +4612,7 @@ function bindTemplateControls() {
             }
           }
           const boxCenterPct = (boxTopPct + boxBotPct) / 2;
-          const boxOffsetY = has43Frame ? Math.round(Math.max(-100, Math.min(100, (boxCenterPct - 0.49) / 0.25 * 100))) : 0;
+          const boxOffsetY = has43Frame && !customBox ? Math.round(Math.max(-100, Math.min(100, (boxCenterPct - 0.49) / 0.25 * 100))) : 0;
 
           // 3. Extract real foreground text & accent colors from top header zone (4% .. boxTopPct)
           const hdrEndY = Math.max(Math.floor(H * 0.12), Math.floor(H * Math.min(0.30, boxTopPct)));
@@ -4353,9 +4620,9 @@ function bindTemplateControls() {
           let vividWeight = 0;
           const hueBuckets = {};
           let brightYRows = [];
-          for (let y = Math.floor(H * 0.04); y < hdrEndY; y++) {
+          for (let y = Math.floor(H * 0.04); y < hdrEndY; y += 2) {
             let rowBright = 0;
-            for (let x = Math.floor(W * 0.08); x < Math.floor(W * 0.92); x++) {
+            for (let x = Math.floor(W * 0.08); x < Math.floor(W * 0.92); x += 2) {
               const [r, g, b] = pxAt(x, y);
               const distBg = Math.abs(r - avgBg[0]) + Math.abs(g - avgBg[1]) + Math.abs(b - avgBg[2]);
               if (distBg < 65) continue;
@@ -4371,15 +4638,23 @@ function bindTemplateControls() {
                 }
               }
             }
-            if (rowBright > W * 0.08) brightYRows.push(y / H);
+            if (rowBright > W * 0.04) brightYRows.push(y / H);
           }
 
-          const accentHex = vividBest && vividBest.n >= 12
-            ? rgbToHex(vividBest.r / vividBest.n, vividBest.g / vividBest.n, vividBest.b / vividBest.n)
-            : '#ffffff';
-          const accentHsv = vividBest && vividBest.n >= 12
-            ? rgbToHsv(vividBest.r / vividBest.n, vividBest.g / vividBest.n, vividBest.b / vividBest.n)
-            : { h: 0, s: 0, v: 1 };
+          const hasHeaderText = brightYRows.length >= 2;
+          const accentHex = partBadge?.borderHex
+            ? partBadge.borderHex
+            : (vividBest && vividBest.n >= 12
+                ? rgbToHex(vividBest.r / vividBest.n, vividBest.g / vividBest.n, vividBest.b / vividBest.n)
+                : '#ffffff');
+          const accentHsv = partBadge?.borderHex
+            ? (() => {
+                const hex = partBadge.borderHex.replace('#', '');
+                return rgbToHsv(parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16));
+              })()
+            : (vividBest && vividBest.n >= 12
+                ? rgbToHsv(vividBest.r / vividBest.n, vividBest.g / vividBest.n, vividBest.b / vividBest.n)
+                : { h: 0, s: 0, v: 1 });
 
           // Locate top & bottom title line Y coordinates from bright text bands
           let titleTopY = null;
@@ -4393,12 +4668,15 @@ function bindTemplateControls() {
             } else {
               titleTopY = Number(((firstY + lastY) / 2).toFixed(3));
             }
+          } else if (customBox) {
+            titleTopY = Number(Math.max(0.08, customBox.y * 0.44).toFixed(3));
+            titleBottomY = Number(Math.max(0.14, customBox.y * 0.70).toFixed(3));
           }
 
-          // 4. Detect bottom Part badge style (white_box vs underline vs pill) in 74%..92%
+          // 4. Detect bottom Part badge style (white_box vs underline vs pill) in 70%..92%
           let whiteBoxPixels = 0; let botCheckTotal = 0; let coloredBarPixels = 0;
-          for (let y = Math.floor(H * 0.75); y < Math.floor(H * 0.90); y++) {
-            for (let x = Math.floor(W * 0.30); x < Math.floor(W * 0.70); x++) {
+          for (let y = Math.floor(H * 0.72); y < Math.floor(H * 0.90); y += 2) {
+            for (let x = Math.floor(W * 0.30); x < Math.floor(W * 0.70); x += 2) {
               const [r, g, b] = pxAt(x, y);
               botCheckTotal += 1;
               if (r > 225 && g > 225 && b > 225) whiteBoxPixels += 1;
@@ -4408,9 +4686,11 @@ function bindTemplateControls() {
           }
           const whiteRatio = whiteBoxPixels / Math.max(1, botCheckTotal);
           const colorBarRatio = coloredBarPixels / Math.max(1, botCheckTotal);
-          const detectedPartStyle = whiteRatio > 0.16 && bgLum < 160
-            ? 'white_box'
-            : (colorBarRatio > 0.015 ? 'underline' : 'pill_outline');
+          const detectedPartStyle = partBadge?.found
+            ? 'pill_outline'
+            : (whiteRatio > 0.16 && bgLum < 160
+                ? 'white_box'
+                : (colorBarRatio > 0.015 ? 'underline' : 'pill_outline'));
 
           const aspectRatio = aspect < 0.7 ? '9:16' : aspect < 0.9 ? '4:5' : aspect < 1.15 ? '1:1' : aspect < 1.55 ? '4:3' : '16:9';
 
@@ -4418,6 +4698,11 @@ function bindTemplateControls() {
             aspectRatio,
             bgColor,
             bgIsDark: bgLum < 90,
+            isBlankFrameTemplate,
+            customBox,
+            boxBorderHex,
+            partBadge,
+            hasHeaderText,
             has43Frame,
             isSolidBars,
             isBlurredBackdrop,
@@ -4451,15 +4736,34 @@ function bindTemplateControls() {
     const tags = [];
 
     if (metrics) {
-      tpl.enabled = Boolean(metrics.has43Frame);
+      tpl.enabled = Boolean(metrics.has43Frame || metrics.isBlankFrameTemplate);
       tpl.bgColor = metrics.bgColor || '#09090b';
       tpl.outerBlur = Boolean(metrics.isBlurredBackdrop);
       tpl.boxOffsetY = metrics.boxOffsetY || 0;
+      if (metrics.customBox) {
+        tpl.customBox = structuredClone(metrics.customBox);
+        tpl.boxBorderColor = metrics.boxBorderHex || '';
+      }
       if (metrics.titleTopY) tpl.titleTopY = metrics.titleTopY;
       if (metrics.titleBottomY) tpl.titleBottomY = metrics.titleBottomY;
       fitMode = metrics.isBlurredBackdrop ? 'blur_bg' : 'cover';
       tpl.partStyle = metrics.detectedPartStyle || 'underline';
       tpl.showPartUnderline = tpl.partStyle === 'underline';
+      if (metrics.isBlankFrameTemplate) {
+        if (!metrics.hasHeaderText) {
+          tpl.titleTop = '';
+          tpl.titleBottom = '';
+        }
+        tpl.watermark = '';
+        if (metrics.partBadge?.found) {
+          tpl.partY = metrics.partBadge.centerY;
+          tpl.partDrawnInFrame = true;
+          tpl.partBorderColor = metrics.partBadge.borderHex || '#52b6e7';
+          tpl.partText = 'PART 1';
+        } else {
+          tpl.partText = '';
+        }
+      }
 
       // Map measured accent hue & saturation directly to the closest viral title + subtitle preset!
       const hue = metrics.detectedAccentHue;
@@ -4560,6 +4864,47 @@ function bindTemplateControls() {
     };
   }
 
+  // Compress/resize a crisp copy of the original screenshot for AI Vision (keeps text/layout razor-sharp at <=1440px, ~150-300KB instead of 5-15MB PNG!)
+  function prepareImageForAiVision(sample, maxDim = 1440, quality = 0.88) {
+    return new Promise((resolve) => {
+      if (!sample?.dataUrl) return resolve({ base64: '', mime: 'image/jpeg' });
+      const fallback = { base64: sample.base64 || '', mime: sample.mime || 'image/jpeg' };
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || 0;
+          const natH = img.naturalHeight || 0;
+          if (!natW || !natH) return resolve(fallback);
+          const scale = Math.min(1, maxDim / Math.max(natW, natH));
+          const w = Math.max(1, Math.round(natW * scale));
+          const h = Math.max(1, Math.round(natH * scale));
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) return resolve(fallback);
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const jpegUrl = c.toDataURL('image/jpeg', quality);
+          const jpegBase64 = jpegUrl.split(',')[1] || '';
+          if (jpegBase64 && jpegBase64.length < fallback.base64.length) {
+            return resolve({ base64: jpegBase64, mime: 'image/jpeg' });
+          }
+          // If original was already smaller (e.g. small JPEG/WEBP), keep whichever is smaller & safe
+          if (jpegBase64 && scale < 1) {
+            return resolve({ base64: jpegBase64, mime: 'image/jpeg' });
+          }
+          resolve(fallback);
+        } catch {
+          resolve(fallback);
+        }
+      };
+      img.onerror = () => resolve(fallback);
+      img.src = sample.dataUrl;
+    });
+  }
+
   $('btnAutoTemplate')?.addEventListener('click', async () => {
     const promptTxt = ($('tplAiPrompt')?.value || '').trim();
     if (!pendingSampleImage && !promptTxt) {
@@ -4574,54 +4919,111 @@ function bindTemplateControls() {
     sp?.classList.remove('hidden');
 
     try {
-      // Stage 1: Always run real Canvas pixel & geometry analyzer on the reference image!
+      // Stage 1: Always run real Canvas pixel & geometry analyzer on the FULL original reference image!
       const imageMetrics = pendingSampleImage?.dataUrl
         ? await analyzeReferenceTemplateImage(pendingSampleImage.dataUrl)
         : null;
 
       let preset;
+      let fallbackNotice = '';
       if (store.apiConfig.apiKey || store.serverCapabilities?.serverHasApiKey) {
         if (lbl) lbl.textContent = 'AI Vision đang nhân bản mẫu...';
-        const res = await fetch('/api/ai/template', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            apiKey: store.apiConfig.apiKey,
-            provider: store.apiConfig.provider,
-            model: store.apiConfig.model,
-            baseUrl: store.apiConfig.baseUrl,
-            imageBase64: pendingSampleImage?.base64 || '',
-            imageMime: pendingSampleImage?.mime || 'image/jpeg',
-            imageMetrics,
-            prompt: promptTxt
-          })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `Lỗi tạo Template (${res.status})`);
-        const subLay = data.subtitleLayout && typeof data.subtitleLayout === 'object' ? data.subtitleLayout : null;
-        const sumParts = [
-          data.template?.enabled === false ? 'Full 9:16' : `Khung 4:3 (${data.template?.bgColor || '#000'})`,
-          data.template?.titleFont ? `Font ${data.template.titleFont}` : '',
-          data.template?.titleStyle ? `Title ${data.template.titleStyle}` : '',
-          data.subtitleStyle ? `Sub ${data.subtitleStyle}` : '',
-          subLay?.chunkMode === '1word' ? 'Sub 1 chữ' : ''
-        ].filter(Boolean);
-        preset = {
-          id: nextId('tpl'),
-          name: `🤖 ${data.name || 'Template AI Sát Mẫu'}`,
-          aspectRatio: data.aspectRatio || imageMetrics?.aspectRatio || '9:16',
-          fitMode: data.fitMode || (imageMetrics?.isBlurredBackdrop ? 'blur_bg' : 'cover'),
-          subtitleStyle: data.subtitleStyle || 'viral_red',
-          subtitleLayout: subLay,
-          template: data.template,
-          _cloneSummary: sumParts.join(' • ')
-        };
+        try {
+          const prepared = pendingSampleImage
+            ? await prepareImageForAiVision(pendingSampleImage, 1440, 0.88)
+            : { base64: '', mime: 'image/jpeg' };
+          const res = await fetch('/api/ai/template', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              apiKey: store.apiConfig.apiKey,
+              provider: store.apiConfig.provider,
+              model: store.apiConfig.model,
+              baseUrl: store.apiConfig.baseUrl,
+              imageBase64: prepared.base64,
+              imageMime: prepared.mime,
+              imageMetrics,
+              prompt: promptTxt
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `Lỗi tạo Template (${res.status})`);
+          const subLay = data.subtitleLayout && typeof data.subtitleLayout === 'object' ? data.subtitleLayout : null;
+          const sumParts = [
+            data.template?.enabled === false ? 'Full 9:16' : `Khung 4:3 (${data.template?.bgColor || '#000'})`,
+            data.template?.titleFont ? `Font ${data.template.titleFont}` : '',
+            data.template?.titleStyle ? `Title ${data.template.titleStyle}` : '',
+            data.subtitleStyle ? `Sub ${data.subtitleStyle}` : '',
+            subLay?.chunkMode === '1word' ? 'Sub 1 chữ' : ''
+          ].filter(Boolean);
+          preset = {
+            id: nextId('tpl'),
+            name: `🤖 ${data.name || 'Template AI Sát Mẫu'}`,
+            aspectRatio: data.aspectRatio || imageMetrics?.aspectRatio || '9:16',
+            fitMode: data.fitMode || (imageMetrics?.isBlurredBackdrop ? 'blur_bg' : 'cover'),
+            subtitleStyle: data.subtitleStyle || 'viral_red',
+            subtitleLayout: subLay,
+            template: { ...(data.template || {}) },
+            _isGraphicFrame: Boolean(data.isGraphicFrame || imageMetrics?.isBlankFrameTemplate),
+            _cloneSummary: sumParts.join(' • ')
+          };
+        } catch (aiErr) {
+          if (imageMetrics || promptTxt) {
+            fallbackNotice = `AI Vision tạm lỗi (${aiErr?.message || 'mất kết nối'}), đã nhân bản bằng phân tích pixel ảnh gốc!`;
+            preset = {
+              id: nextId('tpl'),
+              ...buildOfflineTemplateFromImageAndPrompt(promptTxt, imageMetrics),
+              _isGraphicFrame: Boolean(imageMetrics?.isBlankFrameTemplate)
+            };
+          } else {
+            throw aiErr;
+          }
+        }
       } else {
         preset = {
           id: nextId('tpl'),
-          ...buildOfflineTemplateFromImageAndPrompt(promptTxt, imageMetrics)
+          ...buildOfflineTemplateFromImageAndPrompt(promptTxt, imageMetrics),
+          _isGraphicFrame: Boolean(imageMetrics?.isBlankFrameTemplate)
         };
       }
+
+      // If reference is a blank graphic frame / mockup image, bake the ACTUAL frame graphic 1:1 with exact rounded video cutout!
+      if ((preset._isGraphicFrame || imageMetrics?.isBlankFrameTemplate) && pendingSampleImage?.dataUrl) {
+        const framePrep = await prepareImageForAiVision(pendingSampleImage, 1920, 0.92);
+        const frameDataUrl = framePrep?.base64
+          ? `data:${framePrep.mime || 'image/jpeg'};base64,${framePrep.base64}`
+          : pendingSampleImage.dataUrl;
+        preset.template.enabled = true;
+        preset.template.outerBlur = false;
+        preset.template.bgImageDataUrl = frameDataUrl;
+        preset.fitMode = 'cover';
+        // Prefer exact pixel-measured cutout box over rough LLM coordinates whenever blank frame detector measured it cleanly!
+        if (imageMetrics?.customBox) {
+          preset.template.customBox = structuredClone(imageMetrics.customBox);
+          preset.template.boxOffsetY = 0;
+        }
+        if (imageMetrics?.partBadge?.found) {
+          preset.template.partY = imageMetrics.partBadge.centerY;
+          preset.template.partDrawnInFrame = true;
+          preset.template.partStyle = 'pill_outline';
+          preset.template.partBorderColor = imageMetrics.partBadge.borderHex || preset.template.partBorderColor || '#52b6e7';
+          preset.template.accentColor = imageMetrics.partBadge.borderHex || preset.template.accentColor;
+          if (!preset.template.partText) preset.template.partText = 'PART 1';
+        }
+        if (imageMetrics && !imageMetrics.hasHeaderText) {
+          preset.template.titleTop = '';
+          preset.template.titleBottom = '';
+          preset.template.watermark = '';
+          if (imageMetrics.titleTopY) preset.template.titleTopY = imageMetrics.titleTopY;
+          if (imageMetrics.titleBottomY) preset.template.titleBottomY = imageMetrics.titleBottomY;
+        }
+        preset._cloneSummary = [
+          'Khung ảnh mẫu 1:1',
+          preset.template.customBox ? `Ô video bo góc (${Math.round(preset.template.customBox.w * 100)}%×${Math.round(preset.template.customBox.h * 100)}%)` : 'Khung 4:3',
+          preset.template.partDrawnInFrame ? 'Badge Part khớp vị trí' : ''
+        ].filter(Boolean).join(' • ');
+      }
+      delete preset._isGraphicFrame;
 
       applyTemplatePreset(preset);
       // Save automatically into custom template library so user can reuse it anytime!
@@ -4629,6 +5031,9 @@ function bindTemplateControls() {
       customs.unshift(preset);
       saveCustomTemplates(customs.slice(0, 15));
       renderTemplatePresetList();
+      if (fallbackNotice) {
+        showToast(fallbackNotice, 'warn');
+      }
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -4718,34 +5123,83 @@ function bindPreviewTextDrag() {
       y: (e.clientY - rect.top) * (cvs.height / Math.max(1, rect.height))
     };
   };
-  const contentBox = () => {
-    const vp = engine.getTemplateViewport(cvs.width, cvs.height);
-    return { x: vp.x, y: vp.y, w: vp.w, h: vp.h };
-  };
 
   let drag = null;
 
+  const snapCenterX = (nx, threshold = 0.013) => {
+    if (Math.abs(nx - 0.5) <= threshold) return { x: 0.5, snapped: true };
+    return { x: nx, snapped: false };
+  };
+
+  // Visual cursor cue on hover over ANY draggable element (Title, Part, Watermark, Subtitles, Video Box)
+  cvs.addEventListener('pointermove', (e) => {
+    if (drag) return;
+    const pt = canvasPoint(e);
+    const hit = engine.hitTestTextAt?.(pt.x, pt.y);
+    cvs.style.cursor = hit ? 'grab' : '';
+  });
+  cvs.addEventListener('pointerleave', () => {
+    if (!drag) cvs.style.cursor = '';
+  });
+
   cvs.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.altKey) return;
     const pt = canvasPoint(e);
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
     if (!hit) return;
-    if (hit.id === 'tpl:titleTop' || hit.id === 'tpl:titleBottom') {
+
+    if (hit.id === 'tpl:titleTop' || hit.id === 'tpl:titleBottom' || hit.id === 'tpl:part' || hit.id === 'tpl:watermark') {
       const tpl = store.project.template;
       if (!tpl || !tpl.enabled) return;
       e.preventDefault();
       e.stopPropagation();
       if (store.isPlaying) engine.pause();
       store.pushUndo();
+      const kindMap = {
+        'tpl:titleTop': 'titleTop',
+        'tpl:titleBottom': 'titleBottom',
+        'tpl:part': 'part',
+        'tpl:watermark': 'watermark'
+      };
       drag = {
         tpl,
-        tplKey: hit.id === 'tpl:titleTop' ? 'Top' : 'Bottom',
+        kind: kindMap[hit.id],
         offX: hit.cx - pt.x,
-        offY: hit.cy - pt.y
+        offY: hit.cy - pt.y,
+        halfW: hit.halfW,
+        halfH: hit.halfH
       };
+      cvs.style.cursor = 'grabbing';
       try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       return;
     }
+
+    if (hit.id === 'tpl:videoBox') {
+      const tpl = store.project.template;
+      if (!tpl || !tpl.enabled) return;
+      // Hold Space/Shift to pan zoomed stage instead of dragging video box
+      if (e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (store.isPlaying) engine.pause();
+      store.pushUndo();
+      const vp = engine.getTemplateViewport(cvs.width, cvs.height);
+      drag = {
+        tpl,
+        kind: 'videoBox',
+        startX: pt.x,
+        startY: pt.y,
+        origBoxOffsetX: Number(tpl.boxOffsetX || 0),
+        origBoxOffsetY: Number(tpl.boxOffsetY || 0),
+        origCustomBox: tpl.customBox ? structuredClone(tpl.customBox) : null,
+        vpW: vp.w,
+        vpH: vp.h
+      };
+      cvs.style.cursor = 'grabbing';
+      try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      return;
+    }
+
     const tc = store.project.textClips.find((t) => t.id === hit.id);
     if (!tc) return;
     e.preventDefault();
@@ -4753,7 +5207,8 @@ function bindPreviewTextDrag() {
     if (store.isPlaying) engine.pause();
     store.pushUndo();
     store.selected = { track: 'text', id: tc.id };
-    drag = { tc, offX: hit.cx - pt.x, offY: hit.cy - pt.y };
+    drag = { tc, offX: hit.cx - pt.x, offY: hit.cy - pt.y, halfW: hit.halfW, halfH: hit.halfH };
+    cvs.style.cursor = 'grabbing';
     try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     store.emit('select');
   });
@@ -4761,23 +5216,107 @@ function bindPreviewTextDrag() {
   window.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const pt = canvasPoint(e);
-    if (drag.tpl) {
-      const nx = Math.max(0, Math.min(1, (pt.x + drag.offX) / Math.max(1, cvs.width)));
-      const ny = Math.max(0, Math.min(1, (pt.y + drag.offY) / Math.max(1, cvs.height)));
-      drag.tpl[`title${drag.tplKey}X`] = Number(nx.toFixed(4));
-      drag.tpl[`title${drag.tplKey}Y`] = Number(ny.toFixed(4));
+    const W = Math.max(1, cvs.width);
+    const H = Math.max(1, cvs.height);
+
+    if (drag.tpl && drag.kind === 'videoBox') {
+      const dx = pt.x - drag.startX;
+      const dy = pt.y - drag.startY;
+      if (drag.origCustomBox) {
+        let nx = Math.max(0, Math.min(1 - drag.origCustomBox.w, drag.origCustomBox.x + dx / W));
+        const ny = Math.max(0.02, Math.min(0.98 - drag.origCustomBox.h, drag.origCustomBox.y + dy / H));
+        const centerX = nx + drag.origCustomBox.w / 2;
+        const snapped = Math.abs(centerX - 0.5) <= 0.014;
+        if (snapped) nx = Math.max(0, (1 - drag.origCustomBox.w) / 2);
+        drag.tpl.customBox = {
+          ...drag.origCustomBox,
+          x: Number(nx.toFixed(4)),
+          y: Number(ny.toFixed(4))
+        };
+        drag.tpl.boxOffsetX = 0;
+        drag.tpl.boxOffsetY = 0;
+        const vp = engine.getTemplateViewport(W, H);
+        engine.activeDragGuide = {
+          snapCenterX: snapped,
+          cx: vp.x + vp.w / 2,
+          cy: vp.y + vp.h / 2,
+          box: { x: vp.x, y: vp.y, w: vp.w, h: vp.h },
+          label: `Khung video • X ${Math.round(nx * 100)}% • Y ${Math.round(ny * 100)}%`
+        };
+      } else {
+        let nextOffX = Math.round(Math.max(-100, Math.min(100, drag.origBoxOffsetX + (dx / (W * 0.25)) * 100)));
+        const nextOffY = Math.round(Math.max(-100, Math.min(100, drag.origBoxOffsetY + (dy / (H * 0.25)) * 100)));
+        const snapped = Math.abs(nextOffX) <= 4;
+        if (snapped) nextOffX = 0;
+        drag.tpl.boxOffsetX = nextOffX;
+        drag.tpl.boxOffsetY = nextOffY;
+        const vp = engine.getTemplateViewport(W, H);
+        engine.activeDragGuide = {
+          snapCenterX: snapped,
+          cx: vp.x + vp.w / 2,
+          cy: vp.y + vp.h / 2,
+          box: { x: vp.x, y: vp.y, w: vp.w, h: vp.h },
+          label: `Khung video • X ${nextOffX}% • Y ${nextOffY}%`
+        };
+        if ($('tplBoxOffsetX')) $('tplBoxOffsetX').value = String(nextOffX);
+        if ($('tplBoxOffsetY')) $('tplBoxOffsetY').value = String(nextOffY);
+        if ($('valTplOffsetY')) $('valTplOffsetY').textContent = `X ${nextOffX}% • Y ${nextOffY}%`;
+      }
       engine.renderCurrentFrame();
-      const xPct = Math.round(nx * 100);
-      const yPct = Math.round(ny * 100);
-      if ($(`tplTitle${drag.tplKey}X`)) $(`tplTitle${drag.tplKey}X`).value = String(xPct);
-      if ($(`tplTitle${drag.tplKey}Y`)) $(`tplTitle${drag.tplKey}Y`).value = String(yPct);
-      const valEl = $(`valTplTitle${drag.tplKey}`);
-      if (valEl) valEl.textContent = `X ${xPct}% • Y ${yPct}%`;
       return;
     }
-    // Free drag across FULL 9:16 canvas (can move freely above/below the 4:3 box; horizontal width stays safely inside video!)
-    const nx = Math.max(0, Math.min(1, (pt.x + drag.offX) / Math.max(1, cvs.width)));
-    const ny = Math.max(0, Math.min(1, (pt.y + drag.offY) / Math.max(1, cvs.height)));
+
+    if (drag.tpl) {
+      const rawNx = Math.max(0.02, Math.min(0.98, (pt.x + drag.offX) / W));
+      const ny = Math.max(0.02, Math.min(0.98, (pt.y + drag.offY) / H));
+      const { x: nx, snapped } = snapCenterX(rawNx, 0.014);
+      const rx = Number(nx.toFixed(4));
+      const ry = Number(ny.toFixed(4));
+      const xPct = Number((rx * 100).toFixed(1));
+      const yPct = Number((ry * 100).toFixed(1));
+
+      let labelPrefix = '';
+      if (drag.kind === 'titleTop' || drag.kind === 'titleBottom') {
+        const k = drag.kind === 'titleTop' ? 'Top' : 'Bottom';
+        drag.tpl[`title${k}X`] = rx;
+        drag.tpl[`title${k}Y`] = ry;
+        if ($(`tplTitle${k}X`)) $(`tplTitle${k}X`).value = String(Math.round(xPct));
+        if ($(`tplTitle${k}Y`)) $(`tplTitle${k}Y`).value = String(Math.round(yPct));
+        if ($(`valTplTitle${k}`)) $(`valTplTitle${k}`).textContent = `X ${Math.round(xPct)}% • Y ${Math.round(yPct)}%`;
+        labelPrefix = k === 'Top' ? 'Title trên' : 'Title dưới';
+      } else if (drag.kind === 'part') {
+        drag.tpl.partX = rx;
+        drag.tpl.partY = ry;
+        if ($('tplPartX')) $('tplPartX').value = String(xPct);
+        if ($('tplPartY')) $('tplPartY').value = String(yPct);
+        if ($('valTplPart')) $('valTplPart').textContent = `X ${xPct}% • Y ${yPct}%`;
+        labelPrefix = 'PART';
+      } else if (drag.kind === 'watermark') {
+        drag.tpl.watermarkX = rx;
+        drag.tpl.watermarkY = ry;
+        if ($('tplWatermarkX')) $('tplWatermarkX').value = String(xPct);
+        if ($('tplWatermarkY')) $('tplWatermarkY').value = String(yPct);
+        if ($('valTplWatermark')) $('valTplWatermark').textContent = `X ${xPct}% • Y ${yPct}%`;
+        labelPrefix = 'Watermark';
+      }
+
+      const cx = rx * W;
+      const cy = ry * H;
+      engine.activeDragGuide = {
+        snapCenterX: snapped,
+        cx,
+        cy,
+        box: { x: cx - drag.halfW, y: cy - drag.halfH, w: drag.halfW * 2, h: drag.halfH * 2 },
+        label: `${labelPrefix} • X ${xPct}% • Y ${yPct}%`
+      };
+      engine.renderCurrentFrame();
+      return;
+    }
+
+    // Free drag across FULL 9:16 canvas for subtitles & text clips
+    const rawNx = Math.max(0.02, Math.min(0.98, (pt.x + drag.offX) / W));
+    const ny = Math.max(0.02, Math.min(0.98, (pt.y + drag.offY) / H));
+    const { x: nx, snapped } = snapCenterX(rawNx, 0.014);
     const rx = Number(nx.toFixed(4));
     const ry = Number(ny.toFixed(4));
     if (drag.tc.isSubtitle) {
@@ -4789,9 +5328,18 @@ function bindPreviewTextDrag() {
       drag.tc.posX = rx;
       drag.tc.posY = ry;
     }
+    const xPct = Math.round(rx * 100);
+    const yPct = Math.round(ry * 100);
+    const cx = rx * W;
+    const cy = ry * H;
+    engine.activeDragGuide = {
+      snapCenterX: snapped,
+      cx,
+      cy,
+      box: { x: cx - (drag.halfW || 60), y: cy - (drag.halfH || 24), w: (drag.halfW || 60) * 2, h: (drag.halfH || 24) * 2 },
+      label: `${drag.tc.isSubtitle ? 'Phụ đề' : 'Chữ'} • X ${xPct}% • Y ${yPct}%`
+    };
     engine.renderCurrentFrame();
-    const xPct = Math.round(nx * 100);
-    const yPct = Math.round(ny * 100);
     if ($('subPosX')) $('subPosX').value = String(xPct);
     if ($('subPosY')) $('subPosY').value = String(yPct);
     if ($('subPosValue')) $('subPosValue').textContent = `X ${xPct}% • Y ${yPct}%`;
@@ -4805,11 +5353,15 @@ function bindPreviewTextDrag() {
     if (!drag) return;
     const wasTpl = Boolean(drag.tpl);
     drag = null;
+    cvs.style.cursor = '';
+    engine.activeDragGuide = null;
     if (wasTpl) {
       renderTemplateControls();
+      schedulePersistActiveForm();
       engine.renderCurrentFrame();
       return;
     }
+    engine.renderCurrentFrame();
     store.emit('subtitles');
   };
   window.addEventListener('pointerup', finish);
@@ -5145,6 +5697,185 @@ function bindCensorBeepControls() {
   renderCensorDetectedList();
 }
 
+// ---------------- VOICE FILTER PRESETS (STUDIO VOICE FX) ----------------
+function renderVoiceFxControls() {
+  const grid = $('voiceFxPresetGrid');
+  if (!grid) return;
+  if (!store.project.voiceFilter) {
+    store.project.voiceFilter = createDefaultVoiceFilter();
+  }
+  const vf = store.project.voiceFilter;
+  const activeId = vf.preset || 'none';
+  const activeMeta = VOICE_FILTER_PRESETS.find((p) => p.id === activeId) || VOICE_FILTER_PRESETS[0];
+
+  const badge = $('voiceFxActiveBadge');
+  if (badge) {
+    badge.textContent = activeId === 'none' ? 'Giọng gốc' : activeMeta.badge;
+    badge.classList.toggle('active', activeId !== 'none');
+  }
+
+  grid.innerHTML = VOICE_FILTER_PRESETS.map((p) => `
+    <button type="button" class="voice-fx-card${p.id === activeId ? ' active' : ''}" data-vfx="${p.id}">
+      <div class="voice-fx-card-top">
+        <span class="voice-fx-card-title">${escapeHtml(p.name)}</span>
+        <span class="voice-fx-card-tag">${escapeHtml(p.badge)}</span>
+      </div>
+      <div class="voice-fx-card-desc">${escapeHtml(p.desc)}</div>
+    </button>
+  `).join('');
+
+  const tuning = $('voiceFxTuningBox');
+  if (tuning) tuning.classList.toggle('hidden', activeId === 'none');
+  const abBtn = $('btnVfxAbToggle');
+  if (abBtn) {
+    const bypassed = Boolean(engine.voiceBypass);
+    abBtn.textContent = bypassed
+      ? '🔇 Đang nghe: GIỌNG GỐC (bấm bật lại bộ lọc)'
+      : '🎧 Đang nghe: ĐÃ LỌC (bấm so sánh Gốc)';
+    abBtn.style.borderColor = bypassed ? '#f59e0b' : '#2dd4bf';
+    abBtn.style.color = bypassed ? '#fde68a' : '#5eead4';
+  }
+
+  const pitchVal = Number(vf.pitchPct ?? 0);
+  if ($('vfxPitchPct')) $('vfxPitchPct').value = String(pitchVal);
+  if ($('valVfxPitch')) $('valVfxPitch').textContent = `${pitchVal > 0 ? '+' : ''}${pitchVal}%`;
+  $('vfxPitchPills')?.querySelectorAll('[data-pitch]').forEach((b) => {
+    b.classList.toggle('active', Math.abs(Number(b.dataset.pitch) - pitchVal) < 0.01);
+  });
+
+  $('vfxStealthBox')?.classList.toggle('hidden', activeId !== 'anime_stealth');
+  if ($('vfxReverbMs')) $('vfxReverbMs').value = String(vf.reverbMs ?? 20);
+  if ($('valVfxReverb')) $('valVfxReverb').textContent = `${Math.round(vf.reverbMs ?? 20)} ms`;
+  if ($('vfxHaasMs')) $('vfxHaasMs').value = String(vf.haasMs ?? 8);
+  if ($('valVfxHaas')) $('valVfxHaas').textContent = `${Math.round(vf.haasMs ?? 8)} ms`;
+
+  $('vfxComedyBox')?.classList.toggle('hidden', activeId !== 'punchy_comedy');
+
+  $('vfxBgmSwapBox')?.classList.toggle('hidden', activeId !== 'bgm_swap');
+  const bgmVol = Number(vf.bgmVol ?? 0.1);
+  if ($('vfxBgmVol')) $('vfxBgmVol').value = String(bgmVol);
+  if ($('valVfxBgmVol')) $('valVfxBgmVol').textContent = `${Math.round(bgmVol * 100)}%`;
+  if ($('vfxUseDemucs')) $('vfxUseDemucs').checked = vf.useDemucs !== false;
+  const demucsEl = $('vfxDemucsStatus');
+  if (demucsEl) {
+    const hasDemucs = Boolean(store.serverCapabilities?.demucs);
+    demucsEl.textContent = hasDemucs
+      ? '✅ Demucs sẵn sàng (tách Vocal 100%)'
+      : '⚡ FFmpeg Vocal Focus (cài Demucs để tách 100%)';
+    demucsEl.classList.toggle('ready', hasDemucs);
+  }
+
+  $('vfxAmbientBox')?.classList.toggle('hidden', activeId !== 'ambient_bed');
+  const noiseDb = Number(vf.noiseDb ?? -38);
+  if ($('vfxNoiseDb')) $('vfxNoiseDb').value = String(noiseDb);
+  if ($('valVfxNoiseDb')) $('valVfxNoiseDb').textContent = `${Math.round(noiseDb)} dB`;
+  if ($('vfxDynaudnorm')) $('vfxDynaudnorm').checked = vf.dynaudnorm !== false;
+}
+
+function bindVoiceFxControls() {
+  const applyVfx = (mutator, { toastMsg = '' } = {}) => {
+    if (!store.project.voiceFilter) store.project.voiceFilter = createDefaultVoiceFilter();
+    mutator(store.project.voiceFilter);
+    engine.voiceBypass = false;
+    engine.ensureVoiceRackAndAttachAll(true);
+    engine.renderCurrentFrame();
+    renderVoiceFxControls();
+    schedulePersistActiveForm();
+    if (toastMsg) showToast(toastMsg, 'success');
+  };
+
+  $('btnVfxAbToggle')?.addEventListener('click', () => {
+    engine.voiceBypass = !engine.voiceBypass;
+    engine.ensureVoiceRackAndAttachAll(true);
+    renderVoiceFxControls();
+    showToast(engine.voiceBypass ? 'Đang nghe GIỌNG GỐC (tạm tắt bộ lọc để so sánh)' : 'Đã bật lại BỘ LỌC GIỌNG!', 'info');
+  });
+
+  $('voiceFxPresetGrid')?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-vfx]');
+    if (!card) return;
+    const presetId = card.dataset.vfx;
+    const meta = VOICE_FILTER_PRESETS.find((p) => p.id === presetId);
+    if (!meta) return;
+    store.pushUndo();
+    applyVfx((vf) => {
+      vf.preset = presetId;
+      vf.pitchPct = meta.defaults.pitchPct;
+      vf.reverbMs = meta.defaults.reverbMs || 20;
+      vf.haasMs = meta.defaults.haasMs ?? 8;
+      vf.noiseDb = meta.defaults.noiseDb ?? -38;
+      vf.bgmVol = meta.defaults.bgmVol ?? 0.1;
+      vf.useDemucs = meta.defaults.useDemucs !== false;
+      vf.dynaudnorm = meta.defaults.dynaudnorm !== false;
+    }, {
+      toastMsg: presetId === 'none'
+        ? 'Đã tắt bộ lọc giọng nói (về giọng gốc).'
+        : `Đã bật bộ lọc giọng: ${meta.name}!`
+    });
+    if (presetId === 'bgm_swap') {
+      const bgm = store.getBgmClip();
+      if (bgm) {
+        bgm.volume = store.project.voiceFilter.bgmVol;
+        renderBgmSlot();
+      }
+    }
+  });
+
+  $('vfxPitchPct')?.addEventListener('input', (e) => {
+    applyVfx((vf) => { vf.pitchPct = Number(e.target.value) || 0; });
+  });
+  $('vfxPitchPills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pitch]');
+    if (!btn) return;
+    applyVfx((vf) => { vf.pitchPct = Number(btn.dataset.pitch) || 0; });
+  });
+  $('vfxReverbMs')?.addEventListener('input', (e) => {
+    applyVfx((vf) => { vf.reverbMs = Number(e.target.value) || 20; });
+  });
+  $('vfxHaasMs')?.addEventListener('input', (e) => {
+    applyVfx((vf) => { vf.haasMs = Number(e.target.value) || 0; });
+  });
+  $('vfxComedyBox')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.vfx-speed-btn');
+    if (!btn) return;
+    const spd = Number(btn.dataset.speed) || 1.08;
+    if (store.project.videoClips.length === 0) {
+      return showToast('Chưa có clip video trên timeline để chỉnh tốc độ.', 'warn');
+    }
+    store.pushUndo();
+    for (const c of store.project.videoClips) c.speed = spd;
+    store.emit('video');
+    showToast(`🔥 Đã áp tốc độ ${spd}x kết hợp Punchy Comedy cho toàn bộ clip!`, 'success');
+  });
+  $('vfxBgmVol')?.addEventListener('input', (e) => {
+    const v = Number(e.target.value) || 0.1;
+    applyVfx((vf) => { vf.bgmVol = v; });
+    const bgm = store.getBgmClip();
+    if (bgm) {
+      bgm.volume = v;
+      renderBgmSlot();
+    }
+  });
+  $('vfxUseDemucs')?.addEventListener('change', (e) => {
+    applyVfx((vf) => { vf.useDemucs = e.target.checked; });
+  });
+  $('btnVfxPickBgm')?.addEventListener('click', () => $('bgmFileInput')?.click());
+  $('vfxNoiseDb')?.addEventListener('input', (e) => {
+    applyVfx((vf) => { vf.noiseDb = Number(e.target.value) || -38; });
+  });
+  $('vfxDynaudnorm')?.addEventListener('change', (e) => {
+    applyVfx((vf) => { vf.dynaudnorm = e.target.checked; });
+  });
+
+  store.subscribe((reason) => {
+    if (reason === 'undo' || reason === 'redo' || reason === 'init') {
+      renderVoiceFxControls();
+      engine.syncVoiceFilterChain(store.isPlaying);
+    }
+  });
+  renderVoiceFxControls();
+}
+
 // Boot
 initPresetGrids();
 bindPreviewControls();
@@ -5155,6 +5886,7 @@ bindVideoInspector();
 bindSubtitleControls();
 bindCensorBeepControls();
 bindTemplateControls();
+bindVoiceFxControls();
 renderAll('init');
 // Re-render canvas once Google Fonts (Anton, Bebas Neue...) finish loading
 document.fonts?.ready?.then(() => engine.renderCurrentFrame());
@@ -5174,4 +5906,5 @@ getSystemCapabilities().then((caps) => {
     $('exportGpuWorkersGroup')?.classList.add('hidden');
   }
   renderApiBadge();
+  renderVoiceFxControls();
 }).catch(() => {});

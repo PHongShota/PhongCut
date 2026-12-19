@@ -199,9 +199,32 @@
                 <span class="tpl-hint">Mẹo: Bọc *từ khóa* trong Title Top/Bottom để tô màu highlight riêng từ đó.</span>
               </div>
 
-              <div class="trim-inputs">
-                <label>Chữ Part<input id="tplPartText" class="dark-input" placeholder="PART 1"></label>
-                <label>Watermark<input id="tplWatermark" class="dark-input" placeholder="@YourChannel"></label>
+              <div class="field-group">
+                <span class="tpl-hint" style="color:#7dd3fc">💡 Mẹo: Bạn có thể <strong>kéo thả trực tiếp bằng chuột</strong> mọi thành phần trên màn hình xem trước (Tiêu đề, chữ Part, Watermark, Phụ đề, Khung video) — tự bắt dính giữa X 50%!</span>
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Chữ Part</label><span id="valTplPart">X 50% • Y 78% • 100%</span></div>
+                <input id="tplPartText" class="dark-input" placeholder="PART 1">
+                <div class="sub-pos-grid" style="margin-top:6px">
+                  <label>Ngang (X)<input id="tplPartX" type="range" min="0" max="100" step="0.5" value="50"></label>
+                  <label>Dọc (Y)<input id="tplPartY" type="range" min="0" max="100" step="0.5" value="78"></label>
+                </div>
+                <div class="field-row" style="margin-top:6px"><label>Cỡ chữ Part</label><span id="valTplPartScale">100%</span></div>
+                <input id="tplPartScale" type="range" min="0.5" max="1.8" step="0.05" value="1">
+                <div class="row-buttons" style="margin-top:4px"><button id="btnPartPosReset" class="btn-secondary" type="button">Part về giữa / mặc định</button></div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-row"><label>Watermark</label><span id="valTplWatermark">X 50% • Y 86% • 100%</span></div>
+                <input id="tplWatermark" class="dark-input" placeholder="@YourChannel">
+                <div class="sub-pos-grid" style="margin-top:6px">
+                  <label>Ngang (X)<input id="tplWatermarkX" type="range" min="0" max="100" step="0.5" value="50"></label>
+                  <label>Dọc (Y)<input id="tplWatermarkY" type="range" min="0" max="100" step="0.5" value="86"></label>
+                </div>
+                <div class="field-row" style="margin-top:6px"><label>Cỡ Watermark</label><span id="valTplWatermarkScale">100%</span></div>
+                <input id="tplWatermarkScale" type="range" min="0.5" max="1.8" step="0.05" value="1">
+                <div class="row-buttons" style="margin-top:4px"><button id="btnWatermarkPosReset" class="btn-secondary" type="button">Watermark về mặc định</button></div>
               </div>
 
               <div class="field-group">
@@ -214,8 +237,19 @@
               </div>
 
               <div class="field-group">
-                <div class="field-row"><label>Vị trí khung 4:3 (lên/xuống)</label><span id="valTplOffsetY">0%</span></div>
-                <input id="tplBoxOffsetY" type="range" min="-100" max="100" value="0">
+                <div class="field-row"><label>Vị trí Khung Video (hoặc kéo trên video)</label><span id="valTplOffsetY">X 0% • Y 0%</span></div>
+                <div class="sub-pos-grid">
+                  <label>Ngang (X)<input id="tplBoxOffsetX" type="range" min="-100" max="100" step="1" value="0"></label>
+                  <label>Dọc (Y)<input id="tplBoxOffsetY" type="range" min="-100" max="100" step="1" value="0"></label>
+                </div>
+                <div class="field-row" style="margin-top:6px"><label>Kích thước &amp; Bo góc Khung Video</label><span id="valTplBoxSize">Mặc định</span></div>
+                <div class="sub-pos-grid">
+                  <label>Rộng (W)<input id="tplBoxW" type="range" min="35" max="100" step="0.5" value="100"></label>
+                  <label>Cao (H)<input id="tplBoxH" type="range" min="20" max="85" step="0.5" value="42"></label>
+                </div>
+                <div class="field-row" style="margin-top:4px"><label>Bo góc khung</label><span id="valTplBoxRadius">0%</span></div>
+                <input id="tplBoxRadius" type="range" min="0" max="12" step="0.2" value="0">
+                <div class="row-buttons" style="margin-top:4px"><button id="btnBoxPosReset" class="btn-secondary" type="button">Khung video về giữa</button></div>
               </div>
 
               <label class="checkbox-row"><input id="tplUnderline" type="checkbox" checked> Hiện gạch chân màu dưới chữ Part</label>
@@ -557,8 +591,72 @@
             </div>
           </div>
           <div id="ins-audio" class="ins-pane">
+            <div id="voiceFxSection" class="voice-fx-section">
+              <div class="voice-fx-header">
+                <div>
+                  <strong>🎙️ Bộ lọc giọng nói (Voice FX)</strong>
+                  <span class="voice-fx-sub">Áp dụng nghe thử trực tiếp &amp; render chuẩn phòng thu FFmpeg</span>
+                </div>
+                <span id="voiceFxActiveBadge" class="voice-fx-badge">Giọng gốc</span>
+              </div>
+
+              <div id="voiceFxPresetGrid" class="voice-fx-grid"></div>
+
+              <div id="voiceFxTuningBox" class="voice-fx-tuning hidden">
+                <div class="vfx-ab-row">
+                  <button type="button" id="btnVfxAbToggle" class="btn-secondary vfx-ab-btn">🎧 Đang nghe: ĐÃ LỌC (bấm so sánh Gốc)</button>
+                </div>
+                <div id="vfxPitchRow" class="field-group">
+                  <div class="field-row"><label>Đổi Pitch vi mô (tách khỏi tốc độ)</label><span id="valVfxPitch">0%</span></div>
+                  <input id="vfxPitchPct" type="range" min="-6" max="6" step="0.5" value="0">
+                  <div id="vfxPitchPills" class="vfx-quick-pills">
+                    <button type="button" class="vfx-pill" data-pitch="-3">-3%</button>
+                    <button type="button" class="vfx-pill" data-pitch="-1.5">-1.5%</button>
+                    <button type="button" class="vfx-pill" data-pitch="0">0%</button>
+                    <button type="button" class="vfx-pill" data-pitch="1.5">+1.5%</button>
+                    <button type="button" class="vfx-pill" data-pitch="2.5">+2.5%</button>
+                    <button type="button" class="vfx-pill" data-pitch="3.5">+3.5%</button>
+                    <button type="button" class="vfx-pill" data-pitch="4">+4%</button>
+                  </div>
+                </div>
+
+                <div id="vfxStealthBox" class="field-group hidden">
+                  <div class="field-row"><label>Micro-Reverb cực ngắn</label><span id="valVfxReverb">20 ms</span></div>
+                  <input id="vfxReverbMs" type="range" min="16" max="26" step="1" value="20">
+                  <div class="field-row" style="margin-top:6px"><label>Lệch pha Stereo (Haas delay tai phải)</label><span id="valVfxHaas">8 ms</span></div>
+                  <input id="vfxHaasMs" type="range" min="0" max="14" step="1" value="8">
+                </div>
+
+                <div id="vfxComedyBox" class="field-group hidden">
+                  <div class="field-row"><label>Kết hợp nhanh tốc độ Punchy Comedy</label></div>
+                  <div class="vfx-quick-pills">
+                    <button type="button" class="vfx-pill vfx-speed-btn" data-speed="1.05">1.05x</button>
+                    <button type="button" class="vfx-pill vfx-speed-btn" data-speed="1.08">1.08x</button>
+                    <button type="button" class="vfx-pill vfx-speed-btn" data-speed="1.12">1.12x</button>
+                    <button type="button" class="vfx-pill vfx-speed-btn" data-speed="1.15">1.15x</button>
+                  </div>
+                </div>
+
+                <div id="vfxBgmSwapBox" class="field-group hidden">
+                  <div class="field-row"><label>Âm lượng nhạc nền thay thế (8–12%)</label><span id="valVfxBgmVol">10%</span></div>
+                  <input id="vfxBgmVol" type="range" min="0.06" max="0.2" step="0.01" value="0.1">
+                  <label class="checkbox-row" style="margin-top:6px"><input id="vfxUseDemucs" type="checkbox" checked> Dùng Demucs tách Vocal (tự fallback lọc giữa FFmpeg nếu chưa cài)</label>
+                  <div class="vfx-status-row">
+                    <span id="vfxDemucsStatus" class="vfx-status-pill">Đang kiểm tra Demucs...</span>
+                    <button type="button" id="btnVfxPickBgm" class="btn-secondary" style="padding:4px 8px;font-size:11px">🎵 Chọn BGM</button>
+                  </div>
+                </div>
+
+                <div id="vfxAmbientBox" class="field-group hidden">
+                  <div class="field-row"><label>Mức Room Tone / Pink Noise</label><span id="valVfxNoiseDb">-38 dB</span></div>
+                  <input id="vfxNoiseDb" type="range" min="-42" max="-34" step="1" value="-38">
+                  <label class="checkbox-row" style="margin-top:6px"><input id="vfxDynaudnorm" type="checkbox" checked> Cân bằng động nhẹ (Dynamic Normalization)</label>
+                </div>
+              </div>
+            </div>
+
             <div id="inspectorAudio" class="hidden">
-              <div class="field-group"><div class="field-row"><label>Âm lượng</label><span id="valAudioVol"></span></div><input id="insAudioVolume" type="range" min="0" max="2" step=".05"></div>
+              <div class="field-group"><div class="field-row"><label>Âm lượng clip âm thanh</label><span id="valAudioVol"></span></div><input id="insAudioVolume" type="range" min="0" max="2" step=".05"></div>
               <div class="trim-inputs"><label>Bắt đầu<input id="insAudioStart" class="dark-input" type="number"></label><label>Thời lượng<input id="insAudioDur" class="dark-input" type="number"></label></div>
             </div>
           </div>

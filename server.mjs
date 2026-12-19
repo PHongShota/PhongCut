@@ -7,6 +7,7 @@ import { isFasterWhisperAvailable, transcribeWithFasterWhisper } from './lib/whi
 import { buildAssSubtitles } from './lib/ass_builder.mjs';
 import {
   checkNvencSupport,
+  checkDemucsAvailable,
   saveUploadedMedia,
   checkUploadedMediaIds,
   startGpuExportJob,
@@ -138,22 +139,32 @@ SUPPORTED OPERATIONS:
 
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    let raw = '';
+    const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error('Payload too large'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      raw += chunk.toString('utf8');
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        const err = new Error(`Dữ liệu/ảnh gửi lên quá lớn (vượt giới hạn ${Math.round(maxBytes / (1024 * 1024))}MB).`);
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
       try {
+        const raw = Buffer.concat(chunks).toString('utf8');
         resolve(raw ? JSON.parse(raw) : {});
       } catch {
-        reject(new Error('Invalid JSON body'));
+        const err = new Error('Invalid JSON body');
+        err.statusCode = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
@@ -645,7 +656,7 @@ async function handleApi(req, res, pathname, url) {
   try {
     // 1. System capabilities (faster-whisper + FFmpeg NVENC GPU + Server API Key)
     if (pathname === '/api/system/capabilities' && req.method === 'GET') {
-      const gpu = await checkNvencSupport();
+      const [gpu, demucsInfo] = await Promise.all([checkNvencSupport(), checkDemucsAvailable()]);
       const envKey = String(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
       const serverProvider = envKey ? detectProvider(envKey, process.env.OPENAI_API_KEY ? 'openai' : 'gemini') : '';
       return sendJson(res, 200, {
@@ -657,6 +668,7 @@ async function handleApi(req, res, pathname, url) {
         ffmpeg: gpu.ffmpeg,
         nvenc: gpu.nvenc,
         gpuName: gpu.gpuName,
+        demucs: Boolean(demucsInfo?.available),
         serverHasApiKey: Boolean(envKey),
         serverProvider,
         exportOutputDir: IS_RENDER ? '' : getExportOutputDir()
@@ -947,7 +959,7 @@ async function handleApi(req, res, pathname, url) {
     }
 
     if (pathname === '/api/templates' && req.method === 'POST') {
-      const body = await readJsonBody(req, 5 * 1024 * 1024);
+      const body = await readJsonBody(req, 25 * 1024 * 1024);
       const tplFile = path.join(__dirname, '.saved-templates.json');
       let existing = { customTemplates: [], activeForm: null };
       try {
@@ -1162,7 +1174,12 @@ async function handleApi(req, res, pathname, url) {
       return sendJson(res, 405, { error: 'Method not allowed' });
     }
 
-    const maxBytes = pathname === '/api/ai/transcribe' ? 30 * 1024 * 1024 : 2 * 1024 * 1024;
+    const maxBytes =
+      pathname === '/api/ai/transcribe'
+        ? 30 * 1024 * 1024
+        : pathname === '/api/ai/template'
+          ? 25 * 1024 * 1024
+          : 4 * 1024 * 1024;
     const body = await readJsonBody(req, maxBytes);
     const { apiKey = '', baseUrl = '', prompt = '', projectState = null, history = [] } = body;
 
@@ -1211,13 +1228,17 @@ async function handleApi(req, res, pathname, url) {
 
     if (pathname === '/api/ai/template') {
       const { imageBase64 = '', imageMime = 'image/jpeg', prompt: tplPrompt = '', imageMetrics = null } = body;
+      console.log(
+        `[AI Template] image=${imageBase64 ? `${Math.round((imageBase64.length * 3) / 4 / 1024)}KB (${imageMime})` : 'none'} prompt=${tplPrompt ? tplPrompt.slice(0, 60) : '(empty)'}`
+      );
       const metricsNote = imageMetrics && typeof imageMetrics === 'object'
         ? `\nPRE-MEASURED REAL PIXEL METRICS FROM THE REFERENCE IMAGE (trust these hex colors & vertical geometry closely!):\n${JSON.stringify(imageMetrics, null, 2)}`
         : '';
       const instruction = `You are a precision TikTok/Reels/Shorts video template cloner.
-Analyze the provided reference screenshot (and pre-measured pixel telemetry if provided) + user note, and output ONLY valid JSON to replicate the reference image's EXACT visual layout, colors, typography, framing, and subtitle style inside PromptCut Studio:
+Analyze the provided reference image (and pre-measured pixel telemetry if provided) + user note, and output ONLY valid JSON to replicate the reference image's EXACT visual layout, graphic frame, cutout box, colors, typography, framing, and subtitle style inside PromptCut Studio:
 {
   "name": "Short descriptive Vietnamese template name",
+  "isGraphicFrame": true | false,
   "aspectRatio": "9:16" | "16:9" | "4:3" | "1:1" | "4:5",
   "fitMode": "cover" | "contain" | "blur_bg",
   "subtitleStyle": "viral_red" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua" | "capcut_karaoke" | "capcut_yellow" | "capcut_box" | "capcut_bold" | "minimal" | "neon" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic",
@@ -1229,18 +1250,23 @@ Analyze the provided reference screenshot (and pre-measured pixel telemetry if p
   },
   "template": {
     "enabled": true | false,
-    "titleTop": "EXACT LINE 1 TEXT FROM IMAGE (or clean short sample if none)",
+    "customBox": null | { "x": 0.097, "y": 0.33, "w": 0.805, "h": 0.341, "radius": 0.026 },
+    "boxBorderColor": "" | "#586578",
+    "titleTop": "EXACT LINE 1 TEXT FROM IMAGE (or empty string if blank frame has NO title text)",
     "titleBottom": "EXACT LINE 2 TEXT FROM IMAGE (or empty string if 1 line or no header)",
     "titleTopX": 0.5,
-    "titleTopY": 0.12,
+    "titleTopY": 0.14,
     "titleBottomX": 0.5,
-    "titleBottomY": 0.185,
+    "titleBottomY": 0.21,
     "titleTopColor": "#ffffff",
     "titleBottomStroke": "#ffffff",
     "titleFont": "Anton" | "Bebas Neue" | "Impact" | "Oswald" | "Bangers" | "Montserrat",
     "titleStyle": "viral_red_outline" | "yellow_red_3d" | "tall_white_outline" | "white_black_stroke" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua",
-    "partText": "PART 1 (or empty string if no Part label in image)",
+    "partText": "PART 1 (if Part badge/pill slot exists in image, else empty string)",
     "partStyle": "underline" | "white_box" | "pill_outline",
+    "partY": null | 0.74,
+    "partDrawnInFrame": false | true,
+    "partBorderColor": "" | "#52b6e7",
     "watermark": "@handle if visible in image else empty string",
     "accentColor": "#f02229",
     "highlightColor": "#f02229",
@@ -1252,10 +1278,17 @@ Analyze the provided reference screenshot (and pre-measured pixel telemetry if p
   }
 }
 
-CRITICAL CLONING RULES (match the screenshot as faithfully as possible!):
-1. FRAMING:
-   - If the reference is a FULL-SCREEN vertical 9:16 video with NO top/bottom letterbox bars and NO header title block, set "template.enabled": false and "fitMode": "cover".
-   - If the reference has a centered 4:3 / 16:9 video window with solid black/colored top & bottom bars, set "template.enabled": true, "outerBlur": false, "bgColor" to the exact measured bar hex (e.g. "#000000"), and "boxOffsetY" (-100..100, 0 = centered, negative = higher, positive = lower) to match where the video window sits vertically!
+CRITICAL CLONING RULES (match the reference image as faithfully as possible!):
+0. BLANK GRAPHIC FRAME / MOCKUP TEMPLATE (HIGHEST PRIORITY!):
+   - If the reference image is a BLANK TEMPLATE FRAME / BACKGROUND GRAPHIC (e.g., grid/gradient/textured/dark/colored 9:16 background with an EMPTY bordered or rounded-rectangle video cutout slot in the middle, with or without an empty pill/box badge below it — and NO real video scene playing inside the box):
+     * MUST set "isGraphicFrame": true and "template.enabled": true (NEVER set enabled: false!).
+     * Set "fitMode": "cover" and "template.outerBlur": false.
+     * Set "template.customBox" to the EXACT normalized { x, y, w, h, radius } of the empty video cutout slot (trust the pre-measured customBox metrics if provided!).
+     * If there is an empty pill/box badge drawn below the video box (like a glowing cyan/colored rounded pill), set "template.partDrawnInFrame": true, "template.partStyle": "pill_outline", "template.partY" to its normalized vertical center (e.g. 0.74), "template.partBorderColor" & "template.accentColor" to its exact hex color, and "template.partText": "PART 1" (so the user sees PART 1 centered right inside their badge).
+     * If the blank frame has NO title text written above the box, set "template.titleTop": "", "template.titleBottom": "", "template.watermark": "", and set "template.titleTopY" / "template.titleBottomY" cleanly centered in the open header area above the box.
+1. REGULAR VIDEO SCREENSHOT FRAMING (when isGraphicFrame is false — i.e., a real video is visible inside):
+   - ONLY set "template.enabled": false if it is a FULL-SCREEN vertical 9:16 real video with NO top/bottom letterbox bars, NO bordered video cutout box, and NO header title block.
+   - If the reference has a centered 4:3 / 16:9 video window (with solid bars OR with left/right margins & rounded corners), set "template.enabled": true, "outerBlur": false, "bgColor" to the exact measured bar hex, and set "customBox" if the video window has visible left/right margins or rounded corners!
    - If the reference has blurred video filling behind the top/bottom titles and/or blurred sides around the video, set "template.enabled": true, "fitMode": "blur_bg", "outerBlur": true.
 2. EXACT TITLE STYLE & FONT MATCHING:
    - Tall condensed uppercase fonts -> "Anton" or "Bebas Neue"; chunky geometric bold -> "Montserrat"; comic/anime punch -> "Bangers"; classic thick viral -> "Impact".
@@ -1311,13 +1344,19 @@ Return ONLY the JSON object.`;
             contents: [{ role: 'user', parts }],
             generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
           },
-          timeoutMs: 35000
+          timeoutMs: 45000
         });
         const text = data?.candidates?.[0]?.content?.parts?.map((pt) => pt.text || '').join('') || '';
         return extractJsonObject(text);
       });
 
-      if (!parsed || !parsed.template) {
+      if (!parsed || typeof parsed !== 'object') {
+        return sendJson(res, 502, { error: 'AI không trả về dữ liệu Template hợp lệ.' });
+      }
+      if (!parsed.template && (parsed.titleTop !== undefined || parsed.titleStyle || parsed.bgColor || parsed.enabled !== undefined)) {
+        parsed.template = { ...parsed };
+      }
+      if (!parsed.template) {
         return sendJson(res, 502, { error: 'AI không trả về dữ liệu Template hợp lệ.' });
       }
       return sendJson(res, 200, { ok: true, ...parsed });
@@ -1360,7 +1399,8 @@ Return ONLY the JSON object.`;
 
     return sendJson(res, 404, { error: 'Unknown API endpoint' });
   } catch (err) {
-    return sendJson(res, 500, { error: err?.message || 'Lỗi máy chủ khi gọi AI API.' });
+    const statusCode = Number(err?.statusCode) || 500;
+    return sendJson(res, statusCode, { error: err?.message || 'Lỗi máy chủ khi gọi AI API.' });
   }
 }
 
