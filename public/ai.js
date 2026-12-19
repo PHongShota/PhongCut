@@ -146,7 +146,11 @@ function splitByMinutesAndSubtitles(partSeconds = 60) {
 // Parse time token with full millisecond precision:
 //   "00:01:30.250", "00:01:30,250", "1:30.080", "01:20", "2 phút 15.5", "1p30.25s", "75.250s", "12500ms", or plain seconds "75.25"
 export function parseTimeToken(str, { allowPlainNumber = false } = {}) {
-  const s = String(str || '').trim().toLowerCase().replace(/,/g, '.');
+  if (typeof str === 'number') {
+    if (!allowPlainNumber) return null;
+    return Number.isFinite(str) && str >= 0 ? Number(str.toFixed(3)) : null;
+  }
+  const s = String(str ?? '').trim().toLowerCase().replace(/,/g, '.');
   if (!s) return null;
   // Milliseconds token: "12500ms"
   let m = s.match(/^(\d+(?:\.\d+)?)\s*(?:ms|msec|mili\s*giây|miligiay)$/);
