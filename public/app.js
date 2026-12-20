@@ -12,12 +12,13 @@ import {
   createDefaultTemplate,
   createDefaultVoiceFilter,
   VOICE_FILTER_PRESETS,
+  TEMPLATE_TOPICS,
   BUILTIN_TEMPLATES,
   TITLE_STYLE_PRESETS,
   SUBTITLE_STYLE_PRESETS,
   saveApiConfig
 } from './state.js';
-import { importFiles, addMediaToTimeline, generateDemoVideo, importBgmFiles } from './media.js';
+import { importFiles, addMediaToTimeline, generateDemoVideo, importBgmFiles, applyBgmFromUrl, DEFAULT_BGM_VOL } from './media.js';
 import { VideoEngine } from './engine.js';
 import { TimelineUI, splitVideoAtTime, trimVideoLeftAtTime, trimVideoRightAtTime } from './timeline.js';
 import {
@@ -2069,6 +2070,10 @@ async function handleFileImport(files) {
       if (wasEmpty) {
         multiPartSourceSnapshot = null;
         multiPartCutRanges = null;
+        // Auto-attach a random BGM from the 3 saved packs at 6% if no BGM is on timeline yet
+        if (!store.getBgmClip() && bgmLibraryState.autoRandom && !userRemovedBgmManually && bgmLibraryState.sets.length > 0) {
+          await applyRandomBgmSet({ excludeCurrent: true, volume: bgmLibraryState.defaultVolume ?? DEFAULT_BGM_VOL, silent: false });
+        }
       }
       showToast(`Đã import ${added.length} file media!`, 'success');
     } else {
@@ -2088,6 +2093,9 @@ async function handleGenerateDemo() {
       if ($('btnGenDemo')) $('btnGenDemo').textContent = `Đang tạo ${Math.round(pct * 100)}%`;
       if ($('btnEmptyDemo')) $('btnEmptyDemo').textContent = `Đang tạo ${Math.round(pct * 100)}%`;
     });
+    if (!store.getBgmClip() && bgmLibraryState.autoRandom && !userRemovedBgmManually && bgmLibraryState.sets.length > 0) {
+      await applyRandomBgmSet({ excludeCurrent: true, volume: bgmLibraryState.defaultVolume ?? DEFAULT_BGM_VOL, silent: true });
+    }
     showToast('Đã tạo xong Video Demo và đưa lên Timeline!', 'success');
     engine.seek(0);
   } catch (err) {
@@ -2116,6 +2124,7 @@ $('btnClearProject')?.addEventListener('click', () => {
   store.currentTime = 0;
   multiPartSourceSnapshot = null;
   multiPartCutRanges = null;
+  userRemovedBgmManually = false;
   store.emit('timeline');
   showToast('Đã xóa sạch Timeline cũ — sẵn sàng làm video mới!', 'success');
 });
@@ -2138,23 +2147,161 @@ for (const target of [$('dropZone'), $('previewStage')]) {
   });
 }
 
-// ---------------- BACKGROUND MUSIC (BGM) SLOT ----------------
+// ---------------- BACKGROUND MUSIC (BGM) 3-PACK LIBRARY & AUTO-RANDOM (6%) ----------------
+let bgmLibraryState = {
+  autoRandom: true,
+  defaultVolume: DEFAULT_BGM_VOL,
+  sets: []
+};
+let pendingBgmUploadSlotId = '';
+let lastPickedBgmSetId = '';
+let userRemovedBgmManually = false;
+
+function renderBgmSetList() {
+  const listEl = $('bgmSetList');
+  if (!listEl) return;
+  const sets = Array.isArray(bgmLibraryState.sets) ? bgmLibraryState.sets : [];
+  if ($('bgmAutoRandom')) $('bgmAutoRandom').checked = bgmLibraryState.autoRandom !== false;
+
+  if (sets.length === 0) {
+    listEl.innerHTML = '<div class="bgm-set-loading">Đang nạp 3 bộ nhạc nền lưu sẵn...</div>';
+    return;
+  }
+
+  const activeBgm = store.getBgmClip();
+  const activeSetId = activeBgm?.bgmSetId || '';
+
+  listEl.innerHTML = sets.map((s) => {
+    const isActive = activeSetId && activeSetId === s.id;
+    const customTag = s.isCustom ? '<span class="bgm-custom-dot" title="Nhạc riêng đã lưu vĩnh viễn">Đã lưu</span>' : '';
+    return `
+      <div class="bgm-set-card${isActive ? ' active' : ''}" data-bgm-slot="${escapeHtml(s.id)}" title="Bấm để dùng ${escapeHtml(s.label)} • Kéo thả file MP3/WAV vào đây để thay nhạc lưu vĩnh viễn">
+        <div class="bgm-set-main">
+          <div class="bgm-set-title-row">
+            <strong class="bgm-set-label">${isActive ? '▶ ' : ''}${escapeHtml(s.label)}</strong>
+            ${customTag}
+          </div>
+          <span class="bgm-set-track">${escapeHtml(s.trackName)}</span>
+        </div>
+        <div class="bgm-set-actions">
+          <button type="button" class="bgm-icon-btn bgm-slot-upload" data-slot="${escapeHtml(s.id)}" title="Tải file MP3/WAV lưu vĩnh viễn vào ${escapeHtml(s.label)}">📁</button>
+          ${s.isCustom ? `<button type="button" class="bgm-icon-btn danger bgm-slot-reset" data-slot="${escapeHtml(s.id)}" title="Khôi phục nhạc mặc định cho bộ này">↺</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function applyBgmSetById(slotId, { volume = null, silent = false, pushUndo = true } = {}) {
+  const set = (bgmLibraryState.sets || []).find((s) => s.id === slotId);
+  if (!set) return null;
+  const prevBgm = store.getBgmClip();
+  const targetVol = volume !== null && Number.isFinite(Number(volume))
+    ? Math.max(0, Math.min(1, Number(volume)))
+    : (prevBgm ? prevBgm.volume : (bgmLibraryState.defaultVolume ?? DEFAULT_BGM_VOL));
+  userRemovedBgmManually = false;
+  lastPickedBgmSetId = set.id;
+  const clip = await applyBgmFromUrl({
+    url: set.fileUrl,
+    name: `${set.label} • ${set.trackName}`,
+    duration: set.durationSec || 0,
+    volume: targetVol,
+    loop: true,
+    bgmSetId: set.id,
+    pushUndo
+  });
+  renderBgmSlot();
+  if (!silent) {
+    showToast(`🎵 Đã chọn ${set.label} (âm lượng ${Math.round(clip.volume * 100)}%)!`, 'success');
+  }
+  return clip;
+}
+
+async function applyRandomBgmSet({ excludeCurrent = false, volume = null, silent = false, pushUndo = false } = {}) {
+  const sets = Array.isArray(bgmLibraryState.sets) ? bgmLibraryState.sets : [];
+  if (sets.length === 0) return null;
+  const currentId = store.getBgmClip()?.bgmSetId || lastPickedBgmSetId;
+  const pool = excludeCurrent && sets.length > 1
+    ? sets.filter((s) => s.id !== currentId)
+    : sets;
+  const chosen = pool[Math.floor(Math.random() * pool.length)] || sets[0];
+  return applyBgmSetById(chosen.id, { volume, silent, pushUndo });
+}
+
+async function uploadCustomBgmForSlot(slotId, file) {
+  if (!slotId || !file) return;
+  const mime = file.type || '';
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!mime.startsWith('audio/') && !['mp3', 'wav', 'm4a', 'ogg', 'aac', 'flac', 'webm'].includes(ext)) {
+    showToast('Vui lòng chọn file âm thanh hợp lệ (MP3, WAV, M4A, OGG, AAC, FLAC).', 'error');
+    return;
+  }
+  showToast(`Đang lưu "${file.name}" vào bộ nhạc nền...`);
+  try {
+    const res = await fetch(`/api/bgm/set/${encodeURIComponent(slotId)}/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-bgm-name': encodeURIComponent(file.name)
+      },
+      body: file
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không thể lưu file nhạc nền.');
+    bgmLibraryState = {
+      autoRandom: data.autoRandom !== false,
+      defaultVolume: Number.isFinite(Number(data.defaultVolume)) ? Number(data.defaultVolume) : DEFAULT_BGM_VOL,
+      sets: Array.isArray(data.sets) ? data.sets : []
+    };
+    renderBgmSetList();
+    await applyBgmSetById(slotId, { volume: store.getBgmClip()?.volume ?? DEFAULT_BGM_VOL, silent: true, pushUndo: true });
+    showToast(`💾 Đã lưu vĩnh viễn "${file.name}" vào bộ nhạc nền (F5 không mất)!`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Lỗi tải lên nhạc nền.', 'error');
+  }
+}
+
+async function loadBgmLibraryFromServer({ autoAttachIfEmpty = true } = {}) {
+  try {
+    const res = await fetch('/api/bgm/library', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
+    bgmLibraryState = {
+      autoRandom: data.autoRandom !== false,
+      defaultVolume: Number.isFinite(Number(data.defaultVolume)) ? Number(data.defaultVolume) : DEFAULT_BGM_VOL,
+      sets: Array.isArray(data.sets) ? data.sets : []
+    };
+    renderBgmSetList();
+    if (autoAttachIfEmpty && bgmLibraryState.autoRandom && !userRemovedBgmManually && !store.getBgmClip() && bgmLibraryState.sets.length > 0) {
+      await applyRandomBgmSet({
+        excludeCurrent: false,
+        volume: bgmLibraryState.defaultVolume ?? DEFAULT_BGM_VOL,
+        silent: true,
+        pushUndo: false
+      });
+    }
+  } catch { /* ignore */ }
+}
+
 function renderBgmSlot() {
   const bgm = store.getBgmClip();
   const badge = $('bgmStatusBadge');
   const empty = $('bgmEmptyState');
   const controls = $('bgmActiveControls');
+  renderBgmSetList();
   if (!badge || !empty || !controls) return;
 
   if (!bgm) {
-    badge.textContent = 'Chưa có';
+    badge.textContent = 'Chưa chọn';
     badge.classList.remove('active');
     empty.classList.remove('hidden');
     controls.classList.add('hidden');
     return;
   }
 
-  badge.textContent = bgm.muted ? 'Đang tắt tiếng' : `${Math.round((bgm.volume ?? 0.2) * 100)}%`;
+  const vol = Number.isFinite(Number(bgm.volume)) ? Number(bgm.volume) : DEFAULT_BGM_VOL;
+  const volPct = Math.round(vol * 100);
+  badge.textContent = bgm.muted ? 'Đang tắt tiếng' : `${volPct}%`;
   badge.classList.toggle('active', !bgm.muted);
   empty.classList.add('hidden');
   controls.classList.remove('hidden');
@@ -2163,16 +2310,20 @@ function renderBgmSlot() {
   const rawDur = media?.duration ? ` (${media.duration.toFixed(1)}s)` : '';
   $('bgmFileName').textContent = `${bgm.name}${rawDur}`;
   $('bgmFileName').title = bgm.name;
-  $('bgmVolume').value = bgm.volume ?? 0.2;
-  $('valBgmVol').textContent = `${Math.round((bgm.volume ?? 0.2) * 100)}%`;
+  $('bgmVolume').value = String(vol);
+  $('valBgmVol').textContent = `${volPct}%`;
   $('bgmLoop').checked = Boolean(bgm.loop);
   $('btnMuteBgm').textContent = bgm.muted ? '🔇' : '🔊';
+  document.querySelectorAll('.bgm-vol-pill[data-bgmvol]').forEach((btn) => {
+    btn.classList.toggle('active', Math.abs(Number(btn.dataset.bgmvol) - vol) < 0.006);
+  });
 }
 
 async function handleBgmImport(files) {
   if (!files || files.length === 0) return;
   try {
-    const clip = await importBgmFiles(files);
+    userRemovedBgmManually = false;
+    const clip = await importBgmFiles(files, { volumeOverride: store.getBgmClip()?.volume ?? DEFAULT_BGM_VOL });
     showToast(`Đã thêm nhạc nền "${clip.name}" (âm lượng ${Math.round(clip.volume * 100)}%)!`, 'success');
   } catch (err) {
     showToast(err.message, 'error');
@@ -2189,6 +2340,105 @@ function bindBgmControls() {
     e.target.value = '';
   });
 
+  $('bgmSlotFileInput')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file && pendingBgmUploadSlotId) {
+      uploadCustomBgmForSlot(pendingBgmUploadSlotId, file);
+    }
+    pendingBgmUploadSlotId = '';
+  });
+
+  $('btnRandomBgm')?.addEventListener('click', () => {
+    if (!bgmLibraryState.sets.length) return showToast('Đang tải 3 bộ nhạc nền...', 'warn');
+    applyRandomBgmSet({
+      excludeCurrent: true,
+      volume: store.getBgmClip()?.volume ?? (bgmLibraryState.defaultVolume ?? DEFAULT_BGM_VOL),
+      silent: false,
+      pushUndo: true
+    });
+  });
+
+  $('bgmAutoRandom')?.addEventListener('change', async (e) => {
+    const checked = Boolean(e.target.checked);
+    bgmLibraryState.autoRandom = checked;
+    try {
+      await fetch('/api/bgm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoRandom: checked })
+      });
+    } catch { /* ignore */ }
+    if (checked && !store.getBgmClip() && bgmLibraryState.sets.length > 0) {
+      await applyRandomBgmSet({ volume: bgmLibraryState.defaultVolume ?? DEFAULT_BGM_VOL, silent: false, pushUndo: false });
+    } else {
+      showToast(checked ? 'Đã bật tự động random 1 trong 3 bộ nhạc nền (6%)!' : 'Đã tắt tự động random nhạc nền.');
+    }
+  });
+
+  const setListEl = $('bgmSetList');
+  if (setListEl) {
+    setListEl.addEventListener('click', async (e) => {
+      const upBtn = e.target.closest('.bgm-slot-upload');
+      if (upBtn) {
+        e.stopPropagation();
+        pendingBgmUploadSlotId = upBtn.dataset.slot || '';
+        $('bgmSlotFileInput')?.click();
+        return;
+      }
+      const resetBtn = e.target.closest('.bgm-slot-reset');
+      if (resetBtn) {
+        e.stopPropagation();
+        const slotId = resetBtn.dataset.slot || '';
+        if (!slotId) return;
+        try {
+          const res = await fetch(`/api/bgm/set/${encodeURIComponent(slotId)}/reset`, { method: 'POST' });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi khôi phục bộ nhạc.');
+          bgmLibraryState = {
+            autoRandom: data.autoRandom !== false,
+            defaultVolume: Number.isFinite(Number(data.defaultVolume)) ? Number(data.defaultVolume) : DEFAULT_BGM_VOL,
+            sets: Array.isArray(data.sets) ? data.sets : []
+          };
+          renderBgmSetList();
+          if (store.getBgmClip()?.bgmSetId === slotId) {
+            await applyBgmSetById(slotId, { volume: store.getBgmClip()?.volume ?? DEFAULT_BGM_VOL, silent: true, pushUndo: false });
+          }
+          showToast('Đã khôi phục nhạc mặc định cho bộ này!', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+        return;
+      }
+      const card = e.target.closest('.bgm-set-card[data-bgm-slot]');
+      if (card) {
+        const slotId = card.dataset.bgmSlot;
+        applyBgmSetById(slotId, { pushUndo: true });
+      }
+    });
+
+    setListEl.addEventListener('dragover', (e) => {
+      const card = e.target.closest('.bgm-set-card[data-bgm-slot]');
+      if (!card) return;
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.add('dragover');
+    });
+    setListEl.addEventListener('dragleave', (e) => {
+      const card = e.target.closest('.bgm-set-card[data-bgm-slot]');
+      if (card) card.classList.remove('dragover');
+    });
+    setListEl.addEventListener('drop', (e) => {
+      const card = e.target.closest('.bgm-set-card[data-bgm-slot]');
+      if (!card) return;
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.remove('dragover');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) uploadCustomBgmForSlot(card.dataset.bgmSlot, file);
+    });
+  }
+
   const bgmBox = $('bgmDropZone');
   if (bgmBox) {
     bgmBox.addEventListener('dragover', (e) => {
@@ -2204,13 +2454,29 @@ function bindBgmControls() {
     });
   }
 
-  $('bgmVolume')?.addEventListener('input', (e) => {
+  const setBgmVolumeVal = (val) => {
     const bgm = store.getBgmClip();
     if (!bgm) return;
-    bgm.volume = Number(e.target.value);
-    $('valBgmVol').textContent = `${Math.round(bgm.volume * 100)}%`;
-    $('bgmStatusBadge').textContent = bgm.muted ? 'Đang tắt tiếng' : `${Math.round(bgm.volume * 100)}%`;
+    const clamped = Math.max(0, Math.min(1, Number(val) || 0));
+    bgm.volume = clamped;
+    const pct = Math.round(clamped * 100);
+    if ($('bgmVolume')) $('bgmVolume').value = String(clamped);
+    if ($('valBgmVol')) $('valBgmVol').textContent = `${pct}%`;
+    if ($('bgmStatusBadge')) $('bgmStatusBadge').textContent = bgm.muted ? 'Đang tắt tiếng' : `${pct}%`;
+    document.querySelectorAll('.bgm-vol-pill[data-bgmvol]').forEach((btn) => {
+      btn.classList.toggle('active', Math.abs(Number(btn.dataset.bgmvol) - clamped) < 0.006);
+    });
     engine.syncElementsAtTime(store.currentTime, store.isPlaying);
+  };
+
+  $('bgmVolume')?.addEventListener('input', (e) => {
+    setBgmVolumeVal(e.target.value);
+  });
+
+  document.querySelectorAll('.bgm-vol-pill[data-bgmvol]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setBgmVolumeVal(btn.dataset.bgmvol);
+    });
   });
 
   $('bgmLoop')?.addEventListener('change', (e) => {
@@ -2234,12 +2500,15 @@ function bindBgmControls() {
   $('btnRemoveBgm')?.addEventListener('click', () => {
     const bgm = store.getBgmClip();
     if (!bgm) return;
+    userRemovedBgmManually = true;
     store.pushUndo();
     store.project.audioClips = store.project.audioClips.filter((a) => !a.isBgm);
     store.ensureValidSelection();
     store.emit('timeline');
-    showToast('Đã xóa nhạc nền.');
+    showToast('Đã bỏ nhạc nền khỏi video này.');
   });
+
+  loadBgmLibraryFromServer({ autoAttachIfEmpty: true });
 }
 
 // ---------------- PRESET TILES (FX, FILTERS, TRANSITIONS, TEXT) ----------------
@@ -3827,17 +4096,39 @@ function renderTemplateControls() {
 
 const CUSTOM_TPL_KEY = 'promptcut_custom_templates_v1';
 const ACTIVE_FORM_KEY = 'promptcut_active_form_v1';
+const DEFAULT_TPL_ID_KEY = 'promptcut_default_tpl_id_v1';
 let activeTemplatePresetId = '';
+let defaultTemplatePresetId = '';
+let activeTplTopicFilter = 'all';
 let persistFormTimer = null;
+
+function buildCurrentSubtitleLayoutSnapshot() {
+  return {
+    posX: (Number($('subPosX')?.value) || 50) / 100,
+    posY: (Number($('subPosY')?.value) || 90) / 100,
+    fontScale: (Number($('subFontScale')?.value) || 100) / 100,
+    chunkMode: $('subChunkMode')?.value || 'multi'
+  };
+}
 
 function buildCurrentActiveFormPayload() {
   return {
     activePresetId: activeTemplatePresetId || '',
+    aspectRatio: store.project.aspectRatio || '9:16',
     fitMode: store.project.globalFitMode || 'cover',
     subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
+    subtitleLayout: buildCurrentSubtitleLayoutSnapshot(),
     template: structuredClone(store.project.template),
     voiceFilter: structuredClone(store.project.voiceFilter || createDefaultVoiceFilter())
   };
+}
+
+function loadDefaultPresetIdLocal() {
+  try { return String(localStorage.getItem(DEFAULT_TPL_ID_KEY) || ''); } catch { return ''; }
+}
+
+function saveDefaultPresetIdLocal(id) {
+  try { localStorage.setItem(DEFAULT_TPL_ID_KEY, String(id || '')); } catch { /* ignore */ }
 }
 
 function loadCustomTemplatesLocal() {
@@ -3877,11 +4168,12 @@ function loadActiveFormLocal() {
   } catch { return null; }
 }
 
-async function syncTemplatesToServer(customTemplates = null, activeForm = null) {
+async function syncTemplatesToServer(customTemplates = null, activeForm = null, defaultPresetId = undefined) {
   try {
     const payload = {};
     if (customTemplates !== null) payload.customTemplates = customTemplates;
     if (activeForm !== null) payload.activeForm = activeForm;
+    if (defaultPresetId !== undefined) payload.defaultPresetId = defaultPresetId;
     await fetch('/api/templates', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3903,6 +4195,12 @@ function schedulePersistActiveForm() {
 function applyRestoredActiveForm(activeForm) {
   if (!activeForm?.template) return false;
   store.project.template = { ...createDefaultTemplate(), ...structuredClone(activeForm.template) };
+  if (activeForm.aspectRatio && ASPECT_RATIOS[activeForm.aspectRatio]) {
+    store.project.aspectRatio = activeForm.aspectRatio;
+    document.querySelectorAll('.aspect-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.aspect === activeForm.aspectRatio);
+    });
+  }
   if (activeForm.fitMode) {
     store.project.globalFitMode = activeForm.fitMode;
   }
@@ -3911,6 +4209,22 @@ function applyRestoredActiveForm(activeForm) {
     $('subStylePills')?.querySelectorAll('[data-substyle]').forEach((b) => {
       b.classList.toggle('active', b.dataset.substyle === activeForm.subtitleStyle);
     });
+  }
+  if (activeForm.subtitleLayout && typeof activeForm.subtitleLayout === 'object') {
+    const sl = activeForm.subtitleLayout;
+    if (Number.isFinite(Number(sl.posX)) && $('subPosX')) $('subPosX').value = String(Math.round(Math.max(0, Math.min(1, Number(sl.posX))) * 100));
+    if (Number.isFinite(Number(sl.posY)) && $('subPosY')) $('subPosY').value = String(Math.round(Math.max(0, Math.min(1, Number(sl.posY))) * 100));
+    if (Number.isFinite(Number(sl.fontScale)) && $('subFontScale')) {
+      const pct = Math.round(Math.max(0.5, Math.min(2.0, Number(sl.fontScale))) * 100);
+      $('subFontScale').value = String(pct);
+      if ($('subScaleValue')) $('subScaleValue').textContent = `${pct}%`;
+    }
+    if (sl.chunkMode && ['1word', 'short', 'multi'].includes(sl.chunkMode)) {
+      if ($('subChunkMode')) $('subChunkMode').value = sl.chunkMode;
+      $('subChunkModePills')?.querySelectorAll('[data-submode]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.submode === sl.chunkMode);
+      });
+    }
   }
   if (activeForm.activePresetId) activeTemplatePresetId = activeForm.activePresetId;
   if (activeForm.voiceFilter && typeof activeForm.voiceFilter === 'object') {
@@ -4115,16 +4429,33 @@ function bindTemplateControls() {
     showToast('Đã khôi phục Form 4:3 về mẫu gốc!');
   });
 
-  // ---- TEMPLATE PRESET LIBRARY + F5-PROOF SERVER & LOCAL PERSISTENCE ----
+  // ---- TEMPLATE & TOPIC PRESET LIBRARY + F5-PROOF SERVER & LOCAL PERSISTENCE ----
   const loadCustomTemplates = () => loadCustomTemplatesLocal();
-  const saveCustomTemplates = (list) => {
+  const saveCustomTemplates = (list, nextDefaultId = undefined) => {
     saveCustomTemplatesLocal(list);
-    syncTemplatesToServer(list, buildCurrentActiveFormPayload());
+    if (nextDefaultId !== undefined) {
+      defaultTemplatePresetId = String(nextDefaultId || '');
+      saveDefaultPresetIdLocal(defaultTemplatePresetId);
+    }
+    syncTemplatesToServer(list, buildCurrentActiveFormPayload(), nextDefaultId !== undefined ? defaultTemplatePresetId : undefined);
   };
 
-  function applyTemplatePreset(preset) {
+  const setPinnedDefaultPreset = (presetId, presetName = '') => {
+    const nextId = defaultTemplatePresetId === presetId ? '' : presetId;
+    defaultTemplatePresetId = nextId;
+    saveDefaultPresetIdLocal(nextId);
+    syncTemplatesToServer(null, buildCurrentActiveFormPayload(), nextId);
+    renderTemplatePresetList();
+    if (nextId) {
+      showToast(`⭐ Đã đặt "${presetName || 'Mẫu này'}" làm mặc định — mỗi lần mở app tự nạp sẵn!`, 'success');
+    } else {
+      showToast('Đã bỏ ghim mẫu mặc định (app sẽ nhớ theo lần chỉnh gần nhất).');
+    }
+  };
+
+  function applyTemplatePreset(preset, { silent = false, skipUndo = false } = {}) {
     if (!preset?.template) return;
-    store.pushUndo();
+    if (!skipUndo) store.pushUndo();
     activeTemplatePresetId = preset.id || '';
     const mergedTpl = { ...createDefaultTemplate(), ...structuredClone(preset.template) };
     // Clamp numeric geometry safely
@@ -4187,48 +4518,146 @@ function bindTemplateControls() {
         }
       }
     }
+    if (preset.voiceFilter && typeof preset.voiceFilter === 'object') {
+      store.project.voiceFilter = { ...createDefaultVoiceFilter(), ...structuredClone(preset.voiceFilter) };
+      renderVoiceFxControls();
+      engine.syncVoiceFilterChain(store.isPlaying);
+    }
+    if ($('tplSaveTopicInput') && preset.topic) $('tplSaveTopicInput').value = preset.topic;
+    if ($('tplSaveNameInput') && preset.name) $('tplSaveNameInput').value = preset.name;
+
     store.emit('template');
     renderTemplatePresetList();
     schedulePersistActiveForm();
-    const detail = preset._cloneSummary ? ` (${preset._cloneSummary})` : '';
-    showToast(`Đã áp dụng Form "${preset.name}"${detail}!`, 'success');
+    if (!silent) {
+      const topicTag = preset.topic ? ` [${preset.topic}]` : '';
+      const detail = preset._cloneSummary ? ` (${preset._cloneSummary})` : '';
+      showToast(`Đã áp dụng "${preset.name}"${topicTag}${detail}!`, 'success');
+    }
   }
 
   function renderTemplatePresetList() {
     const el = $('templatePresetList');
+    const topicBar = $('tplTopicFilterBar');
+    const defaultStatusEl = $('tplDefaultStatus');
     if (!el) return;
-    const customs = loadCustomTemplates();
-    const all = [...BUILTIN_TEMPLATES, ...customs];
+    const customs = loadCustomTemplates().map((c) => ({ ...c, topic: String(c.topic || 'Chung').trim() || 'Chung' }));
+    const builtins = BUILTIN_TEMPLATES.map((b) => ({ ...b, topic: String(b.topic || 'Chung').trim() || 'Chung' }));
+    const all = [...customs, ...builtins];
+
+    // Refresh datalist suggestions with any user-created custom topics
+    const dl = $('tplTopicSuggestions');
+    const topicCounts = new Map();
+    for (const p of all) {
+      topicCounts.set(p.topic, (topicCounts.get(p.topic) || 0) + 1);
+    }
+    const orderedTopics = [
+      ...TEMPLATE_TOPICS.filter((t) => topicCounts.has(t)),
+      ...[...topicCounts.keys()].filter((t) => !TEMPLATE_TOPICS.includes(t)).sort((a, b) => a.localeCompare(b, 'vi'))
+    ];
+    if (dl) {
+      const allSuggestions = [...new Set([...TEMPLATE_TOPICS, ...orderedTopics])];
+      dl.innerHTML = allSuggestions.map((t) => `<option value="${escapeHtml(t)}"></option>`).join('');
+    }
+    if (activeTplTopicFilter !== 'all' && !topicCounts.has(activeTplTopicFilter)) {
+      activeTplTopicFilter = 'all';
+    }
+
+    if (topicBar) {
+      const chips = [{ key: 'all', label: `Tất cả (${all.length})` }].concat(
+        orderedTopics.map((t) => ({ key: t, label: `${t} (${topicCounts.get(t)})` }))
+      );
+      topicBar.innerHTML = chips.map((c) =>
+        `<button type="button" class="tpl-topic-chip${activeTplTopicFilter === c.key ? ' active' : ''}" data-topic="${escapeHtml(c.key)}">${escapeHtml(c.label)}</button>`
+      ).join('');
+    }
+
+    if (defaultStatusEl) {
+      const defObj = defaultTemplatePresetId ? all.find((p) => p.id === defaultTemplatePresetId) : null;
+      if (defObj) {
+        defaultStatusEl.textContent = `⭐ Mặc định: ${defObj.name.slice(0, 18)}`;
+        defaultStatusEl.title = `Đang tự động nạp "${defObj.name}" (${defObj.topic}) mỗi lần mở app`;
+        defaultStatusEl.classList.remove('hidden');
+      } else {
+        defaultStatusEl.classList.add('hidden');
+      }
+    }
+
+    const filtered = activeTplTopicFilter === 'all'
+      ? all
+      : all.filter((p) => p.topic === activeTplTopicFilter);
+
+    // Float pinned default preset to top of visible list
+    filtered.sort((a, b) => {
+      if (a.id === defaultTemplatePresetId) return -1;
+      if (b.id === defaultTemplatePresetId) return 1;
+      return 0;
+    });
+
     el.innerHTML = '';
-    for (const preset of all) {
-      const isCustom = customs.some((c) => c.id === preset.id);
+    if (filtered.length === 0) {
+      el.innerHTML = '<div class="sub-empty">Chưa có mẫu nào trong chủ đề này — bấm "💾 Lưu Template + Preset" ở trên để lưu!</div>';
+      return;
+    }
+
+    const customIdSet = new Set(customs.map((c) => c.id));
+    for (const preset of filtered) {
+      const isCustom = customIdSet.has(preset.id);
+      const isDefault = Boolean(defaultTemplatePresetId && preset.id === defaultTemplatePresetId);
+      const vfxId = preset.voiceFilter?.preset;
+      const vfxMeta = vfxId && vfxId !== 'none' ? VOICE_FILTER_PRESETS.find((v) => v.id === vfxId) : null;
+      const metaTags = [
+        preset.template?.titleFont || 'Anton',
+        preset.subtitleStyle ? `Sub: ${preset.subtitleStyle.replace(/^(vt_|cc_|capcut_)/, '')}` : '',
+        vfxMeta ? `🎙 ${vfxMeta.badge}` : ''
+      ].filter(Boolean).join(' • ');
+
       const row = document.createElement('div');
-      row.className = `tpl-preset-btn${preset.id === activeTemplatePresetId ? ' active' : ''}`;
-      row.innerHTML = `<span>${escapeHtml(preset.name)}</span>${
-        isCustom
-          ? '<span class="tpl-preset-actions"><button type="button" class="tpl-preset-upd" title="Cập nhật Form này bằng thiết lập hiện tại">🔄</button><button type="button" class="tpl-preset-del" title="Xóa mẫu">✕</button></span>'
-          : ''
-      }`;
+      row.className = `tpl-preset-btn${preset.id === activeTemplatePresetId ? ' active' : ''}${isDefault ? ' is-default' : ''}`;
+      row.innerHTML = `
+        <div class="tpl-preset-info">
+          <div class="tpl-preset-top">
+            <span class="tpl-topic-tag">${escapeHtml(preset.topic)}</span>
+            <span class="tpl-preset-name">${escapeHtml(preset.name)}</span>
+          </div>
+          <span class="tpl-preset-meta">${escapeHtml(metaTags)}</span>
+        </div>
+        <span class="tpl-preset-actions">
+          <button type="button" class="tpl-preset-pin${isDefault ? ' pinned' : ''}" title="${isDefault ? 'Bỏ đặt mặc định khi mở app' : 'Đặt làm mẫu mặc định tự nạp mỗi lần mở app'}">${isDefault ? '⭐' : '☆'}</button>
+          ${isCustom ? '<button type="button" class="tpl-preset-upd" title="Cập nhật mẫu này bằng Template + Preset hiện tại">🔄</button><button type="button" class="tpl-preset-del" title="Xóa mẫu">✕</button>' : ''}
+        </span>
+      `;
       row.addEventListener('click', (e) => {
+        if (e.target.closest('.tpl-preset-pin')) {
+          setPinnedDefaultPreset(preset.id, preset.name);
+          return;
+        }
         if (e.target.closest('.tpl-preset-del')) {
           const next = loadCustomTemplates().filter((c) => c.id !== preset.id);
           if (activeTemplatePresetId === preset.id) activeTemplatePresetId = '';
-          saveCustomTemplates(next);
+          const nextDef = defaultTemplatePresetId === preset.id ? '' : undefined;
+          saveCustomTemplates(next, nextDef);
           renderTemplatePresetList();
-          showToast('Đã xóa mẫu Form.');
+          showToast('Đã xóa mẫu Template.');
           return;
         }
         if (e.target.closest('.tpl-preset-upd')) {
           const list = loadCustomTemplates();
           const target = list.find((c) => c.id === preset.id);
           if (target) {
+            const topicInput = $('tplSaveTopicInput')?.value.trim();
+            target.topic = topicInput || target.topic || 'Chung';
+            target.aspectRatio = store.project.aspectRatio || '9:16';
             target.fitMode = store.project.globalFitMode;
             target.subtitleStyle = $('subDefaultStyle')?.value || 'viral_red';
+            target.subtitleLayout = buildCurrentSubtitleLayoutSnapshot();
+            target.voiceFilter = structuredClone(store.project.voiceFilter || createDefaultVoiceFilter());
             target.template = structuredClone(store.project.template);
+            target.updatedAt = Date.now();
             activeTemplatePresetId = target.id;
             saveCustomTemplates(list);
             renderTemplatePresetList();
-            showToast(`Đã cập nhật & lưu lại Form "${target.name}" (không mất khi F5)!`, 'success');
+            showToast(`Đã cập nhật "${target.name}" [${target.topic}] (Template + Sub + Giọng)!`, 'success');
           }
           return;
         }
@@ -4238,9 +4667,24 @@ function bindTemplateControls() {
     }
   }
 
-  // Restore saved active Form immediately from localStorage (0ms flash), then merge server-persisted Forms!
+  $('tplTopicFilterBar')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('.tpl-topic-chip[data-topic]');
+    if (!chip) return;
+    activeTplTopicFilter = chip.dataset.topic || 'all';
+    if (activeTplTopicFilter !== 'all' && $('tplSaveTopicInput')) {
+      $('tplSaveTopicInput').value = activeTplTopicFilter;
+    }
+    renderTemplatePresetList();
+  });
+
+  // Restore pinned default preset (or last active Form) immediately from localStorage (0ms flash), then merge server-persisted Forms!
+  defaultTemplatePresetId = loadDefaultPresetIdLocal();
   const localActive = loadActiveFormLocal();
-  if (localActive) {
+  const localAllBoot = [...loadCustomTemplates(), ...BUILTIN_TEMPLATES];
+  const localPinned = defaultTemplatePresetId ? localAllBoot.find((p) => p.id === defaultTemplatePresetId) : null;
+  if (localPinned) {
+    applyTemplatePreset(localPinned, { silent: true, skipUndo: true });
+  } else if (localActive) {
     applyRestoredActiveForm(localActive);
   }
   renderTemplatePresetList();
@@ -4251,8 +4695,13 @@ function bindTemplateControls() {
       if (!data?.ok) return;
       const localList = loadCustomTemplates();
       const serverList = Array.isArray(data.customTemplates) ? data.customTemplates : [];
+      if (!defaultTemplatePresetId && data.defaultPresetId) {
+        defaultTemplatePresetId = String(data.defaultPresetId);
+        saveDefaultPresetIdLocal(defaultTemplatePresetId);
+      }
+      let merged = localList;
       if (serverList.length > 0 || localList.length > 0) {
-        const merged = [];
+        merged = [];
         const seen = new Set();
         for (const item of [...localList, ...serverList]) {
           if (!item?.id || seen.has(item.id)) continue;
@@ -4261,42 +4710,56 @@ function bindTemplateControls() {
         }
         saveCustomTemplatesLocal(merged);
         if (localList.length > serverList.length) {
-          syncTemplatesToServer(merged, localActive || data.activeForm || null);
+          syncTemplatesToServer(merged, localActive || data.activeForm || null, defaultTemplatePresetId);
         }
       }
-      if (!localActive && data.activeForm) {
+      if (!localPinned && defaultTemplatePresetId) {
+        const srvPinned = [...merged, ...BUILTIN_TEMPLATES].find((p) => p.id === defaultTemplatePresetId);
+        if (srvPinned) {
+          applyTemplatePreset(srvPinned, { silent: true, skipUndo: true });
+          renderTemplateControls();
+          engine.renderCurrentFrame();
+        }
+      } else if (!localPinned && !localActive && data.activeForm) {
         applyRestoredActiveForm(data.activeForm);
         saveActiveFormLocal(data.activeForm);
         renderTemplateControls();
+        renderVoiceFxControls();
         engine.renderCurrentFrame();
       }
       renderTemplatePresetList();
     })
     .catch(() => {});
 
-  const handleSaveCurrentForm = () => {
+  const handleSaveCurrentForm = ({ pinAsDefault = false, forcePrompt = false } = {}) => {
     const list = loadCustomTemplates();
     const existingActive = list.find((c) => c.id === activeTemplatePresetId);
-    const defaultName = existingActive
-      ? existingActive.name
-      : `⭐ ${(store.project.template.titleTop || `Form #${list.length + 1}`).slice(0, 24)}`;
-    const name = window.prompt('Đặt tên cho Form này (nhập trùng tên cũ để cập nhật đè):', defaultName);
-    if (!name || !name.trim()) return;
-    const cleanName = name.trim();
-    const sameIdx = list.findIndex((c) => c.name.toLowerCase() === cleanName.toLowerCase());
+    const topicVal = String($('tplSaveTopicInput')?.value || existingActive?.topic || (activeTplTopicFilter !== 'all' ? activeTplTopicFilter : 'Chung')).trim() || 'Chung';
+    let cleanName = String($('tplSaveNameInput')?.value || '').trim();
+    if (!cleanName || forcePrompt) {
+      const defaultName = cleanName || (existingActive
+        ? existingActive.name
+        : `${topicVal} • ${(store.project.template.titleTop || `Mẫu #${list.length + 1}`).slice(0, 22)}`);
+      const prompted = window.prompt(`Đặt tên Template + Preset cho chủ đề "${topicVal}" (trùng tên cũ sẽ cập nhật đè):`, defaultName);
+      if (!prompted || !prompted.trim()) return;
+      cleanName = prompted.trim();
+      if ($('tplSaveNameInput')) $('tplSaveNameInput').value = cleanName;
+    }
+
+    const sameIdx = list.findIndex(
+      (c) => c.name.toLowerCase() === cleanName.toLowerCase() && String(c.topic || 'Chung').toLowerCase() === topicVal.toLowerCase()
+    );
     const entry = {
       id: sameIdx !== -1 ? list[sameIdx].id : nextId('tpl'),
       name: cleanName,
+      topic: topicVal,
       aspectRatio: store.project.aspectRatio || '9:16',
       fitMode: store.project.globalFitMode,
       subtitleStyle: $('subDefaultStyle')?.value || 'viral_red',
-      subtitleLayout: {
-        posX: (Number($('subPosX')?.value) || 50) / 100,
-        posY: (Number($('subPosY')?.value) || 90) / 100,
-        fontScale: (Number($('subFontScale')?.value) || 100) / 100,
-        chunkMode: $('subChunkMode')?.value || 'multi'
-      },
-      template: structuredClone(store.project.template)
+      subtitleLayout: buildCurrentSubtitleLayoutSnapshot(),
+      voiceFilter: structuredClone(store.project.voiceFilter || createDefaultVoiceFilter()),
+      template: structuredClone(store.project.template),
+      updatedAt: Date.now()
     };
     if (sameIdx !== -1) {
       list[sameIdx] = entry;
@@ -4304,14 +4767,23 @@ function bindTemplateControls() {
       list.unshift(entry);
     }
     activeTemplatePresetId = entry.id;
-    saveCustomTemplates(list);
+    if (activeTplTopicFilter !== 'all' && activeTplTopicFilter !== topicVal) {
+      activeTplTopicFilter = topicVal;
+    }
+    saveCustomTemplates(list, pinAsDefault ? entry.id : undefined);
     renderTemplatePresetList();
-    showToast(`Đã lưu Form "${cleanName}" vĩnh viễn (F5 không bị mất)!`, 'success');
+    showToast(
+      pinAsDefault
+        ? `⭐ Đã lưu "${cleanName}" [${topicVal}] & đặt làm mặc định mỗi lần mở app!`
+        : `💾 Đã lưu Template + Preset "${cleanName}" vào chủ đề [${topicVal}] (F5 không mất)!`,
+      'success'
+    );
   };
 
-  $('btnSaveCustomTpl')?.addEventListener('click', handleSaveCurrentForm);
-  $('btnSaveFormMain')?.addEventListener('click', handleSaveCurrentForm);
-  $('btnSaveFormBottom')?.addEventListener('click', handleSaveCurrentForm);
+  $('btnSaveCustomTpl')?.addEventListener('click', () => handleSaveCurrentForm({ forcePrompt: true }));
+  $('btnSaveFormMain')?.addEventListener('click', () => handleSaveCurrentForm({ pinAsDefault: false }));
+  $('btnSaveAndPinDefault')?.addEventListener('click', () => handleSaveCurrentForm({ pinAsDefault: true }));
+  $('btnSaveFormBottom')?.addEventListener('click', () => handleSaveCurrentForm({ pinAsDefault: false }));
 
   // Also auto-persist whenever template/fitMode changes from preview dragging or quick buttons!
   store.subscribe((reason) => {
@@ -5025,11 +5497,14 @@ function bindTemplateControls() {
       }
       delete preset._isGraphicFrame;
 
+      preset.topic = String($('tplSaveTopicInput')?.value || (activeTplTopicFilter !== 'all' ? activeTplTopicFilter : 'Chung')).trim() || 'Chung';
+      preset.voiceFilter = structuredClone(store.project.voiceFilter || createDefaultVoiceFilter());
+      preset.updatedAt = Date.now();
       applyTemplatePreset(preset);
       // Save automatically into custom template library so user can reuse it anytime!
       const customs = loadCustomTemplates();
       customs.unshift(preset);
-      saveCustomTemplates(customs.slice(0, 15));
+      saveCustomTemplates(customs.slice(0, 80));
       renderTemplatePresetList();
       if (fallbackNotice) {
         showToast(fallbackNotice, 'warn');

@@ -152,7 +152,9 @@ export function addMediaToTimeline(media) {
   return clip;
 }
 
-export async function importBgmFiles(fileList) {
+export const DEFAULT_BGM_VOL = 0.06;
+
+export async function importBgmFiles(fileList, { volumeOverride = null, bgmSetId = '' } = {}) {
   const files = Array.from(fileList || []);
   const audioFile = files.find((f) => {
     const mime = f.type || '';
@@ -180,7 +182,9 @@ export async function importBgmFiles(fileList) {
 
   store.pushUndo();
   const prevBgm = store.getBgmClip();
-  const vol = prevBgm ? prevBgm.volume : 0.2;
+  const vol = volumeOverride !== null && Number.isFinite(Number(volumeOverride))
+    ? Math.max(0, Math.min(1, Number(volumeOverride)))
+    : (prevBgm ? prevBgm.volume : DEFAULT_BGM_VOL);
   const loop = prevBgm ? prevBgm.loop : true;
   // Replace previous BGM slot cleanly while keeping non-BGM SFX/voice audio clips intact
   store.project.audioClips = store.project.audioClips.filter((a) => !a.isBgm);
@@ -189,12 +193,72 @@ export async function importBgmFiles(fileList) {
   const dur = videoDur > 0.05 ? (loop ? videoDur : Math.min(meta.duration, videoDur)) : meta.duration;
   const bgmClip = createAudioClipFromMedia(mediaItem, 0, {
     isBgm: true,
+    bgmSetId: bgmSetId || '',
     loop,
     volume: vol,
     duration: dur
   });
   store.project.audioClips.unshift(bgmClip);
   store.selected = { track: 'audio', id: bgmClip.id };
+  store.emit('timeline');
+  return bgmClip;
+}
+
+export async function applyBgmFromUrl({
+  url,
+  name,
+  duration = 16,
+  volume = DEFAULT_BGM_VOL,
+  loop = true,
+  bgmSetId = '',
+  pushUndo = false,
+  selectClip = false
+}) {
+  if (!url) throw new Error('Thiếu đường dẫn nhạc nền.');
+  let mediaItem = store.mediaPool.find((m) => m.kind === 'audio' && m.url === url);
+  if (!mediaItem) {
+    let realDur = Number(duration) || 0;
+    if (realDur <= 0) {
+      try {
+        const meta = await captureAudioMetadata(url);
+        realDur = meta.duration || 16;
+      } catch {
+        realDur = 16;
+      }
+    }
+    mediaItem = {
+      id: nextId('media'),
+      name: name || 'Nhạc nền BGM',
+      kind: 'audio',
+      url,
+      blob: null,
+      duration: realDur,
+      width: 0,
+      height: 0,
+      thumbnail: ''
+    };
+    store.mediaPool.push(mediaItem);
+  } else if (name && mediaItem.name !== name) {
+    mediaItem.name = name;
+  }
+
+  if (pushUndo) store.pushUndo();
+  const prevBgm = store.getBgmClip();
+  const safeVol = Number.isFinite(Number(volume)) ? Math.max(0, Math.min(1, Number(volume))) : DEFAULT_BGM_VOL;
+  const safeLoop = prevBgm ? Boolean(prevBgm.loop) : Boolean(loop);
+  store.project.audioClips = store.project.audioClips.filter((a) => !a.isBgm);
+
+  const videoDur = store.getVideoDuration();
+  const dur = videoDur > 0.05 ? (safeLoop ? videoDur : Math.min(mediaItem.duration, videoDur)) : mediaItem.duration;
+  const bgmClip = createAudioClipFromMedia(mediaItem, 0, {
+    isBgm: true,
+    bgmSetId: bgmSetId || '',
+    loop: safeLoop,
+    volume: safeVol,
+    duration: dur
+  });
+  store.project.audioClips.unshift(bgmClip);
+  if (selectClip) store.selected = { track: 'audio', id: bgmClip.id };
   store.emit('timeline');
   return bgmClip;
 }

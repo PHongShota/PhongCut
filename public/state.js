@@ -388,10 +388,21 @@ export const TITLE_FONTS = [
   { id: 'Montserrat', label: 'Montserrat Black (Tròn dày)', css: '"Montserrat", "Arial Black", sans-serif' }
 ];
 
+export const TEMPLATE_TOPICS = [
+  'Anime / Phim',
+  'Hài / Parody',
+  'Kinh dị / Bí ẩn',
+  'Kiến thức / Review',
+  'Tin tức / Drama',
+  'Podcast / Kể chuyện',
+  'Chung'
+];
+
 export const BUILTIN_TEMPLATES = [
   {
     id: 'teke_teke_form',
     name: '👻 Mẹ Teke Teke (Form Hình 1)',
+    topic: 'Kinh dị / Bí ẩn',
     fitMode: 'blur_bg',
     subtitleStyle: 'cc_white_stroke',
     template: {
@@ -422,6 +433,7 @@ export const BUILTIN_TEMPLATES = [
   {
     id: 'dragonball_43',
     name: '🔥 Viral Đỏ Đen (4:3)',
+    topic: 'Anime / Phim',
     fitMode: 'cover',
     subtitleStyle: 'viral_red',
     template: createDefaultTemplate()
@@ -429,6 +441,7 @@ export const BUILTIN_TEMPLATES = [
   {
     id: 'boruto_yellow_3d',
     name: '💛 Vàng Bóng Đỏ 3D (Mẫu Boruto/Anton)',
+    topic: 'Anime / Phim',
     fitMode: 'cover',
     subtitleStyle: 'viral_red',
     template: {
@@ -455,6 +468,7 @@ export const BUILTIN_TEMPLATES = [
   {
     id: 'tiktok_blur_box',
     name: '✨ Blur Nền + Hộp Trắng (Hình 1)',
+    topic: 'Tin tức / Drama',
     fitMode: 'blur_bg',
     subtitleStyle: 'capcut_yellow',
     template: {
@@ -481,6 +495,7 @@ export const BUILTIN_TEMPLATES = [
   {
     id: 'capcut_pill_dark',
     name: '⚡ CapCut Pill Đen Trắng (Hình 2)',
+    topic: 'Kiến thức / Review',
     fitMode: 'cover',
     subtitleStyle: 'viral_red',
     template: {

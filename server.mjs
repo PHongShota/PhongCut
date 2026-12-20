@@ -6,6 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { isFasterWhisperAvailable, transcribeWithFasterWhisper } from './lib/whisper_bridge.mjs';
 import { buildAssSubtitles } from './lib/ass_builder.mjs';
 import {
+  getBgmLibrary,
+  updateBgmConfig,
+  saveCustomBgmToSlot,
+  resetBgmSlotToDefault,
+  resolveBgmSlotFile
+} from './lib/bgm_library.mjs';
+import {
   checkNvencSupport,
   checkDemucsAvailable,
   saveUploadedMedia,
@@ -942,7 +949,7 @@ async function handleApi(req, res, pathname, url) {
       return;
     }
 
-    // 4d. Export default save folder config, native folder picker ("Change"), open folder & direct disk save
+    // 4d. Saved Templates & Topic Presets (F5-proof on local disk!)
     if (pathname === '/api/templates' && req.method === 'GET') {
       const tplFile = path.join(__dirname, '.saved-templates.json');
       try {
@@ -951,31 +958,127 @@ async function handleApi(req, res, pathname, url) {
           return sendJson(res, 200, {
             ok: true,
             customTemplates: Array.isArray(parsed?.customTemplates) ? parsed.customTemplates : [],
-            activeForm: parsed?.activeForm && typeof parsed.activeForm === 'object' ? parsed.activeForm : null
+            activeForm: parsed?.activeForm && typeof parsed.activeForm === 'object' ? parsed.activeForm : null,
+            defaultPresetId: typeof parsed?.defaultPresetId === 'string' ? parsed.defaultPresetId : ''
           });
         }
       } catch { /* ignore */ }
-      return sendJson(res, 200, { ok: true, customTemplates: [], activeForm: null });
+      return sendJson(res, 200, { ok: true, customTemplates: [], activeForm: null, defaultPresetId: '' });
     }
 
     if (pathname === '/api/templates' && req.method === 'POST') {
       const body = await readJsonBody(req, 25 * 1024 * 1024);
       const tplFile = path.join(__dirname, '.saved-templates.json');
-      let existing = { customTemplates: [], activeForm: null };
+      let existing = { customTemplates: [], activeForm: null, defaultPresetId: '' };
       try {
         if (fsSync.existsSync(tplFile)) {
           existing = JSON.parse(await fs.readFile(tplFile, 'utf8')) || existing;
         }
       } catch { /* ignore */ }
       const next = {
-        customTemplates: Array.isArray(body.customTemplates) ? body.customTemplates.slice(0, 60) : (existing.customTemplates || []),
+        customTemplates: Array.isArray(body.customTemplates) ? body.customTemplates.slice(0, 100) : (existing.customTemplates || []),
         activeForm: body.activeForm !== undefined ? body.activeForm : (existing.activeForm || null),
+        defaultPresetId: body.defaultPresetId !== undefined ? String(body.defaultPresetId || '') : (existing.defaultPresetId || ''),
         updatedAt: Date.now()
       };
       if (!IS_RENDER) {
         await fs.writeFile(tplFile, JSON.stringify(next, null, 2), 'utf8');
       }
       return sendJson(res, 200, { ok: true, ...next });
+    }
+
+    // 4d-bgm. Persistent 3-Pack Background Music Library (auto-random + 6% default volume!)
+    if (pathname === '/api/bgm/library' && req.method === 'GET') {
+      const lib = await getBgmLibrary();
+      return sendJson(res, 200, { ok: true, ...lib });
+    }
+
+    if (pathname === '/api/bgm/config' && req.method === 'POST') {
+      const body = await readJsonBody(req, 128 * 1024);
+      const lib = await updateBgmConfig({
+        autoRandom: body.autoRandom,
+        defaultVolume: body.defaultVolume,
+        labels: body.labels
+      });
+      return sendJson(res, 200, { ok: true, ...lib });
+    }
+
+    if (pathname.startsWith('/api/bgm/set/') && pathname.endsWith('/upload') && req.method === 'POST') {
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const slotId = decodeURIComponent(pathname.slice('/api/bgm/set/'.length, -'/upload'.length));
+      const originalName = decodeURIComponent(String(req.headers['x-bgm-name'] || url.searchParams.get('name') || 'bgm.mp3'));
+      const label = decodeURIComponent(String(req.headers['x-bgm-label'] || url.searchParams.get('label') || ''));
+      const maxBytes = 80 * 1024 * 1024;
+      await fs.mkdir(getTempDir(), { recursive: true });
+      const tmpPath = path.join(getTempDir(), `bgm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.part`);
+      await new Promise((resolve, reject) => {
+        const ws = fsSync.createWriteStream(tmpPath);
+        let written = 0;
+        let failed = false;
+        const fail = (err) => {
+          if (failed) return;
+          failed = true;
+          ws.destroy();
+          fs.unlink(tmpPath).catch(() => {});
+          reject(err);
+        };
+        req.on('data', (chunk) => {
+          written += chunk.length;
+          if (written > maxBytes) {
+            req.destroy();
+            fail(new Error('File nhạc nền vượt quá giới hạn 80MB.'));
+          }
+        });
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+      const lib = await saveCustomBgmToSlot(slotId, { tempFilePath: tmpPath, originalName, label });
+      return sendJson(res, 200, { ok: true, ...lib });
+    }
+
+    if (pathname.startsWith('/api/bgm/set/') && pathname.endsWith('/reset') && req.method === 'POST') {
+      const slotId = decodeURIComponent(pathname.slice('/api/bgm/set/'.length, -'/reset'.length));
+      const lib = await resetBgmSlotToDefault(slotId);
+      return sendJson(res, 200, { ok: true, ...lib });
+    }
+
+    if (pathname.startsWith('/api/bgm/file/') && req.method === 'GET') {
+      const slotId = decodeURIComponent(pathname.slice('/api/bgm/file/'.length));
+      const resolved = await resolveBgmSlotFile(slotId);
+      if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy file nhạc nền.' });
+      const stat = await fs.stat(resolved.filePath);
+      const total = stat.size;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+        const start = Math.max(0, Number.parseInt(startStr, 10) || 0);
+        const end = endStr ? Math.min(total - 1, Number.parseInt(endStr, 10)) : total - 1;
+        if (start >= total || end < start) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Type': resolved.mimeType,
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Cache-Control': 'no-cache'
+        });
+        fsSync.createReadStream(resolved.filePath, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': resolved.mimeType,
+        'Content-Length': total,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-cache'
+      });
+      fsSync.createReadStream(resolved.filePath).pipe(res);
+      return;
     }
 
     // 4e. Permanent sensitive-word censor config (saved to .saved-censor-config.json on local disk!)

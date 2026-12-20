@@ -57,27 +57,43 @@
             </div>
             <div id="bgmDropZone" class="bgm-box">
               <div class="bgm-header">
-                <span class="bgm-title">🎵 Nhạc nền (BGM)</span>
-                <span id="bgmStatusBadge" class="bgm-badge">Chưa có</span>
+                <span class="bgm-title">🎵 Nhạc nền (3 Bộ lưu sẵn)</span>
+                <span id="bgmStatusBadge" class="bgm-badge">6%</span>
               </div>
+              <div class="bgm-pack-toolbar">
+                <label class="checkbox-row bgm-auto-rand-lbl" title="Tự động random 1 trong 3 bộ nhạc nền lưu sẵn mỗi khi mở app hoặc nạp video mới">
+                  <input id="bgmAutoRandom" type="checkbox" checked> Tự random 3 bộ (6%)
+                </label>
+                <button type="button" id="btnRandomBgm" class="bgm-icon-btn bgm-rand-btn" title="Chọn ngẫu nhiên 1 trong 3 bộ nhạc nền">🎲 Random</button>
+              </div>
+              <div id="bgmSetList" class="bgm-set-list"></div>
               <div id="bgmEmptyState" class="bgm-empty">
-                <span>Kéo thả hoặc chọn file nhạc nền (MP3, WAV, M4A)</span>
-                <button id="btnPickBgm" class="btn-secondary">Chọn nhạc nền</button>
+                <span>Kéo thả hoặc chọn file nhạc nền riêng (MP3, WAV, M4A)</span>
+                <button id="btnPickBgm" class="btn-secondary">Chọn nhạc nền rời</button>
               </div>
               <div id="bgmActiveControls" class="bgm-controls hidden">
                 <div class="bgm-file-row">
                   <span id="bgmFileName" class="bgm-file-name"></span>
-                  <button id="btnChangeBgm" class="bgm-icon-btn" title="Đổi nhạc nền">Đổi</button>
+                  <button id="btnChangeBgm" class="bgm-icon-btn" title="Đổi sang file nhạc rời khác">Đổi</button>
                   <button id="btnMuteBgm" class="bgm-icon-btn" title="Bật/Tắt tiếng nhạc nền">🔊</button>
-                  <button id="btnRemoveBgm" class="bgm-icon-btn danger" title="Xóa nhạc nền">✕</button>
+                  <button id="btnRemoveBgm" class="bgm-icon-btn danger" title="Tắt/Bỏ nhạc nền khỏi video này">✕</button>
                 </div>
                 <div class="field-group">
-                  <div class="field-row"><label>Âm lượng nhạc nền</label><span id="valBgmVol">20%</span></div>
-                  <input id="bgmVolume" type="range" min="0" max="1" step="0.02" value="0.2">
+                  <div class="field-row">
+                    <label>Âm lượng nhạc nền</label>
+                    <div class="bgm-vol-pills">
+                      <button type="button" class="bgm-vol-pill" data-bgmvol="0.06" title="Về mức chuẩn 6%">6%</button>
+                      <button type="button" class="bgm-vol-pill" data-bgmvol="0.1" title="10%">10%</button>
+                      <button type="button" class="bgm-vol-pill" data-bgmvol="0.15" title="15%">15%</button>
+                      <span id="valBgmVol">6%</span>
+                    </div>
+                  </div>
+                  <input id="bgmVolume" type="range" min="0" max="1" step="0.01" value="0.06">
                 </div>
                 <label class="checkbox-row"><input id="bgmLoop" type="checkbox" checked> Tự lặp lại theo độ dài video</label>
               </div>
-              <input id="bgmFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac" hidden>
+              <input id="bgmFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac" hidden>
+              <input id="bgmSlotFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac" hidden>
             </div>
             <div id="mediaGrid" class="media-grid"></div>
             <input id="fileInput" type="file" accept="video/*,image/*,audio/*" multiple hidden>
@@ -103,12 +119,32 @@
                 <input id="tplSampleImgInput" type="file" accept="image/*" hidden>
               </div>
 
-              <div class="field-group">
+              <div class="field-group tpl-library-box">
                 <div class="field-row">
-                  <label>Mẫu Form / Template đã lưu (Không mất khi F5)</label>
+                  <label>📚 Kho Template &amp; Preset theo Chủ đề (Lưu vĩnh viễn)</label>
+                  <span id="tplDefaultStatus" class="tpl-default-pill hidden" title="Mẫu đang được tự động nạp mỗi khi mở app"></span>
                 </div>
+                <div class="tpl-save-form">
+                  <div class="tpl-save-inputs">
+                    <input id="tplSaveTopicInput" class="dark-input" list="tplTopicSuggestions" placeholder="Chủ đề (VD: Anime / Phim, Hài...)" value="Anime / Phim">
+                    <datalist id="tplTopicSuggestions">
+                      <option value="Anime / Phim"></option>
+                      <option value="Hài / Parody"></option>
+                      <option value="Kinh dị / Bí ẩn"></option>
+                      <option value="Kiến thức / Review"></option>
+                      <option value="Tin tức / Drama"></option>
+                      <option value="Podcast / Kể chuyện"></option>
+                      <option value="Chung"></option>
+                    </datalist>
+                    <input id="tplSaveNameInput" class="dark-input" placeholder="Tên mẫu Template + Preset (VD: Dragon Ball 4:3)">
+                  </div>
+                  <div class="tpl-save-btns">
+                    <button type="button" id="btnSaveFormMain" class="btn-primary" style="flex:1">💾 Lưu Template + Preset</button>
+                    <button type="button" id="btnSaveAndPinDefault" class="btn-secondary" title="Lưu và đặt làm mẫu mặc định tự nạp mỗi lần mở app">⭐ Lưu &amp; Mặc định</button>
+                  </div>
+                </div>
+                <div id="tplTopicFilterBar" class="tpl-topic-bar"></div>
                 <div id="templatePresetList" class="tpl-preset-list"></div>
-                <button type="button" id="btnSaveFormMain" class="btn-primary" style="width:100%;margin-top:6px">💾 Lưu Form hiện tại (Nhớ vĩnh viễn)</button>
               </div>
 
               <label class="checkbox-row tpl-toggle-box"><input id="tplEnabled" type="checkbox" checked> <strong>Bật Form 4:3 Viral (9:16)</strong></label>

@@ -16,3 +16,5 @@ Thumbs.db
 .export-config.json
 .saved-templates.json
 .saved-censor-config.json
+.saved-bgm-config.json
+.saved-bgm/
