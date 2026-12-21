@@ -4016,6 +4016,12 @@ window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    toggleKfUiStealth();
+    return;
+  }
+
   if (e.key === 'Escape') {
     const openModal = document.querySelector('.modal-backdrop:not(.hidden)');
     if (openModal) {
@@ -7193,7 +7199,68 @@ function renderOverlayPanel() {
   syncOverlayPlayheadUi();
 }
 
+const KF_UI_STEALTH_STORAGE_KEY = 'promptcut_kf_ui_stealth_v1';
+const KF_SHOW_GIZMO_STORAGE_KEY = 'promptcut_kf_show_gizmo_v1';
+
+function applyKfUiVisibility(hidden, { silent = false } = {}) {
+  const isHidden = Boolean(hidden);
+  engine.stealthHideOverlays = isHidden;
+  document.body.classList.toggle('kf-ui-hidden', isHidden);
+  try { localStorage.setItem(KF_UI_STEALTH_STORAGE_KEY, isHidden ? '1' : '0'); } catch { /* ignore */ }
+
+  const btn = $('btnToggleKfUi');
+  if (btn) {
+    btn.classList.toggle('kf-on', !isHidden);
+    btn.textContent = isHidden ? '◇' : '◆';
+    btn.title = isHidden
+      ? 'Đang ẩn giao diện Keyframe trên màn hình edit (vẫn xuất bình thường) • Bấm hoặc Ctrl+Shift+K để bật lại'
+      : 'Đang hiện giao diện Keyframe • Bấm hoặc Ctrl+Shift+K để ẩn khỏi màn hình edit';
+  }
+
+  if (isHidden) {
+    if (document.querySelector('.nav-tab[data-tab="overlay"]')?.classList.contains('active')) {
+      document.querySelector('.nav-tab[data-tab="media"]')?.click();
+    }
+    if (store.selected?.track === 'overlay') {
+      store.selected = store.project.videoClips[0] ? { track: 'video', id: store.project.videoClips[0].id } : null;
+      store.emit('select');
+    }
+  }
+  engine.renderCurrentFrame();
+  if (!silent) {
+    showToast(
+      isHidden
+        ? 'Đã ẩn toàn bộ giao diện & hộp Keyframe khỏi màn hình edit (vẫn xuất video bình thường • Ctrl+Shift+K để mở lại).'
+        : 'Đã bật lại hiển thị Keyframe trên màn hình edit.',
+      'success'
+    );
+  }
+}
+
+function toggleKfUiStealth() {
+  applyKfUiVisibility(!engine.stealthHideOverlays);
+}
+
 function bindOverlayControls() {
+  // Restore stealth & gizmo preferences (default: hide floating cyan box so preview stays clean!)
+  let savedStealth = false;
+  let savedGizmo = false;
+  try {
+    savedStealth = localStorage.getItem(KF_UI_STEALTH_STORAGE_KEY) === '1';
+    savedGizmo = localStorage.getItem(KF_SHOW_GIZMO_STORAGE_KEY) === '1';
+  } catch { /* ignore */ }
+  engine.showOverlayGizmo = savedGizmo;
+  if ($('ovShowGizmoToggle')) $('ovShowGizmoToggle').checked = savedGizmo;
+  applyKfUiVisibility(savedStealth, { silent: true });
+
+  $('btnToggleKfUi')?.addEventListener('click', () => toggleKfUiStealth());
+  $('btnHideKfWorkspace')?.addEventListener('click', () => applyKfUiVisibility(true));
+  $('ovShowGizmoToggle')?.addEventListener('change', (e) => {
+    engine.showOverlayGizmo = e.target.checked;
+    try { localStorage.setItem(KF_SHOW_GIZMO_STORAGE_KEY, e.target.checked ? '1' : '0'); } catch { /* ignore */ }
+    engine.renderCurrentFrame();
+  });
+
   const dropZone = $('overlayDropZone');
   const fileInput = $('overlayFileInput');
 

@@ -3707,3 +3707,34 @@ input[type="range"] {
   gap: 4px;
   margin-top: 6px;
 }
+.ov-stealth-bar {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 9px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ov-stealth-btn {
+  width: 100%;
+  font-size: 11px;
+  padding: 5px 8px;
+}
+.pz-stealth-btn {
+  font-size: 12px;
+  opacity: 0.72;
+}
+.pz-stealth-btn.kf-on {
+  color: #67e8f9;
+  border-color: rgba(34, 211, 238, 0.45);
+  opacity: 1;
+}
+body.kf-ui-hidden .nav-tab[data-tab="overlay"],
+body.kf-ui-hidden #pane-overlay,
+body.kf-ui-hidden .track-header.overlay-track,
+body.kf-ui-hidden #trackOverlay,
+body.kf-ui-hidden .media-ov-btn,
+body.kf-ui-hidden #inspectorOverlay {
+  display: none !important;
+}

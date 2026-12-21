@@ -21,6 +21,8 @@ export class VideoEngine {
     this.overlayHitBoxes = [];
     this.videoBoxSelected = false;
     this.videoBoxHandles = null;
+    this.stealthHideOverlays = false;
+    this.showOverlayGizmo = false;
     this.rafId = null;
     this.lastFrameMs = 0;
     this.onTimeUpdate = null;
@@ -2037,6 +2039,7 @@ export class VideoEngine {
   }
 
   hitTestOverlayAt(canvasX, canvasY) {
+    if (this.stealthHideOverlays || !this.showOverlayGizmo) return null;
     const boxes = this.overlayHitBoxes || [];
     // First check handles (rotate / scale) of currently selected overlay
     for (let i = boxes.length - 1; i >= 0; i--) {
@@ -2076,6 +2079,8 @@ export class VideoEngine {
       this.overlayHitBoxes = [];
     }
     if (!overlayClips.length) return;
+    // Stealth mode: completely hide overlay clips & bounding box on the edit preview screen while keeping full export intact!
+    if (!frameOverrides && this.stealthHideOverlays) return;
 
     const selOverlayId = (!frameOverrides && store.selected?.track === 'overlay') ? store.selected.id : null;
 
@@ -2163,8 +2168,8 @@ export class VideoEngine {
           rotHandle
         });
 
-        // CapCut-style cyan bounding box & transform handles on selected overlay (preview only!)
-        if (isSel) {
+        // CapCut-style cyan bounding box & transform handles on selected overlay (preview only, ONLY when user enables gizmo & paused!)
+        if (isSel && this.showOverlayGizmo && !store.isPlaying) {
           ctx.save();
           ctx.translate(cx, cy);
           ctx.rotate(rad);

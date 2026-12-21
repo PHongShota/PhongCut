@@ -106,6 +106,12 @@
               <p class="pane-sub">Thêm 1–3 video/ảnh lớp phủ tự bay, xoay, zoom theo Keyframe — xuất GPU chuẩn xác</p>
             </div>
             <div class="preset-section ov-panel-body">
+              <div class="ov-stealth-bar">
+                <label class="checkbox-row" style="font-size:11.5px;margin:0">
+                  <input id="ovShowGizmoToggle" type="checkbox"> Hiện khung hộp xanh chỉnh tay trên Preview
+                </label>
+                <button type="button" id="btnHideKfWorkspace" class="btn-secondary ov-stealth-btn" title="Ẩn sạch tab Phủ KF, track O1 và khung phủ trên màn hình edit (vẫn giữ nguyên khi xuất video). Nhấn Ctrl+Shift+K hoặc nút ◇ trên góc trình phát để hiện lại.">🙈 Ẩn khỏi màn hình Edit (Ctrl+Shift+K)</button>
+              </div>
               <div id="overlayDropZone" class="drop-zone ov-drop-zone">
                 <strong>Kéo thả 1 hoặc nhiều video/ảnh lớp phủ</strong>
                 <span>MP4, MOV, WEBM, PNG, JPG • Tự lặp &amp; tự tạo Keyframe ngay</span>
@@ -643,6 +649,7 @@
         <div class="player-topbar">
           <span class="player-title">Trình phát • PromptCut Studio</span>
           <div class="player-zoom-controls">
+            <button id="btnToggleKfUi" class="pz-btn pz-stealth-btn" title="Bật/Tắt hiển thị lớp phủ trên màn hình edit (Ctrl+Shift+K)">◆</button>
             <button id="btnPreviewZoomOut" class="pz-btn" title="Thu nhỏ khung xem">−</button>
             <select id="previewZoomSelect" class="pz-select" title="Tỷ lệ thu phóng khung xem">
               <option value="fit" selected>Vừa khung</option>
