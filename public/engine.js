@@ -19,6 +19,8 @@ export class VideoEngine {
     this.overlayElements = new Map(); // overlayClipId -> { el, mediaId, kind }
     this.audioElements = new Map(); // audioClipId -> { el, mediaId }
     this.overlayHitBoxes = [];
+    this.videoBoxSelected = false;
+    this.videoBoxHandles = null;
     this.rafId = null;
     this.lastFrameMs = 0;
     this.onTimeUpdate = null;
@@ -1074,14 +1076,14 @@ export class VideoEngine {
       const inRange = ov.enabled !== false && t >= ov.start && t < ov.start + ov.duration;
       video.muted = true;
       if (inRange) {
-        const speed = clamp(Number(ov.speed) || 1, 0.25, 3);
+        const speed = clamp(Number(ov.speed) || 1, 0.25, 16);
         const rawDur = Number.isFinite(video.duration) && video.duration > 0.1 ? video.duration : 0;
         const rawPos = (Number(ov.trimStart) || 0) + (t - ov.start) * speed;
         const targetTime = ov.loop !== false && rawDur > 0 ? (rawPos % rawDur) : clamp(rawPos, 0, Math.max(0.05, rawDur - 0.04));
         video.loop = ov.loop !== false;
-        video.playbackRate = speed;
+        try { video.playbackRate = clamp(speed, 0.25, 16); } catch { /* ignore */ }
         if (playing) {
-          if (Math.abs(video.currentTime - targetTime) > 0.22) {
+          if (Math.abs(video.currentTime - targetTime) > Math.max(0.22, speed * 0.08)) {
             try { video.currentTime = targetTime; } catch { /* ignore */ }
           }
           if (video.paused && video.readyState >= 2) {
@@ -1237,26 +1239,35 @@ export class VideoEngine {
       ctx.restore();
     }
 
-    const containScale = Math.min(width / srcW, height / srcH);
-    let baseScale = fitMode === 'cover'
-      ? Math.max(width / srcW, height / srcH)
-      : containScale;
+    let drawW;
+    let drawH;
+    if (fitMode === 'stretch') {
+      drawW = width;
+      drawH = height;
+    } else {
+      const containScale = Math.min(width / srcW, height / srcH);
+      let baseScale = fitMode === 'cover'
+        ? Math.max(width / srcW, height / srcH)
+        : containScale;
 
-    // For blur_bg: if video fills >92% of both width & height (e.g. 4:3 source in 4:3 box), frame foreground at 86% so blur sides/bars stay visible!
-    if (fitMode === 'blur_bg') {
-      const fillW = (srcW * containScale) / Math.max(1, width);
-      const fillH = (srcH * containScale) / Math.max(1, height);
-      if (fillW > 0.92 && fillH > 0.92) {
-        baseScale = containScale * 0.86;
+      // For blur_bg: if video fills >92% of both width & height (e.g. 4:3 source in 4:3 box), frame foreground at 86% so blur sides/bars stay visible!
+      if (fitMode === 'blur_bg') {
+        const fillW = (srcW * containScale) / Math.max(1, width);
+        const fillH = (srcH * containScale) / Math.max(1, height);
+        if (fillW > 0.92 && fillH > 0.92) {
+          baseScale = containScale * 0.86;
+        }
       }
+
+      drawW = srcW * baseScale;
+      drawH = srcH * baseScale;
     }
 
-    const drawW = srcW * baseScale;
-    const drawH = srcH * baseScale;
-
+    const sx = clamp(Number(clip.scaleX) || 1, 0.2, 4);
+    const sy = clamp(Number(clip.scaleY) || 1, 0.2, 4);
     ctx.translate(width / 2 + tx, height / 2 + ty);
     ctx.rotate(totalRot);
-    ctx.scale(totalScale * (clip.flipH ? -1 : 1), totalScale * (clip.flipV ? -1 : 1));
+    ctx.scale(totalScale * sx * (clip.flipH ? -1 : 1), totalScale * sy * (clip.flipV ? -1 : 1));
     ctx.filter = this.buildCssFilter(clip);
     drawSource(-drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
@@ -1320,12 +1331,12 @@ export class VideoEngine {
       Number.isFinite(Number(cb.y)) &&
       Number.isFinite(Number(cb.w)) &&
       Number.isFinite(Number(cb.h)) &&
-      Number(cb.w) >= 0.25 &&
+      Number(cb.w) >= 0.20 &&
       Number(cb.h) >= 0.15
     ) {
-      const nx = clamp(Number(cb.x), 0, 0.72);
-      const ny = clamp(Number(cb.y), 0.04, 0.82);
-      const nw = clamp(Number(cb.w), 0.25, 1 - nx);
+      const nx = clamp(Number(cb.x), 0, 0.80);
+      const ny = clamp(Number(cb.y), 0, 0.85);
+      const nw = clamp(Number(cb.w), 0.20, 1 - nx);
       const nh = clamp(Number(cb.h), 0.15, 1 - ny);
       const boxW = Math.max(64, Math.round(nw * width) & ~1);
       const boxH = Math.max(64, Math.round(nh * height) & ~1);
@@ -1957,6 +1968,74 @@ export class VideoEngine {
     return null;
   }
 
+  hitTestVideoBoxHandleAt(canvasX, canvasY) {
+    const h = this.videoBoxHandles;
+    if (!h || !this.videoBoxSelected) return null;
+    const hitR = Math.max(20, h.radius * 2.1);
+    for (const item of h.handles) {
+      if (Math.hypot(canvasX - item.x, canvasY - item.y) <= hitR) {
+        return { handle: item.id, vp: h.vp };
+      }
+    }
+    return null;
+  }
+
+  drawVideoBoxTransformHandles(ctx, width, viewport) {
+    if (!viewport?.enabled || !this.videoBoxSelected || store.selected?.track === 'overlay') {
+      this.videoBoxHandles = null;
+      return;
+    }
+    const { x, y, w, h } = viewport;
+    const r = Math.max(8, Math.round(width * 0.012));
+    const handles = [
+      { id: 'nw', x, y, kind: 'corner' },
+      { id: 'ne', x: x + w, y, kind: 'corner' },
+      { id: 'se', x: x + w, y: y + h, kind: 'corner' },
+      { id: 'sw', x, y: y + h, kind: 'corner' },
+      { id: 'n', x: x + w / 2, y, kind: 'edgeH' },
+      { id: 's', x: x + w / 2, y: y + h, kind: 'edgeH' },
+      { id: 'w', x, y: y + h / 2, kind: 'edgeV' },
+      { id: 'e', x: x + w, y: y + h / 2, kind: 'edgeV' }
+    ];
+    this.videoBoxHandles = { vp: { x, y, w, h }, radius: r, handles };
+
+    ctx.save();
+    ctx.strokeStyle = '#10b981';
+    ctx.lineWidth = Math.max(2.5, width * 0.0035);
+    ctx.setLineDash([8, 5]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+
+    for (const pt of handles) {
+      ctx.fillStyle = '#ecfdf5';
+      ctx.strokeStyle = '#059669';
+      ctx.lineWidth = Math.max(2, width * 0.003);
+      if (pt.kind === 'corner') {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (pt.kind === 'edgeH') {
+        const bw = r * 2.8;
+        const bh = r * 1.1;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(pt.x - bw / 2, pt.y - bh / 2, bw, bh, bh / 2);
+        else ctx.rect(pt.x - bw / 2, pt.y - bh / 2, bw, bh);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        const bw = r * 1.1;
+        const bh = r * 2.8;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(pt.x - bw / 2, pt.y - bh / 2, bw, bh, bw / 2);
+        else ctx.rect(pt.x - bw / 2, pt.y - bh / 2, bw, bh);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   hitTestOverlayAt(canvasX, canvasY) {
     const boxes = this.overlayHitBoxes || [];
     // First check handles (rotate / scale) of currently selected overlay
@@ -2034,7 +2113,7 @@ export class VideoEngine {
       const rad = (st.rotation * Math.PI) / 180;
 
       ctx.save();
-      ctx.globalAlpha = clamp(st.opacity, 0.01, 1);
+      ctx.globalAlpha = clamp(st.opacity, 0.001, 1);
       ctx.translate(cx, cy);
       ctx.rotate(rad);
       if (overrideSample) {
@@ -2891,6 +2970,10 @@ export class VideoEngine {
     this.drawOverlayClips(ctx, width, height, t, frameOverrides);
 
     this.drawTextOverlays(ctx, width, height, t, viewport);
+
+    if (!frameOverrides) {
+      this.drawVideoBoxTransformHandles(ctx, width, viewport);
+    }
 
     // Live drag alignment guides (center snap line + dashed box + X/Y badge; preview only, never exported!)
     if (!frameOverrides && this.activeDragGuide) {

@@ -149,6 +149,8 @@ export function createVideoClipFromMedia(media, fitMode = 'cover') {
     speed: 1,
     fitMode,
     scale: 1,
+    scaleX: 1,
+    scaleY: 1,
     x: 0,
     y: 0,
     rotation: 0,
@@ -206,6 +208,11 @@ export function createAudioClipFromMedia(media, start = 0, opts = {}) {
 
 export const OVERLAY_KEYFRAME_PRESETS = [
   {
+    id: 'turbo_spin',
+    name: '⚡ Xoay & Lặp Siêu Tốc (MAX)',
+    desc: 'Xoay vòng liên tục tốc độ cực cao + bay đổi góc nhanh + zoom giật nhịp'
+  },
+  {
     id: 'reup_chaos',
     name: '🔥 Lách mạnh (Giống mẫu)',
     desc: 'Bay giữa các góc + xoay nghiêng mạnh + zoom nhịp liên tục kiểu CapCut'
@@ -218,7 +225,7 @@ export const OVERLAY_KEYFRAME_PRESETS = [
   {
     id: 'orbit_spin',
     name: '🔄 Xoay lắc nhịp',
-    desc: 'Quay vòng quanh khung hình + xoay góc ±45° liên tục'
+    desc: 'Quay vòng quanh khung hình + xoay góc liên tục'
   },
   {
     id: 'corner_jump',
@@ -228,7 +235,7 @@ export const OVERLAY_KEYFRAME_PRESETS = [
   {
     id: 'subtle_drift',
     name: '💨 Trôi nhẹ ẩn nền',
-    desc: 'Di chuyển chậm, góc xoay nhỏ, hợp lớp phủ độ mờ thấp (5–20%)'
+    desc: 'Di chuyển chậm, góc xoay nhỏ, hợp lớp phủ độ mờ thấp (0.5–5%)'
   }
 ];
 
@@ -242,8 +249,8 @@ export function sortOverlayKeyframes(keyframes) {
       x: clamp(Number(k.x ?? 0.5), -0.35, 1.35),
       y: clamp(Number(k.y ?? 0.5), -0.35, 1.35),
       scale: clamp(Number(k.scale ?? 0.48), 0.12, 1.6),
-      rotation: clamp(Number(k.rotation ?? 0), -360, 360),
-      opacity: clamp(Number(k.opacity ?? 0.55), 0.01, 1)
+      rotation: clamp(Number(k.rotation ?? 0), -7200, 7200),
+      opacity: clamp(Number(k.opacity ?? 0.55), 0.001, 1)
     }))
     .sort((a, b) => a.time - b.time);
 }
@@ -253,8 +260,8 @@ export function evaluateOverlayState(clip, localTime) {
     x: clamp(Number(clip?.x ?? 0.5), -0.35, 1.35),
     y: clamp(Number(clip?.y ?? 0.5), -0.35, 1.35),
     scale: clamp(Number(clip?.scale ?? 0.48), 0.12, 1.6),
-    rotation: clamp(Number(clip?.rotation ?? 0), -360, 360),
-    opacity: clamp(Number(clip?.opacity ?? 0.55), 0.01, 1)
+    rotation: clamp(Number(clip?.rotation ?? 0), -7200, 7200),
+    opacity: clamp(Number(clip?.opacity ?? 0.55), 0.001, 1)
   };
   const kfs = Array.isArray(clip?.keyframes) ? clip.keyframes : [];
   if (kfs.length === 0) return base;
@@ -308,8 +315,8 @@ export function upsertOverlayKeyframe(clip, localTime, patch = {}) {
     x: patch.x !== undefined ? clamp(Number(patch.x), -0.35, 1.35) : cur.x,
     y: patch.y !== undefined ? clamp(Number(patch.y), -0.35, 1.35) : cur.y,
     scale: patch.scale !== undefined ? clamp(Number(patch.scale), 0.12, 1.6) : cur.scale,
-    rotation: patch.rotation !== undefined ? clamp(Number(patch.rotation), -360, 360) : cur.rotation,
-    opacity: patch.opacity !== undefined ? clamp(Number(patch.opacity), 0.01, 1) : cur.opacity
+    rotation: patch.rotation !== undefined ? clamp(Number(patch.rotation), -7200, 7200) : cur.rotation,
+    opacity: patch.opacity !== undefined ? clamp(Number(patch.opacity), 0.001, 1) : cur.opacity
   };
   if (!Array.isArray(clip.keyframes)) clip.keyframes = [];
   const near = findOverlayKeyframeNear(clip, t, 0.1);
@@ -338,21 +345,22 @@ export function removeOverlayKeyframe(clip, timeOrId) {
 
 export function generateOverlayKeyframes(clip, preset = 'reup_chaos', opts = {}) {
   const duration = Math.max(1, Number(opts.duration ?? clip?.duration) || 15);
-  const intervalSec = clamp(Number(opts.intervalSec ?? clip?.intervalSec) || 2.0, 0.6, 8);
-  const maxRot = clamp(Number(opts.maxRotation ?? clip?.maxRotation ?? 55), 0, 180);
-  const baseOpacity = clamp(Number(opts.opacity ?? clip?.opacity ?? 0.55), 0.01, 1);
+  const intervalSec = clamp(Number(opts.intervalSec ?? clip?.intervalSec) || 0.5, 0.12, 8);
+  const maxRot = clamp(Number(opts.maxRotation ?? clip?.maxRotation ?? 360), 0, 1440);
+  const baseOpacity = clamp(Number(opts.opacity ?? clip?.opacity ?? 0.15), 0.001, 1);
   const baseScale = clamp(Number(opts.scale ?? clip?.scale ?? 0.48), 0.15, 1.2);
   const layerIndex = Math.max(0, Number(opts.layerIndex ?? clip?.layerIndex ?? 0));
 
-  // Build keyframe timestamps evenly + tiny organic jitter (never duplicating start/end)
+  // Build keyframe timestamps evenly + organic jitter (cap at 240 KFs to keep FFmpeg expressions ultra-fast)
+  const effectiveInterval = Math.max(intervalSec, duration / 240);
   const times = [0];
-  let cur = intervalSec * (0.75 + ((layerIndex * 0.23) % 0.45));
-  while (cur < duration - 0.35) {
+  let cur = effectiveInterval * (0.7 + ((layerIndex * 0.23) % 0.45));
+  while (cur < duration - Math.min(0.25, effectiveInterval * 0.5)) {
     times.push(Number(cur.toFixed(3)));
-    const jitter = preset === 'reup_chaos' ? (0.72 + Math.random() * 0.56) : 1;
-    cur += intervalSec * jitter;
+    const jitter = (preset === 'reup_chaos' || preset === 'turbo_spin') ? (0.72 + Math.random() * 0.56) : 1;
+    cur += effectiveInterval * jitter;
   }
-  if (duration - times[times.length - 1] > 0.25) {
+  if (duration - times[times.length - 1] > 0.08) {
     times.push(Number(duration.toFixed(3)));
   }
 
@@ -366,6 +374,8 @@ export function generateOverlayKeyframes(clip, preset = 'reup_chaos', opts = {})
   ];
   const phaseOffset = layerIndex * 2;
   const kfs = [];
+  let spinAccum = 0;
+  const spinDir = layerIndex % 2 === 0 ? 1 : -1;
 
   for (let i = 0; i < times.length; i += 1) {
     const t = times[i];
@@ -374,43 +384,67 @@ export function generateOverlayKeyframes(clip, preset = 'reup_chaos', opts = {})
     let scale = baseScale;
     let rotation = 0;
 
-    if (preset === 'pip_slide') {
+    if (preset === 'turbo_spin') {
+      // Continuous ultra-fast multi-turn spinning + rapid corner-to-corner zipping + aggressive scale bounce
+      const idx = (i * 2 + phaseOffset + Math.floor(Math.random() * 2)) % anchorsChaos.length;
+      const [ax, ay] = anchorsChaos[idx];
+      x = clamp(ax + randRange(-0.12, 0.12), 0.1, 0.9);
+      y = clamp(ay + randRange(-0.12, 0.12), 0.14, 0.86);
+      scale = clamp(baseScale * randRange(0.7, 1.42), 0.2, 1.2);
+      if (i > 0) {
+        const stepDeg = Math.max(180, maxRot) * randRange(0.75, 1.15);
+        const dir = (i % 5 === 0) ? -spinDir : spinDir;
+        spinAccum = clamp(spinAccum + dir * stepDeg, -7000, 7000);
+        if (Math.abs(spinAccum) > 6000) spinAccum *= -0.2;
+      }
+      rotation = Math.round(spinAccum);
+    } else if (preset === 'pip_slide') {
       const side = (i + layerIndex) % 2 === 0 ? 0.76 : 0.24;
       x = clamp(side + randRange(-0.07, 0.07), 0.14, 0.86);
       y = clamp(0.32 + ((i + layerIndex) % 3) * 0.19 + randRange(-0.05, 0.05), 0.18, 0.84);
       scale = clamp(baseScale * randRange(0.84, 1.18), 0.2, 1.1);
-      rotation = Math.round(randRange(-Math.min(maxRot, 18), Math.min(maxRot, 18)));
+      rotation = Math.round(randRange(-Math.min(maxRot, 45), Math.min(maxRot, 45)));
     } else if (preset === 'orbit_spin') {
-      const ang = ((i + layerIndex * 1.3) * 1.15);
-      x = clamp(0.5 + Math.cos(ang) * 0.27, 0.16, 0.84);
-      y = clamp(0.52 + Math.sin(ang) * 0.24, 0.2, 0.84);
-      scale = clamp(baseScale * (0.85 + 0.3 * Math.sin(ang * 0.7 + 0.5)), 0.2, 1.1);
-      rotation = Math.round(Math.sin(ang) * Math.min(maxRot, 55));
+      const ang = ((i + layerIndex * 1.3) * 1.35);
+      x = clamp(0.5 + Math.cos(ang) * 0.28, 0.14, 0.86);
+      y = clamp(0.52 + Math.sin(ang) * 0.25, 0.18, 0.86);
+      scale = clamp(baseScale * (0.82 + 0.34 * Math.sin(ang * 0.7 + 0.5)), 0.2, 1.15);
+      if (maxRot >= 180) {
+        if (i > 0) spinAccum = clamp(spinAccum + spinDir * maxRot * 0.8, -7000, 7000);
+        rotation = Math.round(spinAccum);
+      } else {
+        rotation = Math.round(Math.sin(ang) * maxRot);
+      }
     } else if (preset === 'corner_jump') {
       const [ax, ay] = anchorsCorner[(i + phaseOffset) % anchorsCorner.length];
       x = clamp(ax + randRange(-0.06, 0.06), 0.14, 0.86);
       y = clamp(ay + randRange(-0.06, 0.06), 0.16, 0.84);
       scale = clamp(baseScale * randRange(0.82, 1.24), 0.2, 1.15);
-      rotation = Math.round(((i % 2 === 0 ? 1 : -1) * randRange(0.25, 0.9)) * maxRot);
+      rotation = Math.round(((i % 2 === 0 ? 1 : -1) * randRange(0.35, 1.0)) * maxRot);
     } else if (preset === 'subtle_drift') {
       const ang = i * 0.85 + layerIndex * 1.7;
       x = clamp(0.5 + Math.cos(ang) * 0.18, 0.22, 0.78);
       y = clamp(0.52 + Math.sin(ang * 0.8) * 0.16, 0.24, 0.8);
       scale = clamp(baseScale * randRange(0.92, 1.1), 0.2, 1.2);
-      rotation = Math.round(randRange(-Math.min(maxRot, 12), Math.min(maxRot, 12)));
+      rotation = Math.round(randRange(-Math.min(maxRot, 25), Math.min(maxRot, 25)));
     } else {
-      // reup_chaos: y hệt CapCut video mẫu (lắc vị trí mạnh, xoay 30-90°, phóng to thu nhỏ liên tục)
+      // reup_chaos: y hệt CapCut video mẫu — xoay nhanh + lắc vị trí mạnh + zoom liên tục
       const idx = (i + phaseOffset + (i > 0 ? Math.floor(Math.random() * 2) : 0)) % anchorsChaos.length;
       const [ax, ay] = anchorsChaos[idx];
       x = clamp(ax + randRange(-0.1, 0.1), 0.12, 0.88);
       y = clamp(ay + randRange(-0.1, 0.1), 0.16, 0.84);
       scale = clamp(baseScale * randRange(0.76, 1.38), 0.22, 1.15);
-      // Occasional dramatic ~80-90 deg horizontal tilt like frame 00:04 in sample video!
-      const dramaticTilt = maxRot >= 45 && i > 0 && (i + layerIndex) % 4 === 2;
-      if (dramaticTilt) {
-        rotation = Math.round((Math.random() < 0.5 ? -1 : 1) * Math.min(maxRot * 1.5, 92));
+      if (maxRot >= 180) {
+        if (i > 0) {
+          const dir = (i % 3 === 0) ? -spinDir : spinDir;
+          spinAccum = clamp(spinAccum + dir * randRange(maxRot * 0.45, maxRot), -7000, 7000);
+        }
+        rotation = Math.round(spinAccum);
       } else {
-        rotation = Math.round(randRange(-maxRot, maxRot));
+        const dramaticTilt = maxRot >= 45 && i > 0 && (i + layerIndex) % 4 === 2;
+        rotation = dramaticTilt
+          ? Math.round((Math.random() < 0.5 ? -1 : 1) * Math.min(maxRot * 1.5, 120))
+          : Math.round(randRange(-maxRot, maxRot));
       }
     }
 
@@ -421,7 +455,7 @@ export function generateOverlayKeyframes(clip, preset = 'reup_chaos', opts = {})
       y: Number(y.toFixed(4)),
       scale: Number(scale.toFixed(3)),
       rotation,
-      opacity: Number(baseOpacity.toFixed(3))
+      opacity: Number(baseOpacity.toFixed(4))
     });
   }
 
@@ -430,11 +464,12 @@ export function generateOverlayKeyframes(clip, preset = 'reup_chaos', opts = {})
 
 export function createOverlayClipFromMedia(media, opts = {}) {
   const duration = Math.max(0.5, Number(opts.duration) || media.duration || 15);
-  const preset = opts.preset || 'reup_chaos';
-  const intervalSec = clamp(Number(opts.intervalSec) || 2.0, 0.6, 8);
-  const maxRotation = clamp(Number(opts.maxRotation ?? 55), 0, 180);
-  const opacity = clamp(Number(opts.opacity ?? 0.55), 0.01, 1);
+  const preset = opts.preset || 'turbo_spin';
+  const intervalSec = clamp(Number(opts.intervalSec) || 0.5, 0.12, 8);
+  const maxRotation = clamp(Number(opts.maxRotation ?? 360), 0, 1440);
+  const opacity = clamp(Number(opts.opacity ?? 0.15), 0.001, 1);
   const scale = clamp(Number(opts.scale ?? 0.48), 0.15, 1.2);
+  const speed = clamp(Number(opts.speed) || 2.5, 0.25, 16);
   const layerIndex = Math.max(0, Number(opts.layerIndex ?? 0));
 
   const clip = {
@@ -445,7 +480,7 @@ export function createOverlayClipFromMedia(media, opts = {}) {
     start: Math.max(0, Number(opts.start) || 0),
     duration,
     trimStart: Math.max(0, Number(opts.trimStart) || 0),
-    speed: clamp(Number(opts.speed) || 1, 0.25, 3),
+    speed,
     loop: opts.loop !== undefined ? Boolean(opts.loop) : true,
     fitToVideo: opts.fitToVideo !== undefined ? Boolean(opts.fitToVideo) : true,
     enabled: true,

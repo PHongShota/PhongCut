@@ -124,7 +124,8 @@
                 <div class="field-group" style="margin:0">
                   <label>Kiểu chuyển động Keyframe</label>
                   <select id="ovAutoPreset" class="dark-select">
-                    <option value="reup_chaos" selected>🔥 Lách mạnh (Bay + Xoay + Zoom giống mẫu)</option>
+                    <option value="turbo_spin" selected>⚡ Xoay &amp; Lặp Siêu Tốc (MAX)</option>
+                    <option value="reup_chaos">🔥 Lách mạnh (Bay + Xoay + Zoom giống mẫu)</option>
                     <option value="pip_slide">↔ Trôi cạnh + Zoom nhẹ</option>
                     <option value="orbit_spin">🔄 Xoay lắc nhịp quanh khung</option>
                     <option value="corner_jump">📐 Đảo 4 góc + Lật góc</option>
@@ -132,24 +133,35 @@
                   </select>
                 </div>
                 <div class="sub-pos-grid">
-                  <label>Nhịp KF: <b id="valOvAutoInterval">2.0s</b>
-                    <input id="ovAutoInterval" type="range" min="0.8" max="5" step="0.2" value="2.0">
+                  <label>Nhịp KF: <b id="valOvAutoInterval">0.50s</b>
+                    <input id="ovAutoInterval" type="range" min="0.15" max="5" step="0.05" value="0.5">
                   </label>
-                  <label>Góc xoay max: <b id="valOvAutoMaxRot">55°</b>
-                    <input id="ovAutoMaxRot" type="range" min="0" max="180" step="5" value="55">
+                  <label>Tốc độ xoay: <b id="valOvAutoMaxRot">360°</b>
+                    <input id="ovAutoMaxRot" type="range" min="0" max="1080" step="15" value="360">
                   </label>
                 </div>
                 <div class="sub-pos-grid">
+                  <label>Tốc độ lặp clip: <b id="valOvAutoSpeed">2.5x</b>
+                    <input id="ovAutoSpeed" type="range" min="0.5" max="10" step="0.25" value="2.5">
+                  </label>
                   <label>Cỡ cơ bản: <b id="valOvAutoScale">48%</b>
                     <input id="ovAutoScale" type="range" min="20" max="95" step="2" value="48">
                   </label>
-                  <label>Độ mờ mặc định: <b id="valOvAutoOpacity">55%</b>
-                    <input id="ovAutoOpacity" type="range" min="1" max="100" step="1" value="55">
-                  </label>
+                </div>
+                <div class="field-group" style="margin:0">
+                  <div class="field-row">
+                    <label>Độ mờ mặc định (%)</label>
+                    <div class="ov-num-wrap">
+                      <input id="ovAutoOpacityNum" class="ov-num-input" type="number" min="0.1" max="100" step="0.1" value="15" title="Nhập trực tiếp % độ mờ (VD: 0.5, 1, 2, 15...)">
+                      <span>%</span>
+                    </div>
+                  </div>
+                  <input id="ovAutoOpacity" type="range" min="0.1" max="100" step="0.1" value="15">
                 </div>
                 <div class="row-buttons">
-                  <button type="button" id="btnOvRegenOne" class="btn-primary">🎲 Random KF lớp chọn</button>
-                  <button type="button" id="btnOvRegenAll" class="btn-secondary">🎲 Random tất cả</button>
+                  <button type="button" id="btnOvMaxSpeed" class="btn-primary" title="Bật tốc độ xoay 1080° + nhịp KF 0.2s + tốc độ lặp 8x cho tất cả lớp phủ">⚡ MAX Tốc độ</button>
+                  <button type="button" id="btnOvRegenOne" class="btn-secondary">🎲 Lớp chọn</button>
+                  <button type="button" id="btnOvRegenAll" class="btn-secondary">🎲 Tất cả</button>
                 </div>
               </div>
 
@@ -192,27 +204,45 @@
 
                 <div class="field-group" style="margin:0">
                   <div class="field-row"><label>Góc xoay (Rotation)</label><span id="valOvRotation">0°</span></div>
-                  <input id="ovRotation" type="range" min="-180" max="180" step="1" value="0">
+                  <input id="ovRotation" type="range" min="-1080" max="1080" step="1" value="0">
                 </div>
 
                 <div class="field-group" style="margin:0">
                   <div class="field-row">
                     <label>Độ mờ (Opacity)</label>
-                    <div class="bgm-vol-pills">
-                      <button type="button" class="ov-op-pill" data-ovop="5">5%</button>
-                      <button type="button" class="ov-op-pill" data-ovop="15">15%</button>
-                      <button type="button" class="ov-op-pill" data-ovop="35">35%</button>
-                      <button type="button" class="ov-op-pill" data-ovop="55">55%</button>
-                      <button type="button" class="ov-op-pill" data-ovop="100">100%</button>
-                      <span id="valOvOpacity">55%</span>
+                    <div class="ov-num-wrap">
+                      <input id="ovOpacityNum" class="ov-num-input" type="number" min="0.1" max="100" step="0.1" value="15" title="Nhập trực tiếp % độ mờ: 0.5, 1, 2...">
+                      <span>%</span>
                     </div>
                   </div>
-                  <input id="ovOpacity" type="range" min="1" max="100" step="1" value="55">
+                  <div class="bgm-vol-pills" style="margin-bottom:4px;flex-wrap:wrap">
+                    <button type="button" class="ov-op-pill" data-ovop="0.5">0.5%</button>
+                    <button type="button" class="ov-op-pill" data-ovop="1">1%</button>
+                    <button type="button" class="ov-op-pill" data-ovop="2">2%</button>
+                    <button type="button" class="ov-op-pill" data-ovop="5">5%</button>
+                    <button type="button" class="ov-op-pill" data-ovop="15">15%</button>
+                    <button type="button" class="ov-op-pill" data-ovop="50">50%</button>
+                    <button type="button" class="ov-op-pill" data-ovop="100">100%</button>
+                  </div>
+                  <input id="ovOpacity" type="range" min="0.1" max="100" step="0.1" value="15">
                 </div>
 
                 <div class="field-group" style="margin:0">
-                  <div class="field-row"><label>Tốc độ clip phủ</label><span id="valOvSpeed">1.00x</span></div>
-                  <input id="ovSpeed" type="range" min="0.5" max="2.5" step="0.05" value="1">
+                  <div class="field-row">
+                    <label>Tốc độ lặp / phát clip phủ</label>
+                    <div class="ov-num-wrap">
+                      <input id="ovSpeedNum" class="ov-num-input" type="number" min="0.25" max="16" step="0.25" value="2.5" title="Nhập tốc độ lặp (tối đa 16x)">
+                      <span>x</span>
+                    </div>
+                  </div>
+                  <div class="bgm-vol-pills" style="margin-bottom:4px;flex-wrap:wrap">
+                    <button type="button" class="ov-spd-pill" data-ovspd="1">1x</button>
+                    <button type="button" class="ov-spd-pill" data-ovspd="2">2x</button>
+                    <button type="button" class="ov-spd-pill" data-ovspd="4">4x</button>
+                    <button type="button" class="ov-spd-pill" data-ovspd="6">6x</button>
+                    <button type="button" class="ov-spd-pill" data-ovspd="10">10x</button>
+                  </div>
+                  <input id="ovSpeed" type="range" min="0.25" max="10" step="0.25" value="2.5">
                 </div>
 
                 <div class="ov-check-row">
@@ -415,14 +445,22 @@
                   <label>Ngang (X)<input id="tplBoxOffsetX" type="range" min="-100" max="100" step="1" value="0"></label>
                   <label>Dọc (Y)<input id="tplBoxOffsetY" type="range" min="-100" max="100" step="1" value="0"></label>
                 </div>
-                <div class="field-row" style="margin-top:6px"><label>Kích thước &amp; Bo góc Khung Video</label><span id="valTplBoxSize">Mặc định</span></div>
+                <div class="field-row" style="margin-top:6px"><label>Kích thước &amp; Kéo giãn Khung Video</label><span id="valTplBoxSize">4:3 Mặc định</span></div>
                 <div class="sub-pos-grid">
-                  <label>Rộng (W)<input id="tplBoxW" type="range" min="35" max="100" step="0.5" value="100"></label>
-                  <label>Cao (H)<input id="tplBoxH" type="range" min="20" max="85" step="0.5" value="42"></label>
+                  <label>Rộng (W)<input id="tplBoxW" type="range" min="20" max="100" step="0.5" value="100"></label>
+                  <label>Cao (H)<input id="tplBoxH" type="range" min="15" max="100" step="0.5" value="42.2"></label>
                 </div>
+                <div class="tpl-box-presets">
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="4:3">4:3 Mặc định</button>
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="16:9">16:9 Ngang</button>
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="1:1">1:1 Vuông</button>
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="9:16">9:16 Full</button>
+                </div>
+                <label class="checkbox-row" style="margin-top:4px"><input id="tplVideoStretchToggle" type="checkbox"> Kéo giãn video đầy khung (Stretch khi kéo viền)</label>
+                <span class="tpl-hint" style="color:#6ee7b7">💡 Bấm vào khung video trên màn hình để hiện <b>8 nút góc/cạnh</b> kéo phóng to, thu nhỏ hoặc kéo giãn trực tiếp!</span>
                 <div class="field-row" style="margin-top:4px"><label>Bo góc khung</label><span id="valTplBoxRadius">0%</span></div>
                 <input id="tplBoxRadius" type="range" min="0" max="12" step="0.2" value="0">
-                <div class="row-buttons" style="margin-top:4px"><button id="btnBoxPosReset" class="btn-secondary" type="button">Khung video về giữa</button></div>
+                <div class="row-buttons" style="margin-top:4px"><button id="btnBoxPosReset" class="btn-secondary" type="button">Về 4:3 mặc định</button></div>
               </div>
 
               <label class="checkbox-row"><input id="tplUnderline" type="checkbox" checked> Hiện gạch chân màu dưới chữ Part</label>
@@ -719,7 +757,7 @@
           </div>
           <div class="transport-right">
             <button id="btnToggleSafeZone" class="t-btn safe-btn" title="Bật/Tắt khung an toàn TikTok (giống CapCut)">♪</button>
-            <select id="globalFitSelect" class="dark-select compact-fit" title="Chế độ vừa khung"><option value="cover">Cover</option><option value="contain">Contain</option><option value="blur_bg">Blur nền</option></select>
+            <select id="globalFitSelect" class="dark-select compact-fit" title="Chế độ vừa khung"><option value="cover">Cover</option><option value="contain">Contain</option><option value="stretch">Kéo giãn (Stretch)</option><option value="blur_bg">Blur nền</option></select>
             <button id="btnPreviewFullscreen" class="t-btn" title="Xem toàn màn hình">⛶</button>
           </div>
         </div>
@@ -732,8 +770,12 @@
           <div class="ins-tabs"><button class="ins-tab active" data-ins="video">Video</button><button class="ins-tab" data-ins="text">Chữ</button><button class="ins-tab" data-ins="audio">Âm thanh</button></div>
           <div id="ins-video" class="ins-pane active">
             <div id="inspectorVideo" class="hidden">
-              <div class="field-group"><label>Fit mode</label><select id="insFitMode" class="dark-select"><option value="cover">Cover</option><option value="contain">Contain</option><option value="blur_bg">Blur nền</option></select></div>
-              <div class="field-group"><div class="field-row"><label>Scale</label><span id="valScale"></span></div><input id="insScale" type="range" min=".5" max="3" step=".01"></div>
+              <div class="field-group"><label>Fit mode</label><select id="insFitMode" class="dark-select"><option value="cover">Cover</option><option value="contain">Contain</option><option value="stretch">Kéo giãn (Stretch)</option><option value="blur_bg">Blur nền</option></select></div>
+              <div class="field-group"><div class="field-row"><label>Phóng to / Thu nhỏ (Scale)</label><span id="valScale"></span></div><input id="insScale" type="range" min=".3" max="3" step=".01"></div>
+              <div class="sub-pos-grid" style="margin-bottom:8px">
+                <label>Giãn ngang: <b id="valScaleX">100%</b><input id="insScaleX" type="range" min=".3" max="2.5" step=".01" value="1"></label>
+                <label>Giãn dọc: <b id="valScaleY">100%</b><input id="insScaleY" type="range" min=".3" max="2.5" step=".01" value="1"></label>
+              </div>
               <div class="field-group"><div class="field-row"><label>X</label><span id="valPosX"></span></div><input id="insPosX" type="range" min="-500" max="500"></div>
               <div class="field-group"><div class="field-row"><label>Y</label><span id="valPosY"></span></div><input id="insPosY" type="range" min="-500" max="500"></div>
               <div class="field-group"><div class="field-row"><label>Xoay</label><span id="valRot"></span></div><input id="insRotation" type="range" min="-180" max="180"></div>
@@ -839,8 +881,17 @@
                 <div class="field-group"><div class="field-row"><label>Vị trí X</label><span id="valInsOvX">50%</span></div><input id="insOvX" type="range" min="-20" max="120" step="0.5" value="50"></div>
                 <div class="field-group"><div class="field-row"><label>Vị trí Y</label><span id="valInsOvY">50%</span></div><input id="insOvY" type="range" min="-20" max="120" step="0.5" value="50"></div>
                 <div class="field-group"><div class="field-row"><label>Kích thước</label><span id="valInsOvScale">48%</span></div><input id="insOvScale" type="range" min="15" max="140" step="1" value="48"></div>
-                <div class="field-group"><div class="field-row"><label>Góc xoay</label><span id="valInsOvRot">0°</span></div><input id="insOvRot" type="range" min="-180" max="180" step="1" value="0"></div>
-                <div class="field-group"><div class="field-row"><label>Độ mờ (Opacity)</label><span id="valInsOvOpacity">55%</span></div><input id="insOvOpacity" type="range" min="1" max="100" step="1" value="55"></div>
+                <div class="field-group"><div class="field-row"><label>Góc xoay</label><span id="valInsOvRot">0°</span></div><input id="insOvRot" type="range" min="-1080" max="1080" step="1" value="0"></div>
+                <div class="field-group">
+                  <div class="field-row">
+                    <label>Độ mờ (%)</label>
+                    <div class="ov-num-wrap">
+                      <input id="insOvOpacityNum" class="ov-num-input" type="number" min="0.1" max="100" step="0.1" value="15">
+                      <span>%</span>
+                    </div>
+                  </div>
+                  <input id="insOvOpacity" type="range" min="0.1" max="100" step="0.1" value="15">
+                </div>
                 <div class="row-buttons">
                   <button type="button" id="btnInsOvRandomKf" class="btn-primary">🎲 Random KF</button>
                   <button type="button" id="btnInsOvOpenTab" class="btn-secondary">Mở bảng Phủ KF</button>

@@ -3033,6 +3033,12 @@ function renderInspector() {
     $('insFitMode').value = clip.fitMode || 'cover';
     $('insScale').value = clip.scale;
     $('valScale').textContent = `${Math.round(clip.scale * 100)}%`;
+    const sx = Number(clip.scaleX) || 1;
+    const sy = Number(clip.scaleY) || 1;
+    if ($('insScaleX')) $('insScaleX').value = String(sx);
+    if ($('valScaleX')) $('valScaleX').textContent = `${Math.round(sx * 100)}%`;
+    if ($('insScaleY')) $('insScaleY').value = String(sy);
+    if ($('valScaleY')) $('valScaleY').textContent = `${Math.round(sy * 100)}%`;
     $('insPosX').value = clip.x;
     $('valPosX').textContent = `${clip.x}px`;
     $('insPosY').value = clip.y;
@@ -3106,12 +3112,14 @@ function bindVideoInspector() {
 
   $('insFitMode').addEventListener('change', (e) => update((c) => { c.fitMode = e.target.value; }, true));
   $('insScale').addEventListener('input', (e) => update((c) => { c.scale = Number(e.target.value); }));
+  $('insScaleX')?.addEventListener('input', (e) => update((c) => { c.scaleX = Number(e.target.value); }));
+  $('insScaleY')?.addEventListener('input', (e) => update((c) => { c.scaleY = Number(e.target.value); }));
   $('insPosX').addEventListener('input', (e) => update((c) => { c.x = Number(e.target.value); }));
   $('insPosY').addEventListener('input', (e) => update((c) => { c.y = Number(e.target.value); }));
   $('insRotation').addEventListener('input', (e) => update((c) => { c.rotation = Number(e.target.value); }));
   $('btnFlipH').addEventListener('click', () => update((c) => { c.flipH = !c.flipH; }, true));
   $('btnFlipV').addEventListener('click', () => update((c) => { c.flipV = !c.flipV; }, true));
-  $('btnResetTransform').addEventListener('click', () => update((c) => { c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; c.flipH = false; c.flipV = false; }, true));
+  $('btnResetTransform').addEventListener('click', () => update((c) => { c.scale = 1; c.scaleX = 1; c.scaleY = 1; c.x = 0; c.y = 0; c.rotation = 0; c.flipH = false; c.flipV = false; }, true));
 
   $('insTrimStart').addEventListener('change', (e) => update((c) => {
     const v = Math.max(0, Number(e.target.value) || 0);
@@ -4105,8 +4113,13 @@ function renderTemplateControls() {
   if ($('tplBoxW')) $('tplBoxW').value = String(boxWPct);
   if ($('tplBoxH')) $('tplBoxH').value = String(boxHPct);
   if ($('tplBoxRadius')) $('tplBoxRadius').value = String(boxRadPct);
-  if ($('valTplBoxSize')) $('valTplBoxSize').textContent = `W ${boxWPct}% • H ${boxHPct}%`;
+  if ($('valTplBoxSize')) $('valTplBoxSize').textContent = tpl.customBox ? `W ${boxWPct}% • H ${boxHPct}%` : `4:3 Mặc định (${boxWPct}%×${boxHPct}%)`;
   if ($('valTplBoxRadius')) $('valTplBoxRadius').textContent = `${boxRadPct}%`;
+  if ($('tplVideoStretchToggle')) {
+    const anyStretch = store.project.globalFitMode === 'stretch' ||
+      (store.project.videoClips.length > 0 && store.project.videoClips.every((c) => c.fitMode === 'stretch'));
+    $('tplVideoStretchToggle').checked = anyStretch;
+  }
 
   if ($('tplUnderline')) $('tplUnderline').checked = tpl.showPartUnderline !== false;
   const anchors = engine.titleDefaultAnchors || {};
@@ -4455,18 +4468,52 @@ function bindTemplateControls() {
   };
   $('tplBoxW')?.addEventListener('input', (e) => updateTpl((t) => {
     const cb = ensureEditableCustomBox(t);
-    const nextW = Math.max(0.35, Math.min(1, Number(e.target.value) / 100));
+    const nextW = Math.max(0.20, Math.min(1, Number(e.target.value) / 100));
     const cx = cb.x + cb.w / 2;
     cb.w = Number(nextW.toFixed(4));
     cb.x = Number(Math.max(0, Math.min(1 - cb.w, cx - cb.w / 2)).toFixed(4));
   }));
   $('tplBoxH')?.addEventListener('input', (e) => updateTpl((t) => {
     const cb = ensureEditableCustomBox(t);
-    const nextH = Math.max(0.2, Math.min(0.85, Number(e.target.value) / 100));
+    const nextH = Math.max(0.15, Math.min(1, Number(e.target.value) / 100));
     const cy = cb.y + cb.h / 2;
     cb.h = Number(nextH.toFixed(4));
-    cb.y = Number(Math.max(0.04, Math.min(0.96 - cb.h, cy - cb.h / 2)).toFixed(4));
+    cb.y = Number(Math.max(0, Math.min(1 - cb.h, cy - cb.h / 2)).toFixed(4));
   }));
+  document.querySelectorAll('.tpl-box-shape').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const shape = btn.dataset.boxshape;
+      updateTpl((t) => {
+        t.boxOffsetX = 0;
+        t.boxOffsetY = 0;
+        if (shape === '4:3') {
+          t.customBox = null;
+          return;
+        }
+        let w = 1;
+        let h = 0.4219;
+        if (shape === '16:9') { w = 1; h = 0.3164; }
+        else if (shape === '1:1') { w = 1; h = 0.5625; }
+        else if (shape === '9:16') { w = 1; h = 1; }
+        t.customBox = {
+          x: Number(((1 - w) / 2).toFixed(4)),
+          y: Number((shape === '9:16' ? 0 : Math.max(0, (1 - h) * 0.49)).toFixed(4)),
+          w: Number(w.toFixed(4)),
+          h: Number(h.toFixed(4)),
+          radius: Number(t.customBox?.radius || 0)
+        };
+      }, true);
+      showToast(`Đã đổi khung video sang tỷ lệ ${shape}!`, 'success');
+    });
+  });
+  $('tplVideoStretchToggle')?.addEventListener('change', (e) => {
+    store.pushUndo();
+    const nextMode = e.target.checked ? 'stretch' : 'cover';
+    store.project.globalFitMode = nextMode;
+    for (const c of store.project.videoClips) c.fitMode = nextMode;
+    store.emit('template');
+    showToast(e.target.checked ? 'Đã bật Kéo giãn video khớp khung (Stretch)!' : 'Đã về chế độ Cover (giữ tỷ lệ gốc).');
+  });
   $('tplBoxRadius')?.addEventListener('input', (e) => updateTpl((t) => {
     const cb = ensureEditableCustomBox(t);
     cb.radius = Number(Math.max(0, Math.min(0.14, Number(e.target.value) / 100)).toFixed(4));
@@ -5956,13 +6003,29 @@ function bindPreviewTextDrag() {
     return { x: nx, snapped: false };
   };
 
-  // Visual cursor cue on hover over ANY draggable element (Overlay handles, Title, Part, Watermark, Subtitles, Video Box)
+  const vbCursorMap = {
+    nw: 'nwse-resize',
+    se: 'nwse-resize',
+    ne: 'nesw-resize',
+    sw: 'nesw-resize',
+    n: 'ns-resize',
+    s: 'ns-resize',
+    w: 'ew-resize',
+    e: 'ew-resize'
+  };
+
+  // Visual cursor cue on hover over ANY draggable element (Overlay handles, Video Box 8 resize/stretch handles, Title, Part, Watermark, Subtitles)
   cvs.addEventListener('pointermove', (e) => {
     if (drag) return;
     const pt = canvasPoint(e);
     const ovHit = engine.hitTestOverlayAt?.(pt.x, pt.y);
     if (ovHit) {
       cvs.style.cursor = ovHit.mode === 'rotate' ? 'crosshair' : ovHit.mode === 'scale' ? 'nwse-resize' : 'grab';
+      return;
+    }
+    const vbHandle = engine.hitTestVideoBoxHandleAt?.(pt.x, pt.y);
+    if (vbHandle) {
+      cvs.style.cursor = vbCursorMap[vbHandle.handle] || 'nwse-resize';
       return;
     }
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
@@ -5979,6 +6042,7 @@ function bindPreviewTextDrag() {
     // 1. Interactive CapCut-style Overlay Keyframe drag / scale / rotate
     const ovHit = engine.hitTestOverlayAt?.(pt.x, pt.y);
     if (ovHit) {
+      engine.videoBoxSelected = false;
       const ov = (store.project.overlayClips || []).find((o) => o.id === ovHit.id);
       if (ov) {
         e.preventDefault();
@@ -6008,8 +6072,51 @@ function bindPreviewTextDrag() {
       }
     }
 
+    // 2. Direct 8-handle Resize / Stretch on the Main Video Box (corners = phóng to/thu nhỏ, edges = kéo giãn ngang/dọc)
+    const vbHandle = engine.hitTestVideoBoxHandleAt?.(pt.x, pt.y);
+    if (vbHandle) {
+      const tpl = store.project.template;
+      if (tpl && tpl.enabled) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (store.isPlaying) engine.pause();
+        store.pushUndo();
+        const W = Math.max(1, cvs.width);
+        const H = Math.max(1, cvs.height);
+        const vp = engine.getTemplateViewport(W, H);
+        const origRect = {
+          x: vp.x / W,
+          y: vp.y / H,
+          w: vp.w / W,
+          h: vp.h / H,
+          radius: Number(tpl.customBox?.radius || 0)
+        };
+        drag = {
+          tpl,
+          kind: 'videoBoxResize',
+          handle: vbHandle.handle,
+          startX: pt.x,
+          startY: pt.y,
+          origRect
+        };
+        cvs.style.cursor = vbCursorMap[vbHandle.handle] || 'nwse-resize';
+        try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        return;
+      }
+    }
+
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
-    if (!hit) return;
+    if (!hit) {
+      if (engine.videoBoxSelected) {
+        engine.videoBoxSelected = false;
+        engine.renderCurrentFrame();
+      }
+      return;
+    }
+
+    if (hit.id !== 'tpl:videoBox' && engine.videoBoxSelected) {
+      engine.videoBoxSelected = false;
+    }
 
     if (hit.id === 'tpl:titleTop' || hit.id === 'tpl:titleBottom' || hit.id === 'tpl:part' || hit.id === 'tpl:watermark') {
       const tpl = store.project.template;
@@ -6046,6 +6153,10 @@ function bindPreviewTextDrag() {
       e.stopPropagation();
       if (store.isPlaying) engine.pause();
       store.pushUndo();
+      engine.videoBoxSelected = true;
+      if (store.selected?.track === 'overlay' && store.project.videoClips[0]) {
+        store.selected = { track: 'video', id: store.project.videoClips[0].id };
+      }
       const vp = engine.getTemplateViewport(cvs.width, cvs.height);
       drag = {
         tpl,
@@ -6060,6 +6171,7 @@ function bindPreviewTextDrag() {
       };
       cvs.style.cursor = 'grabbing';
       try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      engine.renderCurrentFrame();
       return;
     }
 
@@ -6125,6 +6237,78 @@ function bindPreviewTextDrag() {
       };
       engine.renderCurrentFrame();
       syncOverlayPlayheadUi();
+      return;
+    }
+
+    if (drag.tpl && drag.kind === 'videoBoxResize') {
+      const dxN = (pt.x - drag.startX) / W;
+      const dyN = (pt.y - drag.startY) / H;
+      const r = drag.origRect;
+      const h = drag.handle;
+      const minW = 0.20;
+      const minH = 0.15;
+
+      let left = r.x;
+      let right = r.x + r.w;
+      let top = r.y;
+      let bottom = r.y + r.h;
+
+      const isCorner = h.length === 2;
+      if (h.includes('w')) left = Math.max(0, Math.min(right - minW, r.x + dxN));
+      if (h.includes('e')) right = Math.min(1, Math.max(left + minW, r.x + r.w + dxN));
+      if (h.includes('n')) top = Math.max(0, Math.min(bottom - minH, r.y + dyN));
+      if (h.includes('s')) bottom = Math.min(1, Math.max(top + minH, r.y + r.h + dyN));
+
+      // Corner drag preserves aspect ratio unless holding Shift (for free corner stretch); edge bars ALWAYS stretch freely!
+      if (isCorner && !e.shiftKey) {
+        const origPxRatio = (r.w * W) / Math.max(1, r.h * H);
+        const curW = Math.max(minW, right - left);
+        let nextH = (curW * W) / (origPxRatio * H);
+        nextH = Math.max(minH, Math.min(1, nextH));
+        if (h.includes('n')) {
+          top = Math.max(0, bottom - nextH);
+          nextH = bottom - top;
+        } else {
+          bottom = Math.min(1, top + nextH);
+          nextH = bottom - top;
+        }
+        const adjW = Math.max(minW, Math.min(1, (nextH * H * origPxRatio) / W));
+        if (h.includes('w')) left = Math.max(0, right - adjW);
+        else right = Math.min(1, left + adjW);
+      }
+
+      const nw = Math.max(minW, Math.min(1, right - left));
+      const nh = Math.max(minH, Math.min(1, bottom - top));
+      const nx = Math.max(0, Math.min(1 - nw, left));
+      const ny = Math.max(0, Math.min(1 - nh, top));
+      const centerX = nx + nw / 2;
+      const snapped = Math.abs(centerX - 0.5) <= 0.014;
+      const finalX = snapped ? Math.max(0, (1 - nw) / 2) : nx;
+
+      drag.tpl.customBox = {
+        x: Number(finalX.toFixed(4)),
+        y: Number(ny.toFixed(4)),
+        w: Number(nw.toFixed(4)),
+        h: Number(nh.toFixed(4)),
+        radius: r.radius
+      };
+      drag.tpl.boxOffsetX = 0;
+      drag.tpl.boxOffsetY = 0;
+
+      const vp = engine.getTemplateViewport(W, H);
+      const wPct = Number((nw * 100).toFixed(1));
+      const hPct = Number((nh * 100).toFixed(1));
+      engine.activeDragGuide = {
+        snapCenterX: snapped,
+        cx: vp.x + vp.w / 2,
+        cy: vp.y + vp.h / 2,
+        box: null,
+        label: `${isCorner && !e.shiftKey ? 'Phóng/Thu' : 'Kéo giãn'} • W ${wPct}% × H ${hPct}%`
+      };
+      if ($('tplBoxW')) $('tplBoxW').value = String(wPct);
+      if ($('tplBoxH')) $('tplBoxH').value = String(hPct);
+      if ($('valTplBoxSize')) $('valTplBoxSize').textContent = `W ${wPct}% • H ${hPct}%`;
+      engine.renderCurrentFrame();
       return;
     }
 
@@ -6800,13 +6984,20 @@ function getSelectedOverlayClip() {
   return ovs[0] || null;
 }
 
+function formatPctText(pct) {
+  const n = Number(pct);
+  if (!Number.isFinite(n)) return '0';
+  return n < 10 || Math.abs(n - Math.round(n)) > 0.01 ? Number(n.toFixed(1)).toString() : String(Math.round(n));
+}
+
 function getOverlayAutoOptions() {
   return {
-    preset: $('ovAutoPreset')?.value || 'reup_chaos',
-    intervalSec: Number($('ovAutoInterval')?.value) || 2.0,
-    maxRotation: Number($('ovAutoMaxRot')?.value) ?? 55,
+    preset: $('ovAutoPreset')?.value || 'turbo_spin',
+    intervalSec: Number($('ovAutoInterval')?.value) || 0.5,
+    maxRotation: Number($('ovAutoMaxRot')?.value) ?? 360,
+    speed: Number($('ovAutoSpeed')?.value) || 2.5,
     scale: (Number($('ovAutoScale')?.value) || 48) / 100,
-    opacity: (Number($('ovAutoOpacity')?.value) || 55) / 100
+    opacity: Math.max(0.001, Math.min(1, (Number($('ovAutoOpacityNum')?.value || $('ovAutoOpacity')?.value) || 15) / 100))
   };
 }
 
@@ -6856,7 +7047,9 @@ function syncOverlayPlayheadUi() {
   const yPct = Number((st.y * 100).toFixed(1));
   const scalePct = Math.round(st.scale * 100);
   const rotDeg = Math.round(st.rotation);
-  const opPct = Math.round(st.opacity * 100);
+  const opPctNum = Number(Math.max(0.1, Math.min(100, st.opacity * 100)).toFixed(1));
+  const opPctStr = formatPctText(opPctNum);
+  const spdVal = Number(Math.max(0.25, Math.min(16, Number(ov.speed) || 1)).toFixed(2));
 
   if ($('ovPosX')) $('ovPosX').value = String(xPct);
   if ($('ovPosY')) $('ovPosY').value = String(yPct);
@@ -6864,12 +7057,12 @@ function syncOverlayPlayheadUi() {
   if ($('valOvPosY')) $('valOvPosY').textContent = `${Math.round(yPct)}%`;
   if ($('ovScale')) $('ovScale').value = String(scalePct);
   if ($('valOvScale')) $('valOvScale').textContent = `${scalePct}%`;
-  if ($('ovRotation')) $('ovRotation').value = String(rotDeg);
+  if ($('ovRotation')) $('ovRotation').value = String(Math.max(-1080, Math.min(1080, rotDeg)));
   if ($('valOvRotation')) $('valOvRotation').textContent = `${rotDeg}°`;
-  if ($('ovOpacity')) $('ovOpacity').value = String(opPct);
-  if ($('valOvOpacity')) $('valOvOpacity').textContent = `${opPct}%`;
-  if ($('ovSpeed')) $('ovSpeed').value = String(ov.speed || 1);
-  if ($('valOvSpeed')) $('valOvSpeed').textContent = `${(ov.speed || 1).toFixed(2)}x`;
+  if ($('ovOpacity')) $('ovOpacity').value = String(opPctNum);
+  if ($('ovOpacityNum') && document.activeElement !== $('ovOpacityNum')) $('ovOpacityNum').value = opPctStr;
+  if ($('ovSpeed')) $('ovSpeed').value = String(Math.min(10, spdVal));
+  if ($('ovSpeedNum') && document.activeElement !== $('ovSpeedNum')) $('ovSpeedNum').value = String(spdVal);
   if ($('ovLoop')) $('ovLoop').checked = ov.loop !== false;
   if ($('ovFitVideo')) $('ovFitVideo').checked = ov.fitToVideo !== false;
   if ($('ovAutoKfToggle')) $('ovAutoKfToggle').checked = ov.autoKeyframe !== false;
@@ -6881,10 +7074,10 @@ function syncOverlayPlayheadUi() {
   if ($('valInsOvY')) $('valInsOvY').textContent = `${Math.round(yPct)}%`;
   if ($('insOvScale')) $('insOvScale').value = String(scalePct);
   if ($('valInsOvScale')) $('valInsOvScale').textContent = `${scalePct}%`;
-  if ($('insOvRot')) $('insOvRot').value = String(rotDeg);
+  if ($('insOvRot')) $('insOvRot').value = String(Math.max(-1080, Math.min(1080, rotDeg)));
   if ($('valInsOvRot')) $('valInsOvRot').textContent = `${rotDeg}°`;
-  if ($('insOvOpacity')) $('insOvOpacity').value = String(opPct);
-  if ($('valInsOvOpacity')) $('valInsOvOpacity').textContent = `${opPct}%`;
+  if ($('insOvOpacity')) $('insOvOpacity').value = String(opPctNum);
+  if ($('insOvOpacityNum') && document.activeElement !== $('insOvOpacityNum')) $('insOvOpacityNum').value = opPctStr;
 
   const toggleBtn = $('btnOvToggleKf');
   const insToggleBtn = $('btnInsOvToggleKf');
@@ -6894,8 +7087,11 @@ function syncOverlayPlayheadUi() {
     btn.textContent = nearKf ? `◆ Đang ở KF (${nearKf.time.toFixed(1)}s)` : '◆ Thêm Keyframe';
   }
 
-  document.querySelectorAll('.ov-op-pill').forEach((p) => {
-    p.classList.toggle('active', Math.abs(Number(p.dataset.ovop) - opPct) <= 2);
+  document.querySelectorAll('.ov-op-pill[data-ovop]').forEach((p) => {
+    p.classList.toggle('active', Math.abs(Number(p.dataset.ovop) - opPctNum) <= 0.15);
+  });
+  document.querySelectorAll('.ov-spd-pill[data-ovspd]').forEach((p) => {
+    p.classList.toggle('active', Math.abs(Number(p.dataset.ovspd) - spdVal) <= 0.05);
   });
 
   // Update active state on keyframe chips without rebuilding DOM during playback
@@ -6929,7 +7125,7 @@ function renderOverlayPanel() {
           <div class="ov-layer-thumb" ${media?.thumbnail ? `style="background-image:url('${media.thumbnail}')"` : ''}>${media?.thumbnail ? '' : '◆'}</div>
           <div class="ov-layer-meta">
             <span class="ov-layer-name" title="${escapeHtml(ov.name)}">O${idx + 1} · ${escapeHtml(ov.name)}</span>
-            <span class="ov-layer-sub">◆ ${kfCount} KF • Mờ ${Math.round((ov.opacity ?? 0.55) * 100)}% • ${ov.duration.toFixed(1)}s</span>
+            <span class="ov-layer-sub">◆ ${kfCount} KF • Mờ ${formatPctText((ov.opacity ?? 0.15) * 100)}% • ${(ov.speed || 1).toFixed(1)}x</span>
           </div>
           <div class="ov-layer-actions">
             <button type="button" class="bgm-icon-btn ov-act-eye" title="Ẩn / Hiện lớp phủ này">${ov.enabled === false ? '🚫' : '👁'}</button>
@@ -7045,23 +7241,32 @@ function bindOverlayControls() {
 
   // Live auto-generator slider value labels
   $('ovAutoInterval')?.addEventListener('input', (e) => {
-    if ($('valOvAutoInterval')) $('valOvAutoInterval').textContent = `${Number(e.target.value).toFixed(1)}s`;
+    if ($('valOvAutoInterval')) $('valOvAutoInterval').textContent = `${Number(e.target.value).toFixed(2)}s`;
   });
   $('ovAutoMaxRot')?.addEventListener('input', (e) => {
     if ($('valOvAutoMaxRot')) $('valOvAutoMaxRot').textContent = `${Math.round(Number(e.target.value))}°`;
+  });
+  $('ovAutoSpeed')?.addEventListener('input', (e) => {
+    if ($('valOvAutoSpeed')) $('valOvAutoSpeed').textContent = `${Number(e.target.value).toFixed(2).replace(/\.?0+$/, '')}x`;
   });
   $('ovAutoScale')?.addEventListener('input', (e) => {
     if ($('valOvAutoScale')) $('valOvAutoScale').textContent = `${Math.round(Number(e.target.value))}%`;
   });
   $('ovAutoOpacity')?.addEventListener('input', (e) => {
-    if ($('valOvAutoOpacity')) $('valOvAutoOpacity').textContent = `${Math.round(Number(e.target.value))}%`;
+    const v = Math.max(0.1, Math.min(100, Number(e.target.value) || 0.1));
+    if ($('ovAutoOpacityNum')) $('ovAutoOpacityNum').value = formatPctText(v);
+  });
+  $('ovAutoOpacityNum')?.addEventListener('input', (e) => {
+    const v = Math.max(0.1, Math.min(100, Number(e.target.value) || 0.1));
+    if ($('ovAutoOpacity')) $('ovAutoOpacity').value = String(v);
   });
 
-  const regenClipKeyframes = (ov, idx) => {
-    const opts = getOverlayAutoOptions();
+  const regenClipKeyframes = (ov, idx, customOpts = null) => {
+    const opts = customOpts || getOverlayAutoOptions();
     ov.preset = opts.preset;
     ov.intervalSec = opts.intervalSec;
     ov.maxRotation = opts.maxRotation;
+    ov.speed = Math.max(0.25, Math.min(16, Number(opts.speed) || ov.speed || 2.5));
     ov.scale = opts.scale;
     ov.opacity = opts.opacity;
     ov.layerIndex = idx;
@@ -7074,6 +7279,25 @@ function bindOverlayControls() {
       layerIndex: idx
     });
   };
+
+  $('btnOvMaxSpeed')?.addEventListener('click', () => {
+    const ovs = store.project.overlayClips || [];
+    if ($('ovAutoPreset')) $('ovAutoPreset').value = 'turbo_spin';
+    if ($('ovAutoInterval')) $('ovAutoInterval').value = '0.2';
+    if ($('valOvAutoInterval')) $('valOvAutoInterval').textContent = '0.20s';
+    if ($('ovAutoMaxRot')) $('ovAutoMaxRot').value = '1080';
+    if ($('valOvAutoMaxRot')) $('valOvAutoMaxRot').textContent = '1080°';
+    if ($('ovAutoSpeed')) $('ovAutoSpeed').value = '8';
+    if ($('valOvAutoSpeed')) $('valOvAutoSpeed').textContent = '8x';
+    if (!ovs.length) {
+      return showToast('⚡ Đã đặt sẵn chế độ MAX tốc độ (xoay 1080° • 0.2s/KF • lặp 8x) cho lớp phủ mới!', 'success');
+    }
+    store.pushUndo();
+    const curOpts = getOverlayAutoOptions();
+    ovs.forEach((ov, idx) => regenClipKeyframes(ov, idx, { ...curOpts, opacity: ov.opacity }));
+    store.emit('timeline');
+    showToast(`⚡ Đã kích hoạt MAX Tốc độ (xoay 1080° + lặp 8x + 0.2s/KF) cho ${ovs.length} lớp phủ!`, 'success');
+  });
 
   $('btnOvRegenOne')?.addEventListener('click', () => {
     const ov = getSelectedOverlayClip();
@@ -7192,12 +7416,14 @@ function bindOverlayControls() {
   bindTransformSlider(['ovScale', 'insOvScale'], (v) => ({ scale: v / 100 }));
   bindTransformSlider(['ovRotation', 'insOvRot'], (v) => ({ rotation: v }));
 
-  // Opacity applies to ALL keyframes of this overlay when adjusted via quick pills (or current keyframe via slider? Apply uniformly across clip for predictable CapCut "Độ mờ" UX!)
+  // Opacity supports ultra-fine values down to 0.1% (0.5%, 1%, 2%...) via both slider and number box!
   const applyOpacityToOverlay = (pct) => {
     const ov = getSelectedOverlayClip();
     if (!ov) return;
-    const op = Math.max(0.01, Math.min(1, pct / 100));
-    ov.opacity = Number(op.toFixed(3));
+    const clampedPct = Math.max(0.1, Math.min(100, Number(pct)));
+    if (!Number.isFinite(clampedPct)) return;
+    const op = clampedPct / 100;
+    ov.opacity = Number(op.toFixed(4));
     if (Array.isArray(ov.keyframes)) {
       for (const kf of ov.keyframes) kf.opacity = ov.opacity;
     }
@@ -7206,15 +7432,22 @@ function bindOverlayControls() {
     syncOverlayPlayheadUi();
   };
 
-  for (const id of ['ovOpacity', 'insOvOpacity']) {
+  for (const id of ['ovOpacity', 'insOvOpacity', 'ovOpacityNum', 'insOvOpacityNum']) {
     const el = $(id);
     if (!el) continue;
     el.addEventListener('pointerdown', () => { if (getSelectedOverlayClip()) store.pushUndo(); });
-    el.addEventListener('input', (e) => applyOpacityToOverlay(Number(e.target.value)));
-    el.addEventListener('change', () => store.emit('timeline'));
+    el.addEventListener('input', (e) => {
+      const raw = e.target.value;
+      if (raw === '' || raw === '.' || raw === '0.') return;
+      applyOpacityToOverlay(Number(raw));
+    });
+    el.addEventListener('change', (e) => {
+      applyOpacityToOverlay(Number(e.target.value) || 0.1);
+      store.emit('timeline');
+    });
   }
 
-  document.querySelectorAll('.ov-op-pill').forEach((btn) => {
+  document.querySelectorAll('.ov-op-pill[data-ovop]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!getSelectedOverlayClip()) return;
       store.pushUndo();
@@ -7223,14 +7456,34 @@ function bindOverlayControls() {
     });
   });
 
-  $('ovSpeed')?.addEventListener('input', (e) => {
+  const applySpeedToOverlay = (spd) => {
     const ov = getSelectedOverlayClip();
     if (!ov) return;
-    ov.speed = Math.max(0.25, Math.min(3, Number(e.target.value) || 1));
-    if ($('valOvSpeed')) $('valOvSpeed').textContent = `${ov.speed.toFixed(2)}x`;
+    const val = Math.max(0.25, Math.min(16, Number(spd)));
+    if (!Number.isFinite(val)) return;
+    ov.speed = Number(val.toFixed(2));
     engine.syncElementsAtTime(store.currentTime, store.isPlaying);
+    syncOverlayPlayheadUi();
+  };
+
+  for (const id of ['ovSpeed', 'ovSpeedNum']) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener('input', (e) => {
+      if (e.target.value === '') return;
+      applySpeedToOverlay(Number(e.target.value));
+    });
+    el.addEventListener('change', () => store.emit('timeline'));
+  }
+
+  document.querySelectorAll('.ov-spd-pill[data-ovspd]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!getSelectedOverlayClip()) return;
+      store.pushUndo();
+      applySpeedToOverlay(Number(btn.dataset.ovspd));
+      store.emit('timeline');
+    });
   });
-  $('ovSpeed')?.addEventListener('change', () => store.emit('timeline'));
 
   $('ovLoop')?.addEventListener('change', (e) => {
     const ov = getSelectedOverlayClip();

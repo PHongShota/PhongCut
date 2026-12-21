@@ -164,11 +164,12 @@ export function addMediaAsOverlay(media, opts = {}) {
     fitToVideo: true,
     loop: true,
     layerIndex,
-    preset: opts.preset || 'reup_chaos',
-    intervalSec: opts.intervalSec ?? 2.0,
-    maxRotation: opts.maxRotation ?? 55,
-    opacity: opts.opacity ?? 0.55,
-    scale: opts.scale ?? 0.48
+    preset: opts.preset || 'turbo_spin',
+    intervalSec: opts.intervalSec ?? 0.5,
+    maxRotation: opts.maxRotation ?? 360,
+    opacity: opts.opacity ?? 0.15,
+    scale: opts.scale ?? 0.48,
+    speed: opts.speed ?? 2.5
   });
   store.project.overlayClips.push(clip);
   store.selected = { track: 'overlay', id: clip.id };
@@ -206,11 +207,12 @@ export async function importOverlayFiles(fileList, opts = {}) {
       fitToVideo: true,
       loop: true,
       layerIndex,
-      preset: opts.preset || 'reup_chaos',
-      intervalSec: opts.intervalSec ?? 2.0,
-      maxRotation: opts.maxRotation ?? 55,
-      opacity: opts.opacity ?? 0.55,
-      scale: opts.scale ?? 0.48
+      preset: opts.preset || 'turbo_spin',
+      intervalSec: opts.intervalSec ?? 0.5,
+      maxRotation: opts.maxRotation ?? 360,
+      opacity: opts.opacity ?? 0.15,
+      scale: opts.scale ?? 0.48,
+      speed: opts.speed ?? 2.5
     });
     store.project.overlayClips.push(clip);
     created.push(clip);

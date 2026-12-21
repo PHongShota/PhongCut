@@ -714,7 +714,7 @@ export class VideoExporter {
         if (t < ovS || t >= ovS + ovD) continue;
         const ovMedia = store.getMediaById(ov.mediaId);
         if (!ovMedia || ovMedia.kind !== 'video') continue;
-        const ovSpd = clamp(Number(ov.speed) || 1, 0.25, 3);
+        const ovSpd = clamp(Number(ov.speed) || 1, 0.25, 16);
         const rawDur = Math.max(0.1, Number(ovMedia.duration) || 10);
         const rawPos = (Number(ov.trimStart) || 0) + (t - ovS) * ovSpd;
         const ovSrcT = ov.loop !== false ? (rawPos % rawDur) : clamp(rawPos, 0, Math.max(0.05, rawDur - 0.04));

@@ -403,7 +403,8 @@ export class TimelineUI {
       } else if (isOverlay) {
         const kfCount = Array.isArray(item.clip.keyframes) ? item.clip.keyframes.length : 0;
         if (kfCount > 0) badges.push(`<span class="c-badge ov-kf">◆ ${kfCount} KF</span>`);
-        badges.push(`<span class="c-badge">${Math.round((item.clip.opacity ?? 0.55) * 100)}%</span>`);
+        const opPct = Number(((item.clip.opacity ?? 0.15) * 100).toFixed(1));
+        badges.push(`<span class="c-badge">${opPct}%</span>`);
       } else if (track === 'audio' && item.clip.isBgm) {
         badges.push(`<span class="c-badge">🎵 BGM ${Math.round((item.clip.volume ?? 0.2) * 100)}%</span>`);
       }
