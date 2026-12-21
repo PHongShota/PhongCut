@@ -1342,12 +1342,14 @@ Analyze the provided reference image (and pre-measured pixel telemetry if provid
 {
   "name": "Short descriptive Vietnamese template name",
   "isGraphicFrame": true | false,
+  "backdropType": "solid" | "textured_bar" | "blur_video" | "graphic_frame" | "none",
+  "videoBox": null | { "yTop": 0.28, "yBot": 0.725 },
   "aspectRatio": "9:16" | "16:9" | "4:3" | "1:1" | "4:5",
   "fitMode": "cover" | "contain" | "blur_bg",
-  "subtitleStyle": "viral_red" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua" | "capcut_karaoke" | "capcut_yellow" | "capcut_box" | "capcut_bold" | "minimal" | "neon" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic",
+  "subtitleStyle": "viral_red" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua" | "capcut_karaoke" | "capcut_yellow" | "capcut_box" | "capcut_bold" | "minimal" | "neon" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_yellow_italic" | "cc_mint_italic",
   "subtitleLayout": {
     "posX": 0.5,
-    "posY": 0.82,
+    "posY": 0.70,
     "fontScale": 1.0,
     "chunkMode": "1word" | "short" | "multi"
   },
@@ -1358,16 +1360,17 @@ Analyze the provided reference image (and pre-measured pixel telemetry if provid
     "titleTop": "EXACT LINE 1 TEXT FROM IMAGE (or empty string if blank frame has NO title text)",
     "titleBottom": "EXACT LINE 2 TEXT FROM IMAGE (or empty string if 1 line or no header)",
     "titleTopX": 0.5,
-    "titleTopY": 0.14,
+    "titleTopY": 0.165,
     "titleBottomX": 0.5,
-    "titleBottomY": 0.21,
+    "titleBottomY": 0.215,
     "titleTopColor": "#ffffff",
     "titleBottomStroke": "#ffffff",
-    "titleFont": "Anton" | "Bebas Neue" | "Impact" | "Oswald" | "Bangers" | "Montserrat",
-    "titleStyle": "viral_red_outline" | "yellow_red_3d" | "tall_white_outline" | "white_black_stroke" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua",
-    "partText": "PART 1 (if Part badge/pill slot exists in image, else empty string)",
-    "partStyle": "underline" | "white_box" | "pill_outline",
-    "partY": null | 0.74,
+    "titleBoxColor": "" | "#000000" | "#ffffff",
+    "titleFont": "Anton" | "Bebas Neue" | "Impact" | "Oswald" | "Bangers" | "Montserrat" | "Russo One" | "Archivo Black",
+    "titleStyle": "viral_red_outline" | "black_box_white" | "white_box_black" | "yellow_red_3d" | "tall_white_outline" | "white_black_stroke" | "cc_red_glow" | "cc_white_stroke" | "cc_cyan_hi" | "cc_yellow_hi" | "cc_green_hi" | "cc_gold_bold" | "cc_lemon_stroke" | "cc_mint_italic" | "vt_electric_cyan" | "vt_crimson_pill" | "vt_hot_pink_mint" | "vt_gold_luxury" | "vt_magenta_velvet" | "vt_ice_crimson" | "vt_emerald_nature" | "vt_lime_aqua",
+    "partText": "Part 2 (exact capitalization if Part badge exists in image, else empty string)",
+    "partStyle": "underline" | "black_box" | "white_box" | "pill_outline",
+    "partY": null | 0.88,
     "partDrawnInFrame": false | true,
     "partBorderColor": "" | "#52b6e7",
     "watermark": "@handle if visible in image else empty string",
@@ -1384,18 +1387,31 @@ Analyze the provided reference image (and pre-measured pixel telemetry if provid
 CRITICAL CLONING RULES (match the reference image as faithfully as possible!):
 0. BLANK GRAPHIC FRAME / MOCKUP TEMPLATE (HIGHEST PRIORITY!):
    - If the reference image is a BLANK TEMPLATE FRAME / BACKGROUND GRAPHIC (e.g., grid/gradient/textured/dark/colored 9:16 background with an EMPTY bordered or rounded-rectangle video cutout slot in the middle, with or without an empty pill/box badge below it — and NO real video scene playing inside the box):
-     * MUST set "isGraphicFrame": true and "template.enabled": true (NEVER set enabled: false!).
+     * MUST set "isGraphicFrame": true, "backdropType": "graphic_frame", and "template.enabled": true (NEVER set enabled: false!).
      * Set "fitMode": "cover" and "template.outerBlur": false.
      * Set "template.customBox" to the EXACT normalized { x, y, w, h, radius } of the empty video cutout slot (trust the pre-measured customBox metrics if provided!).
      * If there is an empty pill/box badge drawn below the video box (like a glowing cyan/colored rounded pill), set "template.partDrawnInFrame": true, "template.partStyle": "pill_outline", "template.partY" to its normalized vertical center (e.g. 0.74), "template.partBorderColor" & "template.accentColor" to its exact hex color, and "template.partText": "PART 1" (so the user sees PART 1 centered right inside their badge).
      * If the blank frame has NO title text written above the box, set "template.titleTop": "", "template.titleBottom": "", "template.watermark": "", and set "template.titleTopY" / "template.titleBottomY" cleanly centered in the open header area above the box.
-1. REGULAR VIDEO SCREENSHOT FRAMING (when isGraphicFrame is false — i.e., a real video is visible inside):
-   - ONLY set "template.enabled": false if it is a FULL-SCREEN vertical 9:16 real video with NO top/bottom letterbox bars, NO bordered video cutout box, and NO header title block.
-   - If the reference has a centered 4:3 / 16:9 video window (with solid bars OR with left/right margins & rounded corners), set "template.enabled": true, "outerBlur": false, "bgColor" to the exact measured bar hex, and set "customBox" if the video window has visible left/right margins or rounded corners!
-   - If the reference has blurred video filling behind the top/bottom titles and/or blurred sides around the video, set "template.enabled": true, "fitMode": "blur_bg", "outerBlur": true.
-2. EXACT TITLE STYLE & FONT MATCHING:
-   - Tall condensed uppercase fonts -> "Anton" or "Bebas Neue"; chunky geometric bold -> "Montserrat"; comic/anime punch -> "Bangers"; classic thick viral -> "Impact".
-   - Match the exact visual style:
+1. REGULAR VIDEO SCREENSHOT FRAMING & BACKDROP TYPE (when isGraphicFrame is false — i.e., a real video is visible inside):
+   - ONLY set "template.enabled": false and "backdropType": "none" if it is a FULL-SCREEN vertical 9:16 real video with NO top/bottom bars, NO bordered video cutout box, and NO header title block.
+   - TEXTURED / PAPER / SAND / MARBLE / WOOD / PATTERN TOP & BOTTOM BARS (CRITICAL!):
+     * Look carefully at the top & bottom areas above and below the middle video!
+     * If they are a TEXTURED/PATTERNED/PAPER/SAND/FABRIC/GRADIENT backdrop (different from the video content inside — NOT a blurred copy of the video!):
+       -> MUST set "backdropType": "textured_bar", "template.enabled": true, "template.outerBlur": false, "fitMode": "cover" (NEVER "blur_bg"!), "bgColor" to the exact measured average hex, and set "videoBox": { "yTop": ..., "yBot": ... } to the exact top & bottom edge of the middle video!
+   - SOLID FLAT COLOR BARS (pure black, white, cream, etc.):
+     * Set "backdropType": "solid", "template.enabled": true, "template.outerBlur": false, "fitMode": "cover", "bgColor" to the exact bar hex, and "videoBox": { "yTop": ..., "yBot": ... }.
+   - BLURRED VIDEO BACKDROP:
+     * ONLY set "backdropType": "blur_video", "fitMode": "blur_bg", "template.outerBlur": true when the top/bottom background is visibly a blurred zoomed-in copy of the middle video itself!
+2. EXACT TITLE STYLE, BOX CARD & FONT MATCHING:
+   - TITLE INSIDE A SOLID ROUNDED BOX / CARD (SUPER IMPORTANT!):
+     * If the title text sits INSIDE a solid BLACK rounded rectangle card/banner with WHITE text (1 or 2 lines inside one black pill/box):
+       -> MUST set "titleStyle": "black_box_white", "titleBoxColor": "#000000", "titleTopColor": "#ffffff", "accentColor": "#ffffff"!
+     * If the title text sits INSIDE a solid WHITE rounded rectangle card/banner with BLACK text:
+       -> MUST set "titleStyle": "white_box_black", "titleBoxColor": "#ffffff", "titleTopColor": "#09090b"!
+   - FONT MATCHING:
+     * Wide, blocky, squarish bold geometric uppercase letters (common inside black TikTok title boxes) -> "Russo One" or "Archivo Black".
+     * Tall condensed uppercase fonts -> "Anton" or "Bebas Neue"; chunky rounded bold -> "Montserrat"; comic/anime punch -> "Bangers"; classic thick viral -> "Impact".
+   - OTHER TITLE STYLES (only when text is NOT inside a solid box card):
      * Red text with white outline -> "viral_red_outline" or "cc_red_glow" (if italic/glowing).
      * Yellow text with hard red 3D shadow -> "yellow_red_3d".
      * Thick white text with black stroke -> "white_black_stroke" or "cc_white_stroke" or "tall_white_outline".
@@ -1405,14 +1421,16 @@ CRITICAL CLONING RULES (match the reference image as faithfully as possible!):
 3. EXACT SUBTITLE MATCHING:
    - Look at any visible captions/subtitles on the screenshot:
      * Count how many words appear at once: 1 big punchy word -> chunkMode "1word" & fontScale ~1.25; 2-3 words -> "short"; full sentence -> "multi".
-     * Measure exact vertical position posY (0.0 = top edge, 0.5 = center, 0.72 = lower inside video, 0.85 = bottom bar) and posX (usually 0.5).
-     * Pick the closest matching subtitleStyle from the full 23-style list above!
+     * Bold italic bright yellow caption with black outline (e.g. "BEING") -> "subtitleStyle": "cc_yellow_italic".
+     * Measure exact vertical position posY (0.0 = top edge, 0.5 = center, 0.70 = lower inside video, 0.85 = bottom bar) and posX (usually 0.5).
+     * Pick the closest matching subtitleStyle from the full list above!
 4. EXACT PART BADGE & WATERMARK:
-   - Solid white rounded box with black text -> "partStyle": "white_box", "showPartUnderline": false.
-   - Dark pill with white border -> "partStyle": "pill_outline", "showPartUnderline": false.
+   - Solid BLACK rounded box with WHITE text (e.g. "Part 2") -> "partStyle": "black_box", "showPartUnderline": false, set "partY" to its exact vertical center (e.g. 0.88).
+   - Solid WHITE rounded box with BLACK text -> "partStyle": "white_box", "showPartUnderline": false, set "partY".
+   - Dark pill with white/colored border -> "partStyle": "pill_outline", "showPartUnderline": false, set "partY".
    - Plain text with colored underline bar -> "partStyle": "underline", "showPartUnderline": true.
    - If NO Part badge exists in the reference screenshot, set "partText": "" and "showPartUnderline": false.
-   - Copy visible @watermark verbatim if present, else "".
+   - Note: Ignore TikTok's built-in floating watermark logo overlay if it is not part of the template footer, OR copy visible @handle cleanly if placed in the footer.
 Return ONLY the JSON object.`;
 
       const parsed = await withServerKeyFallback(async (k, p) => {

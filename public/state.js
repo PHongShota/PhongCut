@@ -303,10 +303,11 @@ export function createDefaultTemplate() {
     titleBottomY: null,
     titleTopColor: '#ffffff',
     titleBottomStroke: '#ffffff',
-    titleFont: 'Anton', // 'Anton' | 'Bebas Neue' | 'Impact' | 'Oswald' | 'Bangers' | 'Montserrat'
-    titleStyle: 'viral_red_outline', // 'viral_red_outline' | 'white_black_stroke' | 'yellow_red_3d' | 'tall_white_outline'
+    titleFont: 'Anton', // 'Anton' | 'Bebas Neue' | 'Impact' | 'Oswald' | 'Bangers' | 'Montserrat' | 'Russo One' | 'Archivo Black'
+    titleStyle: 'viral_red_outline', // 'viral_red_outline' | 'black_box_white' | 'white_box_black' | 'white_black_stroke' | 'yellow_red_3d' | 'tall_white_outline'
+    titleBoxColor: '', // optional custom background color for boxed title cards
     partText: 'PART 3',
-    partStyle: 'underline', // 'underline' | 'white_box' | 'pill_outline'
+    partStyle: 'underline', // 'underline' | 'black_box' | 'white_box' | 'pill_outline'
     watermark: '@FonggMONKEY',
     accentColor: '#f02229',
     highlightColor: '#f02229',
@@ -332,6 +333,8 @@ export function createDefaultTemplate() {
 
 export const TITLE_STYLE_PRESETS = [
   { id: 'viral_red_outline', name: 'Đỏ viền trắng', sample: 'VIRAL', cls: 'cc-pv-viral-red', desc: 'Đỏ viền trắng (4:3)' },
+  { id: 'black_box_white', name: '⬛ Hộp đen chữ trắng', sample: 'TITLE', cls: 'cc-pv-black-box', desc: 'Khung hộp đen bo góc chữ trắng đậm (Mẫu TikTok Card)' },
+  { id: 'white_box_black', name: '⬜ Hộp trắng chữ đen', sample: 'TITLE', cls: 'cc-pv-white-box', desc: 'Khung hộp trắng bo góc chữ đen đậm' },
   { id: 'yellow_red_3d', name: 'Vàng bóng đỏ 3D', sample: 'BORUTO', cls: 'cc-pv-yellow-3d', desc: 'Vàng bóng đỏ 3D (Mẫu Boruto)' },
   { id: 'tall_white_outline', name: 'Trắng cao viền đen', sample: 'STEALING', cls: 'cc-pv-tall-white', desc: 'Trắng cao viền đen' },
   { id: 'white_black_stroke', name: 'Trắng viền đen dày', sample: 'BOLD', cls: 'cc-pv-white-stroke', desc: 'Trắng viền đen dày' },
@@ -376,6 +379,7 @@ export const SUBTITLE_STYLE_PRESETS = [
   { id: 'cc_green_hi', name: '🟢 THE QUICK Xanh', sample: '<em>THE</em> QUICK', cls: 'cc-pv-green-hi', desc: 'Chữ trắng nổi từ Xanh lá viền đen (Hình 2 #5)' },
   { id: 'cc_gold_bold', name: '✨ The Vàng Kem', sample: 'The', cls: 'cc-pv-gold-bold', desc: 'Vàng kem đậm đổ bóng đen (Hình 2 #6)' },
   { id: 'cc_lemon_stroke', name: '⚡ quick Vàng Chanh', sample: 'quick', cls: 'cc-pv-lemon-stroke', desc: 'Vàng chanh viền đen dày (Hình 2 #7)' },
+  { id: 'cc_yellow_italic', name: '⚡ BEING Vàng Nghiêng', sample: 'BEING', cls: 'cc-pv-yellow-italic', desc: 'Vàng rực nghiêng đậm viền đen sắc nét' },
   { id: 'cc_mint_italic', name: '💚 QUICK Xanh Ngọc', sample: 'QUICK', cls: 'cc-pv-mint-italic', desc: 'Xanh ngọc nghiêng viền đen dày (Hình 2 #8)' }
 ];
 
@@ -385,7 +389,9 @@ export const TITLE_FONTS = [
   { id: 'Impact', label: 'Impact (Đậm cổ điển)', css: 'Impact, "Arial Black", "Segoe UI", sans-serif' },
   { id: 'Oswald', label: 'Oswald Bold (Hiện đại gọn)', css: '"Oswald", Impact, sans-serif' },
   { id: 'Bangers', label: 'Bangers (Comic / Anime)', css: '"Bangers", Impact, sans-serif' },
-  { id: 'Montserrat', label: 'Montserrat Black (Tròn dày)', css: '"Montserrat", "Arial Black", sans-serif' }
+  { id: 'Montserrat', label: 'Montserrat Black (Tròn dày)', css: '"Montserrat", "Arial Black", sans-serif' },
+  { id: 'Russo One', label: 'Russo One (Vuông dày • Hộp đen TikTok)', css: '"Russo One", "Montserrat", "Arial Black", sans-serif' },
+  { id: 'Archivo Black', label: 'Archivo Black (Ngang siêu dày)', css: '"Archivo Black", "Montserrat", "Arial Black", sans-serif' }
 ];
 
 export const TEMPLATE_TOPICS = [

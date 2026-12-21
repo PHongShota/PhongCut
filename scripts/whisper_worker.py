@@ -86,6 +86,61 @@ def get_pipeline(model_name="small.en", device="cpu", compute_type="int8"):
     return MODEL_CACHE[key]
 
 
+def sanitize_word_timestamps(words, total_dur=None):
+    """Tighten Whisper DTW silence bleed on word starts/ends and enforce monotonic non-overlap."""
+    if not words:
+        return []
+    cleaned = []
+    for w in words:
+        tok = str(w.get("word") or "").strip()
+        if not tok:
+            continue
+        ws = max(0.0, float(w.get("start", 0.0)))
+        we = max(ws + 0.05, float(w.get("end", ws + 0.15)))
+        if total_dur is not None and total_dur > 0:
+            ws = min(ws, max(0.0, total_dur - 0.05))
+            we = min(we, total_dur)
+            if we <= ws:
+                we = min(total_dur, ws + 0.05)
+        cleaned.append({"word": tok, "start": ws, "end": we})
+
+    n = len(cleaned)
+    for i, w in enumerate(cleaned):
+        core_len = sum(1 for ch in w["word"] if ch.isalnum()) or len(w["word"])
+        # Generous upper bound for 1 spoken word (~0.34s to 0.85s); catches DTW attaching 1s+ BGM/silence!
+        max_dur = max(0.34, min(0.85, 0.26 + core_len * 0.055))
+        dur = w["end"] - w["start"]
+        if dur > max_dur:
+            prev_end = cleaned[i - 1]["end"] if i > 0 else None
+            next_start = cleaned[i + 1]["start"] if i < n - 1 else None
+            has_lead_gap = prev_end is None or (w["start"] - prev_end) > 0.15
+            has_trail_gap = next_start is None or (next_start - w["end"]) > 0.15
+            if has_lead_gap and not has_trail_gap:
+                # Whisper DTW commonly stretches preceding silence/BGM into w.start -> real word is at the end
+                w["start"] = round(max(w["start"], w["end"] - max_dur), 3)
+            elif has_trail_gap and not has_lead_gap:
+                w["end"] = round(min(w["end"], w["start"] + max_dur), 3)
+            elif prev_end is None and next_start is None:
+                # Isolated word in segment after silence -> anchor near end where energy peaks
+                w["start"] = round(max(w["start"], w["end"] - max_dur), 3)
+
+    # Enforce strict monotonic non-overlap across adjacent words
+    for i in range(n - 1):
+        cur = cleaned[i]
+        nxt = cleaned[i + 1]
+        if nxt["start"] < cur["start"]:
+            nxt["start"] = cur["start"]
+        if cur["end"] > nxt["start"]:
+            if nxt["start"] > cur["start"] + 0.04:
+                cur["end"] = round(nxt["start"], 3)
+            else:
+                nxt["start"] = round(cur["end"], 3)
+        if nxt["end"] <= nxt["start"] + 0.04:
+            nxt["end"] = round(nxt["start"] + 0.05, 3)
+
+    return cleaned
+
+
 def group_words_into_captions(all_words, max_words=6, max_chars=36):
     captions = []
     bucket = []
@@ -195,7 +250,7 @@ def handle_request(req):
         best_of=1,
         word_timestamps=True,
         vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 280},
+        vad_parameters={"min_silence_duration_ms": 280, "speech_pad_ms": 180},
         condition_on_previous_text=False,
     )
 
@@ -217,6 +272,7 @@ def handle_request(req):
                         "end": round(float(w.end), 3),
                     }
                 )
+        seg_words = sanitize_word_timestamps(seg_words, total_dur=total_dur)
         total_words += len(seg_words)
         if seg_words:
             seg_caps = group_words_into_captions(seg_words, max_words=max_words, max_chars=max_chars)

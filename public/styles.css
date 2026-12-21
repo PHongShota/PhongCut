@@ -2267,6 +2267,29 @@ input[type="range"] {
   paint-order: stroke fill;
   text-shadow: 0 2px 3px rgba(0, 0, 0, 0.9);
 }
+.cc-pv-black-box {
+  font-family: "Russo One", "Montserrat", "Arial Black", sans-serif;
+  background: #000000;
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.cc-pv-white-box {
+  font-family: "Russo One", "Montserrat", "Arial Black", sans-serif;
+  background: #ffffff;
+  color: #09090b;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.cc-pv-yellow-italic {
+  font-family: "Montserrat", "Arial Black", sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  color: #ffe600;
+  -webkit-text-stroke: 2px #000000;
+  paint-order: stroke fill;
+  text-shadow: 0 2px 3px rgba(0, 0, 0, 0.9);
+}
 .cc-pv-cyan-hi {
   font-family: "Anton", "Bebas Neue", Impact, sans-serif;
   color: #ffffff;

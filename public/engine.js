@@ -1362,7 +1362,8 @@ export class VideoEngine {
 
     const hasBgImage = Boolean(tpl.bgImageDataUrl);
     const bgImg = hasBgImage ? this.getTemplateBgImage(tpl.bgImageDataUrl) : null;
-    const inset = hasBgImage && tpl.customBox ? Math.max(2, Math.round(width * 0.0028)) : 0;
+    const isInsetFrameBox = Boolean(hasBgImage && tpl.customBox && (Number(tpl.customBox.x) > 0.01 || Number(tpl.customBox.w) < 0.99 || Number(tpl.customBox.radius) > 0));
+    const inset = isInsetFrameBox ? Math.max(2, Math.round(width * 0.0028)) : 0;
 
     // For FFmpeg transparent overlay PNG: bake the exact graphic frame with a transparent rounded cutout over the video window!
     if (isExportOverlay && bgImg) {
@@ -1449,6 +1450,7 @@ export class VideoEngine {
 
       const titleFontCss = this.getTitleFontCss(tpl);
       const tStyle = tpl.titleStyle || 'viral_red_outline';
+      const isBoxCardTitle = tStyle === 'black_box_white' || tStyle === 'white_box_black';
       const isYellow3D = tStyle === 'yellow_red_3d';
       const isTallWhite = tStyle === 'tall_white_outline';
       const isCcRedGlow = tStyle === 'cc_red_glow';
@@ -1471,15 +1473,25 @@ export class VideoEngine {
         isCcGoldBold ||
         isCcLemonStroke ||
         isCcMintItalic;
-      const baseSize1 = Math.round(width * (isTallWhite || isCcCyanHi ? 0.105 : 0.098) * scaleMul);
-      const baseSize2 = Math.round(width * (isYellow3D ? 0.088 : (isTallWhite || isCcCyanHi) ? 0.105 : 0.102) * scaleMul);
+      const baseSize1 = Math.round(width * (isBoxCardTitle ? 0.066 : (isTallWhite || isCcCyanHi ? 0.105 : 0.098)) * scaleMul);
+      const baseSize2 = Math.round(width * (isBoxCardTitle ? 0.066 : (isYellow3D ? 0.088 : (isTallWhite || isCcCyanHi) ? 0.105 : 0.102)) * scaleMul);
       const makeTitleFont = (sz) => `${isItalicTitle ? 'italic ' : ''}900 ${sz}px ${titleFontCss}`;
 
       // Position nicely right above the 4:3 video box (matching reference proportions)
-      const bottomHeaderY = Math.max(topSpace - Math.round(width * 0.085), Math.round(topSpace * 0.72));
-      const topHeaderY = bottomHeaderY - Math.round(Math.max(baseSize1, baseSize2) * 0.96);
+      const bottomHeaderY = isBoxCardTitle
+        ? Math.max(Math.round(topSpace * 0.72), topSpace - Math.round(width * 0.095))
+        : Math.max(topSpace - Math.round(width * 0.085), Math.round(topSpace * 0.72));
+      const topHeaderY = bottomHeaderY - Math.round(Math.max(baseSize1, baseSize2) * (isBoxCardTitle ? 1.18 : 0.96));
 
       const renderStyledTitleLine = (rawLine, x, y, sz, isBottomLine) => {
+        if (isBoxCardTitle) {
+          const textFill = tStyle === 'white_box_black'
+            ? (topColor && topColor.toLowerCase() !== '#ffffff' ? topColor : '#09090b')
+            : (topColor || '#ffffff');
+          ctx.shadowBlur = 0;
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, textFill, hiColor !== '#f02229' ? hiColor : textFill, '', 0);
+          return;
+        }
         if (isVtStyle) {
           this.drawViralNeonText(ctx, tStyle, rawLine.replace(/\*/g, ''), x, y, sz, { isBottomLine, isActive: true });
           return;
@@ -1587,8 +1599,12 @@ export class VideoEngine {
         }
       };
 
+      const cardMaxTextW = isBoxCardTitle ? width * 0.87 : maxTextW;
+      let l1Layout = null;
+      let l2Layout = null;
+
       if (line1Plain) {
-        const s1 = this.fitFontSize(ctx, line1Plain, maxTextW, baseSize1, makeTitleFont);
+        const s1 = this.fitFontSize(ctx, line1Plain, cardMaxTextW, baseSize1, makeTitleFont);
         const defY1 = line2Plain ? topHeaderY : bottomHeaderY - Math.round(s1 * 0.25);
         this.titleDefaultAnchors.titleTop = { x: 0.5, y: defY1 / Math.max(1, height) };
         const hasTopX = tpl.titleTopX !== null && tpl.titleTopX !== undefined && Number.isFinite(Number(tpl.titleTopX));
@@ -1596,48 +1612,92 @@ export class VideoEngine {
         const x1 = hasTopX ? clamp(Number(tpl.titleTopX), 0, 1) * width : width / 2;
         const y1 = hasTopY ? clamp(Number(tpl.titleTopY), 0, 1) * height : defY1;
         const w1 = ctx.measureText(line1Plain).width;
-        this.textHitBoxes = this.textHitBoxes || [];
-        this.textHitBoxes.push({
-          id: 'tpl:titleTop',
-          cx: x1,
-          cy: y1,
-          halfW: w1 / 2 + Math.max(14, s1 * 0.35),
-          halfH: Math.max(16, s1 * 0.72)
-        });
-        ctx.save();
-        renderStyledTitleLine(line1, x1, y1, s1, false);
-        ctx.restore();
+        l1Layout = { x: x1, y: y1, s: s1, w: w1 };
       }
 
       if (line2Plain) {
-        const s2 = this.fitFontSize(ctx, line2Plain, maxTextW, baseSize2, makeTitleFont);
+        const s2 = this.fitFontSize(ctx, line2Plain, cardMaxTextW, baseSize2, makeTitleFont);
         const hasBotX = tpl.titleBottomX !== null && tpl.titleBottomX !== undefined && Number.isFinite(Number(tpl.titleBottomX));
         this.titleDefaultAnchors.titleBottom = { x: 0.5, y: bottomHeaderY / Math.max(1, height) };
         const hasBotY = tpl.titleBottomY !== null && tpl.titleBottomY !== undefined && Number.isFinite(Number(tpl.titleBottomY));
         const x2 = hasBotX ? clamp(Number(tpl.titleBottomX), 0, 1) * width : width / 2;
         const y2 = hasBotY ? clamp(Number(tpl.titleBottomY), 0, 1) * height : bottomHeaderY;
         const w2 = ctx.measureText(line2Plain).width;
+        l2Layout = { x: x2, y: y2, s: s2, w: w2 };
+      }
+
+      // Draw unified rounded background card behind boxed titles (e.g. black_box_white / white_box_black) BEFORE rendering text!
+      if (isBoxCardTitle && (l1Layout || l2Layout)) {
+        const cardBg = (tpl.titleBoxColor && /^#[0-9a-fA-F]{3,8}$/.test(String(tpl.titleBoxColor).trim()))
+          ? String(tpl.titleBoxColor).trim()
+          : (tStyle === 'white_box_black' ? '#ffffff' : '#000000');
+        const drawCardRect = (cx, topY, botY, contentW, refSize) => {
+          const padX = Math.max(Math.round(width * 0.045), Math.round(refSize * 0.52));
+          const padY = Math.max(Math.round(refSize * 0.42), 14);
+          const cw = Math.min(width * 0.96, Math.max(width * 0.88, contentW + padX * 2));
+          const ch = (botY - topY) + padY * 2;
+          const rx = clamp(cx - cw / 2, width * 0.02, Math.max(width * 0.02, width - cw - width * 0.02));
+          const ry = topY - padY;
+          const rad = Math.round(Math.min(ch * 0.30, width * 0.042));
+          ctx.save();
+          ctx.fillStyle = cardBg;
+          ctx.shadowColor = 'rgba(0,0,0,0.22)';
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(rx, ry, cw, ch, rad);
+          else ctx.rect(rx, ry, cw, ch);
+          ctx.fill();
+          ctx.restore();
+        };
+
+        if (l1Layout && l2Layout && Math.abs(l2Layout.y - l1Layout.y) <= Math.max(l1Layout.s, l2Layout.s) * 2.5 && Math.abs(l2Layout.x - l1Layout.x) <= width * 0.16) {
+          const minY = Math.min(l1Layout.y - l1Layout.s * 0.48, l2Layout.y - l2Layout.s * 0.48);
+          const maxY = Math.max(l1Layout.y + l1Layout.s * 0.48, l2Layout.y + l2Layout.s * 0.48);
+          drawCardRect((l1Layout.x + l2Layout.x) / 2, minY, maxY, Math.max(l1Layout.w, l2Layout.w), Math.max(l1Layout.s, l2Layout.s));
+        } else {
+          if (l1Layout) drawCardRect(l1Layout.x, l1Layout.y - l1Layout.s * 0.48, l1Layout.y + l1Layout.s * 0.48, l1Layout.w, l1Layout.s);
+          if (l2Layout) drawCardRect(l2Layout.x, l2Layout.y - l2Layout.s * 0.48, l2Layout.y + l2Layout.s * 0.48, l2Layout.w, l2Layout.s);
+        }
+      }
+
+      if (l1Layout) {
+        this.textHitBoxes = this.textHitBoxes || [];
+        this.textHitBoxes.push({
+          id: 'tpl:titleTop',
+          cx: l1Layout.x,
+          cy: l1Layout.y,
+          halfW: l1Layout.w / 2 + Math.max(14, l1Layout.s * 0.35),
+          halfH: Math.max(16, l1Layout.s * 0.72)
+        });
+        ctx.save();
+        ctx.font = makeTitleFont(l1Layout.s);
+        renderStyledTitleLine(line1, l1Layout.x, l1Layout.y, l1Layout.s, false);
+        ctx.restore();
+      }
+
+      if (l2Layout) {
         this.textHitBoxes = this.textHitBoxes || [];
         this.textHitBoxes.push({
           id: 'tpl:titleBottom',
-          cx: x2,
-          cy: y2,
-          halfW: w2 / 2 + Math.max(14, s2 * 0.35),
-          halfH: Math.max(16, s2 * 0.72)
+          cx: l2Layout.x,
+          cy: l2Layout.y,
+          halfW: l2Layout.w / 2 + Math.max(14, l2Layout.s * 0.35),
+          halfH: Math.max(16, l2Layout.s * 0.72)
         });
         ctx.save();
-        renderStyledTitleLine(line2, x2, y2, s2, true);
+        ctx.font = makeTitleFont(l2Layout.s);
+        renderStyledTitleLine(line2, l2Layout.x, l2Layout.y, l2Layout.s, true);
         ctx.restore();
       }
       ctx.restore();
     }
 
-    // BOTTOM FOOTER (below the 4:3 box: PART X [underline | white_box | pill_outline] + @Watermark)
+    // BOTTOM FOOTER (below the 4:3 box: PART X [underline | black_box | white_box | pill_outline] + @Watermark)
     const boxBottom = viewport.y + viewport.h;
     const bottomSpace = height - boxBottom;
     const rawPart = String(tpl.partText || '').trim();
     const partStyle = tpl.partStyle || 'underline';
-    const partText = partStyle === 'white_box' ? rawPart : rawPart.toUpperCase();
+    const partText = (partStyle === 'white_box' || partStyle === 'black_box') ? rawPart : rawPart.toUpperCase();
     const watermark = String(tpl.watermark || '').trim();
 
     if (partText || watermark) {
@@ -1673,6 +1733,28 @@ export class VideoEngine {
           ctx.fillStyle = '#ffffff';
           ctx.fillText(partText, partX, partY + 1);
           ctx.shadowBlur = 0;
+        } else if (partStyle === 'black_box') {
+          const partSize = this.fitFontSize(
+            ctx,
+            partText,
+            width * 0.52 * partScale,
+            Math.round(width * 0.068 * partScale),
+            (sz) => `900 ${sz}px Impact, "Anton", "Arial Black", "Segoe UI", sans-serif`
+          );
+          const tw = ctx.measureText(partText).width;
+          const bw = Math.max(tw + width * 0.095, width * 0.24 * partScale);
+          const bh = Math.round(partSize * 1.62);
+          hitHalfW = Math.max(54, bw / 2 + 10);
+          hitHalfH = Math.max(26, bh / 2 + 10);
+          ctx.fillStyle = '#000000';
+          ctx.shadowColor = 'rgba(0,0,0,0.30)';
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          ctx.roundRect(partX - bw / 2, partY - bh / 2, bw, bh, Math.round(bh * 0.22));
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(partText, partX, partY + 2);
         } else if (partStyle === 'white_box') {
           const partSize = this.fitFontSize(
             ctx,
@@ -1985,6 +2067,7 @@ export class VideoEngine {
         if (style === 'cc_red_glow') return `italic 900 ${Math.round(sz * 1.08)}px "Anton", Impact, "Arial Black", sans-serif`;
         if (style === 'cc_cyan_hi' || style === 'vt_ice_crimson') return `900 ${Math.round(sz * 1.08)}px "Anton", "Bebas Neue", Impact, sans-serif`;
         if (style === 'cc_yellow_hi' || style === 'cc_green_hi') return `900 ${Math.round(sz * 1.02)}px "Montserrat", "Arial Black", Impact, sans-serif`;
+        if (style === 'cc_yellow_italic') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
         if (style === 'cc_mint_italic' || style === 'vt_lime_aqua') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
         if (isVtStyle) return `900 ${Math.round(sz * 1.04)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
         if (style === 'cc_white_stroke' || style === 'cc_gold_bold' || style === 'cc_lemon_stroke') {
@@ -1998,6 +2081,7 @@ export class VideoEngine {
         style === 'cc_red_glow' ||
         style === 'cc_cyan_hi' ||
         style === 'cc_yellow_hi' ||
+        style === 'cc_yellow_italic' ||
         style === 'cc_green_hi' ||
         style === 'cc_mint_italic' ||
         isVtStyle;
@@ -2120,17 +2204,29 @@ export class VideoEngine {
 
       const startY = -halfSpan;
 
-      // Compute active word index using exact word timestamps if available, else tight linear progress
-      const computeActiveWordIdx = (wordCount) => {
+      // Compute active word index using exact word timestamps if available, else character-weighted progress
+      const computeActiveWordIdx = (wordList) => {
+        const wordCount = Array.isArray(wordList) ? wordList.length : Number(wordList) || 0;
         if (wordCount <= 1) return 0;
         if (Array.isArray(tc.words) && tc.words.length === wordCount) {
           let found = 0;
           for (let wi = 0; wi < tc.words.length; wi++) {
-            if (t >= (tc.words[wi].start ?? tc.start) - 0.04) found = wi;
+            if (t >= (tc.words[wi].start ?? tc.start) - 0.02) found = wi;
           }
           return found;
         }
-        const progress = clamp(local / Math.max(0.08, tc.duration * 0.92), 0, 0.999);
+        const progress = clamp(local / Math.max(0.08, tc.duration * 0.94), 0, 0.999);
+        if (Array.isArray(wordList)) {
+          const weights = wordList.map((w) => Math.max(2, String(w || '').replace(/[^\p{L}\p{N}]/gu, '').length));
+          const totalW = weights.reduce((a, b) => a + b, 0) || wordCount;
+          const targetW = progress * totalW;
+          let acc = 0;
+          for (let wi = 0; wi < wordList.length; wi++) {
+            acc += weights[wi];
+            if (targetW < acc) return wi;
+          }
+          return wordList.length - 1;
+        }
         return Math.min(wordCount - 1, Math.floor(progress * wordCount));
       };
 
@@ -2144,7 +2240,7 @@ export class VideoEngine {
           style === 'vt_electric_cyan'
         );
         if (multiHighlight) {
-          const activeIdx = computeActiveWordIdx(allWords.length);
+          const activeIdx = computeActiveWordIdx(allWords);
           let globalIdx = 0;
           const spaceW = ctx.measureText(' ').width;
           lines.forEach((line, lineIdx) => {
@@ -2187,7 +2283,7 @@ export class VideoEngine {
                 ? '#4ade80'
                 : (store.project.template?.highlightColor || store.project.template?.accentColor || '#ff2424');
         const allWords = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
-        const activeIdx = computeActiveWordIdx(allWords.length);
+        const activeIdx = computeActiveWordIdx(allWords);
         let globalIdx = 0;
 
         ctx.lineWidth = Math.max(6, Math.round(fontSize * (style === 'cc_cyan_hi' ? 0.15 : 0.18)));
@@ -2260,15 +2356,15 @@ export class VideoEngine {
           ctx.strokeText(line, 0, ly);
           ctx.fillText(line, 0, ly);
         });
-      } else if (style === 'cc_lemon_stroke') {
-        // Tile 7 ("quick"): Bright neon lemon yellow with extra thick black outline
+      } else if (style === 'cc_lemon_stroke' || style === 'cc_yellow_italic') {
+        // Tile 7 ("quick") & Italic Yellow ("BEING"): Bright yellow with thick crisp black outline
         ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.22));
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
         ctx.shadowColor = 'rgba(0,0,0,0.85)';
         ctx.shadowBlur = 6;
         ctx.shadowOffsetY = 3;
-        ctx.fillStyle = '#f2ff00';
+        ctx.fillStyle = style === 'cc_yellow_italic' ? '#ffe600' : '#f2ff00';
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
           ctx.strokeText(line, 0, ly);
@@ -2455,7 +2551,8 @@ export class VideoEngine {
       // Clip & translate all video rendering cleanly inside the 4:3 / custom rounded template box (or full canvas when off)
       ctx.save();
       if (viewport.enabled) {
-        const inset = bgFrameImg && viewport.tpl?.customBox ? Math.max(2, Math.round(width * 0.0028)) : 0;
+        const isInsetBox = Boolean(bgFrameImg && viewport.tpl?.customBox && (Number(viewport.tpl.customBox.x) > 0.01 || Number(viewport.tpl.customBox.w) < 0.99 || Number(viewport.tpl.customBox.radius) > 0));
+        const inset = isInsetBox ? Math.max(2, Math.round(width * 0.0028)) : 0;
         const cx = viewport.x + inset;
         const cy = viewport.y + inset;
         const cw = Math.max(10, viewport.w - inset * 2);

@@ -359,9 +359,11 @@ function computeRmsEnvelope(samples, sampleRate, frameSec = 0.02) {
   return { rms, peak, frameSec };
 }
 
-// Split long audio into ~18-second chunks at actual silence valleys (never cutting mid-word, eliminating Gemini timestamp drift!)
-function computeSilenceAwareChunks(samples, sampleRate, durationSec, targetChunkSec = 18) {
-  if (durationSec <= targetChunkSec + 4) {
+// Split long audio into short chunks (~10s for Cloud AI) at actual silence valleys to minimize timestamp drift
+function computeSilenceAwareChunks(samples, sampleRate, durationSec, targetChunkSec = 10) {
+  const safeTarget = Math.max(6, Number(targetChunkSec) || 10);
+  const tailGrace = Math.min(3.5, safeTarget * 0.3);
+  if (durationSec <= safeTarget + tailGrace) {
     return [{ startSec: 0, endSec: durationSec }];
   }
   const { rms, frameSec } = computeRmsEnvelope(samples, sampleRate, 0.02);
@@ -370,18 +372,19 @@ function computeSilenceAwareChunks(samples, sampleRate, durationSec, targetChunk
 
   while (cursor < durationSec - 0.25) {
     const remaining = durationSec - cursor;
-    if (remaining <= targetChunkSec + 4) {
+    if (remaining <= safeTarget + tailGrace) {
       chunks.push({ startSec: cursor, endSec: durationSec });
       break;
     }
 
-    // Search for the quietest 60ms valley between [cursor + 14s, cursor + 22s]
-    const searchStart = Math.max(cursor + 12, cursor + targetChunkSec - 4);
-    const searchEnd = Math.min(durationSec - 1, cursor + targetChunkSec + 4);
+    // Search for the quietest 60ms valley around [cursor + 0.72*target, cursor + 1.25*target]
+    const spread = Math.min(3.0, safeTarget * 0.25);
+    const searchStart = Math.max(cursor + safeTarget * 0.65, cursor + safeTarget - spread);
+    const searchEnd = Math.min(durationSec - 0.8, cursor + safeTarget + spread);
     const fStart = Math.floor(searchStart / frameSec);
     const fEnd = Math.min(rms.length - 2, Math.ceil(searchEnd / frameSec));
 
-    let bestFrame = Math.floor((cursor + targetChunkSec) / frameSec);
+    let bestFrame = Math.floor((cursor + safeTarget) / frameSec);
     let bestEnergy = Infinity;
     for (let f = fStart; f <= fEnd; f++) {
       const avg3 = (rms[Math.max(0, f - 1)] + rms[f] + rms[Math.min(rms.length - 1, f + 1)]) / 3;
@@ -391,7 +394,7 @@ function computeSilenceAwareChunks(samples, sampleRate, durationSec, targetChunk
       }
     }
 
-    const splitSec = Math.min(durationSec, Math.max(cursor + 5, Number((bestFrame * frameSec).toFixed(2))));
+    const splitSec = Math.min(durationSec, Math.max(cursor + 4, Number((bestFrame * frameSec).toFixed(2))));
     chunks.push({ startSec: cursor, endSec: splitSec });
     cursor = splitSec;
   }
@@ -399,7 +402,7 @@ function computeSilenceAwareChunks(samples, sampleRate, durationSec, targetChunk
   return chunks;
 }
 
-// Calibrate Gemini subtitle timestamps against actual PCM speech onset/offset so subtitles never lag behind voice!
+// Calibrate Cloud AI subtitle timestamps safely without letting BGM/SFX shift subtitles early!
 function calibrateChunkSubtitles(items, slice, sampleRate, segDur, exactTimestamps = false) {
   if (!items || items.length === 0) return [];
 
@@ -407,12 +410,12 @@ function calibrateChunkSubtitles(items, slice, sampleRate, segDur, exactTimestam
     .map((it) => {
       const text = String(it.text || '').trim();
       if (!text) return null;
-      const start = Math.max(0, Math.min(segDur - 0.1, Number(it.start) || 0));
-      const end = Math.max(start + 0.25, Math.min(segDur, Number(it.end ?? start + 1.8)));
+      const rawStart = Math.max(0, Number(it.start) || 0);
+      const rawEnd = Math.max(rawStart + 0.2, Number(it.end ?? rawStart + 1.5));
       return {
         text,
-        start,
-        end,
+        start: rawStart,
+        end: rawEnd,
         words: Array.isArray(it.words) ? it.words : null
       };
     })
@@ -421,33 +424,41 @@ function calibrateChunkSubtitles(items, slice, sampleRate, segDur, exactTimestam
 
   if (cleaned.length === 0) return [];
 
-  // OpenAI Whisper word-level timestamps are already forced-aligned; just apply tiny visual lead-in
+  // OpenAI Whisper word-level timestamps are already forced-aligned; clamp cleanly into [0, segDur]
   if (exactTimestamps) {
     return cleaned.map((it) => ({
       ...it,
-      start: Math.max(0, Number((it.start - 0.04).toFixed(2))),
-      end: Number(it.end.toFixed(2))
+      start: Math.max(0, Math.min(segDur - 0.1, Number((it.start - 0.02).toFixed(3)))),
+      end: Math.min(segDur, Number(it.end.toFixed(3)))
     }));
   }
 
-  // Analyze actual speech envelope in this chunk
+  // Analyze actual speech envelope with adaptive background/BGM noise floor (20th percentile)
+  // so constant BGM or intro SFX at t=0 NEVER tricks VAD into shifting the entire chunk early!
   const { rms, peak, frameSec } = computeRmsEnvelope(slice, sampleRate, 0.02);
+  let bgFloor = 0;
+  if (rms.length >= 10) {
+    const sortedRms = Float32Array.from(rms).sort();
+    bgFloor = sortedRms[Math.floor(sortedRms.length * 0.2)];
+  }
+  const hasClearSilence = peak > 0.015 && bgFloor < Math.max(0.012, peak * 0.09);
+
   let firstSpeech = 0;
   let lastSpeech = segDur;
   let foundSpeech = false;
 
-  if (peak > 0.008) {
-    const threshold = Math.max(0.008, peak * 0.11);
+  if (hasClearSilence) {
+    const threshold = Math.max(0.014, bgFloor * 2.4, peak * 0.16);
     for (let i = 0; i < rms.length; i++) {
       if (rms[i] >= threshold) {
-        firstSpeech = Math.max(0, i * frameSec - 0.04);
+        firstSpeech = Math.max(0, i * frameSec - 0.03);
         foundSpeech = true;
         break;
       }
     }
     for (let i = rms.length - 1; i >= 0; i--) {
       if (rms[i] >= threshold) {
-        lastSpeech = Math.min(segDur, (i + 1) * frameSec + 0.06);
+        lastSpeech = Math.min(segDur, (i + 1) * frameSec + 0.05);
         break;
       }
     }
@@ -461,35 +472,37 @@ function calibrateChunkSubtitles(items, slice, sampleRate, segDur, exactTimestam
   let scale = 1;
   let shift = 0;
 
-  if (foundSpeech && actualSpan > 1.0 && predSpan > 1.0) {
+  if (predLast > segDur + 0.15 && predLast > 0.5) {
+    // Gemini returned timestamps running past the chunk duration -> proportionally fit back inside [0, segDur]
+    scale = Math.max(0.75, Math.min(1.0, segDur / predLast));
+  } else if (foundSpeech && hasClearSilence && actualSpan > 1.2 && predSpan > 1.2) {
+    // Only apply onset/span calibration when there is genuine silence (no continuous BGM masking speech start)
     const rawScale = actualSpan / predSpan;
-    // Detect systematic Gemini slowdown/lag (predicted timestamps stretched or shifted late)
-    const startsLate = predFirst - firstSpeech > 0.18;
-    const endsLate = predLast - lastSpeech > 0.22;
-    if (startsLate || endsLate || rawScale < 0.94 || rawScale > 1.08) {
-      scale = Math.max(0.76, Math.min(1.12, rawScale));
+    const startsLate = predFirst - firstSpeech > 0.25 && firstSpeech > 0.12;
+    const endsLate = predLast - lastSpeech > 0.28;
+    if (startsLate || endsLate || rawScale < 0.90 || rawScale > 1.10) {
+      scale = Math.max(0.88, Math.min(1.08, rawScale));
       shift = firstSpeech - predFirst * scale;
-      // Clamp shift safely so partial chunks aren't over-shifted
-      shift = Math.max(-1.6, Math.min(0.6, shift));
+      shift = Math.max(-0.45, Math.min(0.35, shift));
     }
   }
 
-  // Apply calibration + crisp -0.08s visual lead-in so sub appears the instant the speaker speaks
-  const LEAD_IN = 0.08;
+  // Subtle -0.03s visual lead-in so sub locks onto voice without appearing prematurely
+  const LEAD_IN = 0.03;
   return cleaned.map((it, idx) => {
     let s = it.start * scale + shift - LEAD_IN;
     let e = it.end * scale + shift - LEAD_IN * 0.5;
-    s = Math.max(0, Math.min(segDur - 0.2, s));
-    e = Math.max(s + 0.28, Math.min(segDur, e));
+    s = Math.max(0, Math.min(segDur - 0.15, s));
+    e = Math.max(s + 0.22, Math.min(segDur, e));
     // Prevent overlapping with next caption start
     if (idx < cleaned.length - 1) {
       const nextS = Math.max(0, cleaned[idx + 1].start * scale + shift - LEAD_IN);
-      if (e > nextS && nextS > s + 0.25) e = nextS;
+      if (e > nextS && nextS > s + 0.18) e = nextS;
     }
     return {
       text: it.text,
-      start: Number(s.toFixed(2)),
-      end: Number(e.toFixed(2)),
+      start: Number(s.toFixed(3)),
+      end: Number(e.toFixed(3)),
       words: null
     };
   });
@@ -906,6 +919,7 @@ export async function autoGenerateSubtitles({
       throw new Error('Tiến trình faster-whisper chạy quá lâu. Hãy thử video ngắn hơn hoặc chọn model nhẹ hơn (tiny.en).');
     };
 
+    let lastEmittedEnd = -1;
     for (let ci = 0; ci < cores.length; ci++) {
       const core = cores[ci];
       const sliceStart = Math.max(0, core.start - PAD_SEC);
@@ -927,26 +941,53 @@ export async function autoGenerateSubtitles({
       const isLast = ci === cores.length - 1;
       const mapped = [];
       for (const item of result.subtitles || []) {
-        const relStart = Number(item.start) || 0;
-        const relEnd = Math.max(Number(item.end) || 0, relStart + 0.2);
-        const absStart = sliceStart + relStart;
-        const absEnd = sliceStart + relEnd;
-        const mid = (absStart + absEnd) / 2;
-        const inCore = mid >= core.start - 0.05 && (isLast ? mid <= core.end + 0.3 : mid < core.end);
-        if (!inCore) continue;
-        const words = Array.isArray(item.words)
-          ? item.words.map((w) => ({
-              word: w.word,
-              start: Number((sliceStart + (Number(w.start) || 0)).toFixed(3)),
-              end: Number((sliceStart + (Number(w.end) || 0)).toFixed(3))
-            }))
-          : null;
-        mapped.push({
-          text: item.text,
-          start: Number(Math.max(0, absStart).toFixed(3)),
-          end: Number(Math.max(0, absEnd).toFixed(3)),
-          words
-        });
+        const rawWords = Array.isArray(item.words) && item.words.length > 0 ? item.words : null;
+        if (rawWords) {
+          // Filter at the WORD level across 90s boundaries so straddling phrases are NEVER duplicated or dropped!
+          const keptWords = [];
+          for (const w of rawWords) {
+            const tok = String(w.word || '').trim();
+            if (!tok) continue;
+            const ws = Math.max(0, sliceStart + (Number(w.start) || 0));
+            const we = Math.max(ws + 0.05, sliceStart + (Number(w.end) || (Number(w.start) || 0) + 0.15));
+            const wMid = (ws + we) / 2;
+            const inCore = wMid >= core.start && (isLast ? wMid <= core.end + 0.35 : wMid < core.end);
+            if (!inCore) continue;
+            if (lastEmittedEnd >= 0 && wMid <= lastEmittedEnd + 0.02) continue;
+            keptWords.push({
+              word: tok,
+              start: Number(ws.toFixed(3)),
+              end: Number(we.toFixed(3))
+            });
+          }
+          if (keptWords.length === 0) continue;
+          const absStart = keptWords[0].start;
+          const absEnd = Math.max(absStart + 0.12, keptWords[keptWords.length - 1].end);
+          mapped.push({
+            text: keptWords.map((w) => w.word).join(' '),
+            start: Number(absStart.toFixed(3)),
+            end: Number(absEnd.toFixed(3)),
+            words: keptWords
+          });
+          if (absEnd > lastEmittedEnd) lastEmittedEnd = absEnd;
+        } else {
+          const relStart = Number(item.start) || 0;
+          const relEnd = Math.max(Number(item.end) || 0, relStart + 0.2);
+          const absStart = sliceStart + relStart;
+          const absEnd = sliceStart + relEnd;
+          const mid = (absStart + absEnd) / 2;
+          const inCore = mid >= core.start && (isLast ? mid <= core.end + 0.35 : mid < core.end);
+          if (!inCore) continue;
+          if (lastEmittedEnd >= 0 && absEnd <= lastEmittedEnd + 0.06) continue;
+          const safeStart = lastEmittedEnd >= 0 ? Math.max(absStart, lastEmittedEnd) : absStart;
+          mapped.push({
+            text: item.text,
+            start: Number(Math.max(0, safeStart).toFixed(3)),
+            end: Number(Math.max(safeStart + 0.12, absEnd).toFixed(3)),
+            words: null
+          });
+          if (absEnd > lastEmittedEnd) lastEmittedEnd = absEnd;
+        }
       }
 
       if (mapped.length > 0) pushBatch(mapped);
@@ -974,8 +1015,8 @@ export async function autoGenerateSubtitles({
   if (onProgress) onProgress('Đang tách âm thanh 16kHz & phân tích nhịp nói...');
   const { samples, sampleRate, durationSec } = await renderTimelineMonoAudio();
 
-  // Split into short ~18s chunks at actual silence valleys to eliminate AI timestamp lag/drift!
-  const chunks = computeSilenceAwareChunks(samples, sampleRate, durationSec, 18);
+  // Split into tight ~10s chunks at actual silence valleys to minimize Cloud AI timestamp drift!
+  const chunks = computeSilenceAwareChunks(samples, sampleRate, durationSec, 10);
   const totalChunks = chunks.length;
 
   store.pushUndo();

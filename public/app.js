@@ -710,7 +710,10 @@ function slicePartFromBase(base, startSec, endSec, partSpd = 1, partMeta = null,
       end: Number(((ovE - startSec) / spd).toFixed(3))
     });
   }
-  return { videoClips: newVideoClips, textClips: newSubs, beepRanges: newBeeps, outDuration: (endSec - startSec) / spd };
+  const actualOutDur = newVideoClips.length > 0
+    ? newVideoClips.reduce((acc, c) => acc + Math.max(0.05, (c.trimEnd - c.trimStart) / (c.speed || 1)), 0)
+    : (endSec - startSec) / spd;
+  return { videoClips: newVideoClips, textClips: newSubs, beepRanges: newBeeps, outDuration: actualOutDur };
 }
 
 // Slice 1 or MULTIPLE discontiguous segments [{ start, end }, ...] into ONE stitched Part (with synced subtitles & beeps!)
@@ -2662,7 +2665,9 @@ function bindSubtitleControls() {
     $('whisperModelGroup')?.classList.toggle('hidden', !isLocal);
     const lbl = $('btnAutoSub')?.querySelector('.btn-ai-label');
     if (lbl && !$('btnAutoSub').disabled) {
-      lbl.textContent = isLocal ? '⚡ Tạo Sub Karaoke (faster-whisper)' : '☁️ Tạo Sub bằng Cloud AI';
+      lbl.textContent = isLocal
+        ? '⚡ Tạo Sub Karaoke chuẩn từng từ (faster-whisper)'
+        : '☁️ Tạo Sub bằng Cloud AI (kém chuẩn hơn Whisper)';
     }
   };
 
@@ -4253,7 +4258,15 @@ function bindTemplateControls() {
   const applyTitleStyleChoice = (val) => {
     updateTpl((t) => {
       t.titleStyle = val;
-      if (val === 'yellow_red_3d') {
+      if (val === 'black_box_white') {
+        t.titleTopColor = '#ffffff';
+        t.accentColor = '#ffffff';
+        t.titleBoxColor = '#000000';
+      } else if (val === 'white_box_black') {
+        t.titleTopColor = '#09090b';
+        t.accentColor = '#09090b';
+        t.titleBoxColor = '#ffffff';
+      } else if (val === 'yellow_red_3d') {
         t.titleTopColor = '#ffd400';
         t.accentColor = '#ffd400';
       } else if (val === 'tall_white_outline' || val === 'white_black_stroke' || val === 'cc_white_stroke') {
@@ -4424,6 +4437,9 @@ function bindTemplateControls() {
     store.project.template = createDefaultTemplate();
     store.project.aspectRatio = '9:16';
     store.emit('template');
+    if (mergedTpl.titleFont) {
+      document.fonts?.load(`900 48px "${mergedTpl.titleFont}"`).then(() => engine.renderCurrentFrame()).catch(() => {});
+    }
     renderTemplatePresetList();
     schedulePersistActiveForm();
     showToast('Đã khôi phục Form 4:3 về mẫu gốc!');
@@ -4527,6 +4543,9 @@ function bindTemplateControls() {
     if ($('tplSaveNameInput') && preset.name) $('tplSaveNameInput').value = preset.name;
 
     store.emit('template');
+    if (mergedTpl.titleFont) {
+      document.fonts?.load(`900 48px "${mergedTpl.titleFont}"`).then(() => engine.renderCurrentFrame()).catch(() => {});
+    }
     renderTemplatePresetList();
     schedulePersistActiveForm();
     if (!silent) {
@@ -5017,40 +5036,57 @@ function bindTemplateControls() {
             }
           }
 
-          // 1. Sample left/right outer margins of top (0..10%) & bottom (90..100%) to measure real background bar color & uniformity
-          let bgR = 0; let bgG = 0; let bgB = 0; let bgCnt = 0;
-          const bgSamples = [];
-          const sampleStrip = (y0, y1) => {
+          // 1. Sample interior 8%..90% of top (1..8%) & bottom (92..99%) using medians (avoids black screenshot edge borders!)
+          const sampleStripList = (y0, y1) => {
+            const arr = [];
+            const rs = []; const gs = []; const bs = [];
+            const xFracs = [0.08, 0.16, 0.28, 0.42, 0.50, 0.58, 0.72, 0.84, 0.90];
             for (let y = y0; y < y1; y += 2) {
-              for (const x of [4, 10, 16, W - 17, W - 11, W - 5]) {
-                const rgb = pxAt(x, y);
-                bgR += rgb[0]; bgG += rgb[1]; bgB += rgb[2]; bgCnt += 1;
-                bgSamples.push(rgb);
+              for (const xf of xFracs) {
+                const rgb = pxAt(Math.floor(W * xf), y);
+                rs.push(rgb[0]); gs.push(rgb[1]); bs.push(rgb[2]);
+                arr.push(rgb);
               }
             }
+            const med = (vals) => {
+              if (!vals.length) return 0;
+              const s = [...vals].sort((a, b) => a - b);
+              return s[Math.floor(s.length / 2)];
+            };
+            const avg = [med(rs), med(gs), med(bs)];
+            const std = Math.sqrt(
+              arr.reduce((acc, p) => acc + ((p[0] - avg[0]) ** 2 + (p[1] - avg[1]) ** 2 + (p[2] - avg[2]) ** 2) / 3, 0) / Math.max(1, arr.length)
+            );
+            return { arr, avg, std };
           };
-          sampleStrip(0, Math.max(6, Math.floor(H * 0.08)));
-          sampleStrip(Math.min(H - 6, Math.floor(H * 0.92)), H);
-          const avgBg = [bgR / Math.max(1, bgCnt), bgG / Math.max(1, bgCnt), bgB / Math.max(1, bgCnt)];
-          const bgStd = Math.sqrt(
-            bgSamples.reduce((acc, p) => acc + ((p[0] - avgBg[0]) ** 2 + (p[1] - avgBg[1]) ** 2 + (p[2] - avgBg[2]) ** 2) / 3, 0) / Math.max(1, bgSamples.length)
-          );
+          const topStrip = sampleStripList(Math.max(1, Math.floor(H * 0.01)), Math.max(6, Math.floor(H * 0.08)));
+          const botStrip = sampleStripList(Math.min(H - 6, Math.floor(H * 0.92)), Math.max(2, Math.floor(H * 0.99)));
+          const avgBg = [
+            (topStrip.avg[0] + botStrip.avg[0]) / 2,
+            (topStrip.avg[1] + botStrip.avg[1]) / 2,
+            (topStrip.avg[2] + botStrip.avg[2]) / 2
+          ];
+          const topBotDist = colorDist(topStrip.avg, botStrip.avg);
+          const bgStd = (topStrip.std + botStrip.std) / 2;
           const bgColor = rgbToHex(avgBg[0], avgBg[1], avgBg[2]);
           const bgLum = (avgBg[0] * 0.299 + avgBg[1] * 0.587 + avgBg[2] * 0.114);
 
-          // 2. Compute per-row edge detail & distance from bgColor to locate the middle video box [boxTopRow .. boxBotRow]
+          // 2. Compute per-row edge detail & distance from top/bottom bar colors to locate the middle video box [boxTopRow .. boxBotRow]
           const rowEdge = new Float32Array(H);
           const rowNonBg = new Float32Array(H);
+          const xScanL = Math.floor(W * 0.06);
+          const xScanR = Math.floor(W * 0.92);
           for (let y = 0; y < H; y++) {
             let eSum = 0; let nbCnt = 0;
-            for (let x = 4; x < W - 4; x += 2) {
+            for (let x = xScanL; x < xScanR; x += 2) {
               const p = pxAt(x, y);
               const p2 = pxAt(x + 2, y);
               eSum += (Math.abs(p[0] - p2[0]) + Math.abs(p[1] - p2[1]) + Math.abs(p[2] - p2[2])) / 3;
-              const dist = Math.abs(p[0] - avgBg[0]) + Math.abs(p[1] - avgBg[1]) + Math.abs(p[2] - avgBg[2]);
-              if (dist > 42) nbCnt += 1;
+              const dTop = Math.abs(p[0] - topStrip.avg[0]) + Math.abs(p[1] - topStrip.avg[1]) + Math.abs(p[2] - topStrip.avg[2]);
+              const dBot = Math.abs(p[0] - botStrip.avg[0]) + Math.abs(p[1] - botStrip.avg[1]) + Math.abs(p[2] - botStrip.avg[2]);
+              if (Math.min(dTop, dBot) > 58) nbCnt += 1;
             }
-            const samplesPerRow = Math.max(1, Math.floor((W - 8) / 2));
+            const samplesPerRow = Math.max(1, Math.floor((xScanR - xScanL) / 2));
             rowEdge[y] = eSum / samplesPerRow;
             rowNonBg[y] = nbCnt / samplesPerRow;
           }
@@ -5061,45 +5097,70 @@ function bindTemplateControls() {
             for (let i = a; i < b; i++) s += arr[i];
             return s / (b - a);
           };
-          const topEdge = avgBand(rowEdge, 0.01, 0.12);
-          const midEdge = avgBand(rowEdge, 0.35, 0.65);
-          const botEdge = avgBand(rowEdge, 0.88, 0.99);
-          const topNonBg = avgBand(rowNonBg, 0.01, 0.10);
-          const midNonBg = avgBand(rowNonBg, 0.35, 0.65);
+          const topEdge = avgBand(rowEdge, 0.01, 0.10);
+          const midEdge = avgBand(rowEdge, 0.36, 0.64);
+          const botEdge = avgBand(rowEdge, 0.90, 0.99);
+          const topNonBg = avgBand(rowNonBg, 0.01, 0.08);
+          const midNonBg = avgBand(rowNonBg, 0.36, 0.64);
 
-          // Solid letterbox bars vs blurred backdrop vs full-screen video
-          const isSolidBars = !isBlankFrameTemplate && bgStd < 18 && topNonBg < 0.28 && midNonBg > 0.45;
-          const isBlurredBackdrop = !isBlankFrameTemplate && !isSolidBars && midEdge > Math.max(5, topEdge * 1.85) && midEdge > Math.max(5, botEdge * 1.65);
-          const has43Frame = isBlankFrameTemplate || isSolidBars || isBlurredBackdrop;
+          // Distinguish: solid flat bars vs textured bars (sand/paper/fabric/gradient) vs blurred video backdrop!
+          // Textured bars share consistent warm/cool tone top-to-bottom (topBotDist < 85 Manhattan = ~28/ch) and low std (< 32).
+          const isConsistentBarBackdrop = !isBlankFrameTemplate && topBotDist < 85 && bgStd < 32 && topNonBg < 0.28 && midNonBg > 0.38;
+          const isTexturedBars = isConsistentBarBackdrop && bgStd >= 3.2;
+          const isSolidBars = isConsistentBarBackdrop && bgStd < 3.2;
+          const isBlurredBackdrop = !isBlankFrameTemplate && !isSolidBars && !isTexturedBars && midEdge > Math.max(5, topEdge * 1.85) && midEdge > Math.max(5, botEdge * 1.65);
+          const has43Frame = isBlankFrameTemplate || isSolidBars || isTexturedBars || isBlurredBackdrop;
 
-          // Estimate vertical box bounds if framed
+          // Estimate EXACT vertical video box bounds by scanning OUTWARD from the middle (50%)
+          // so a black/white title card above the video or Part box below NEVER pollutes the video edges!
           let boxTopPct = customBox ? customBox.y : 0.27;
           let boxBotPct = customBox ? (customBox.y + customBox.h) : 0.72;
-          if (isSolidBars) {
-            for (let y = Math.floor(H * 0.14); y < Math.floor(H * 0.48); y++) {
-              if (rowNonBg[y] > 0.55) { boxTopPct = y / H; break; }
+          if (isSolidBars || isTexturedBars) {
+            const midY = Math.floor(H * 0.50);
+            let foundTop = Math.floor(H * 0.27);
+            for (let y = midY; y >= Math.floor(H * 0.12); y--) {
+              if (rowNonBg[y] < 0.20 && rowNonBg[Math.max(0, y - 2)] < 0.20) {
+                foundTop = y + 1;
+                break;
+              }
             }
-            for (let y = Math.floor(H * 0.86); y > Math.floor(H * 0.52); y--) {
-              if (rowNonBg[y] > 0.55) { boxBotPct = y / H; break; }
+            let foundBot = Math.floor(H * 0.72);
+            for (let y = midY; y <= Math.floor(H * 0.88); y++) {
+              if (rowNonBg[y] < 0.20 && rowNonBg[Math.min(H - 1, y + 2)] < 0.20) {
+                foundBot = y - 1;
+                break;
+              }
+            }
+            if ((foundBot - foundTop) / H >= 0.24 && (foundBot - foundTop) / H <= 0.72) {
+              boxTopPct = foundTop / H;
+              boxBotPct = foundBot / H;
             }
           }
           const boxCenterPct = (boxTopPct + boxBotPct) / 2;
           const boxOffsetY = has43Frame && !customBox ? Math.round(Math.max(-100, Math.min(100, (boxCenterPct - 0.49) / 0.25 * 100))) : 0;
 
-          // 3. Extract real foreground text & accent colors from top header zone (4% .. boxTopPct)
-          const hdrEndY = Math.max(Math.floor(H * 0.12), Math.floor(H * Math.min(0.30, boxTopPct)));
+          // 3. Extract real foreground text, title box card (black_box_white / white_box_black), and accent colors from top header zone
+          const hdrEndY = Math.max(Math.floor(H * 0.12), Math.floor(H * Math.min(0.34, boxTopPct - 0.01)));
           let vividBest = null;
           let vividWeight = 0;
           const hueBuckets = {};
           let brightYRows = [];
+          let darkCardPixels = 0;
+          let whiteCardPixels = 0;
+          let hdrTotal = 0;
+          let darkCardYRows = [];
           for (let y = Math.floor(H * 0.04); y < hdrEndY; y += 2) {
             let rowBright = 0;
-            for (let x = Math.floor(W * 0.08); x < Math.floor(W * 0.92); x += 2) {
+            let rowDarkCard = 0;
+            for (let x = Math.floor(W * 0.06); x < Math.floor(W * 0.94); x += 2) {
               const [r, g, b] = pxAt(x, y);
+              hdrTotal += 1;
+              if (r < 32 && g < 32 && b < 32) { darkCardPixels += 1; rowDarkCard += 1; }
+              if (r > 235 && g > 235 && b > 235) whiteCardPixels += 1;
               const distBg = Math.abs(r - avgBg[0]) + Math.abs(g - avgBg[1]) + Math.abs(b - avgBg[2]);
               if (distBg < 65) continue;
               const hsv = rgbToHsv(r, g, b);
-              if (hsv.v > 0.55) rowBright += 1;
+              if (hsv.v > 0.65) rowBright += 1;
               if (hsv.s > 0.42 && hsv.v > 0.45) {
                 const hKey = Math.round(hsv.h / 20) * 20;
                 const bkt = (hueBuckets[hKey] = hueBuckets[hKey] || { r: 0, g: 0, b: 0, n: 0, ySum: 0 });
@@ -5111,9 +5172,27 @@ function bindTemplateControls() {
               }
             }
             if (rowBright > W * 0.04) brightYRows.push(y / H);
+            if (rowDarkCard > W * 0.25) darkCardYRows.push(y / H);
           }
 
-          const hasHeaderText = brightYRows.length >= 2;
+          const darkCardRatio = darkCardPixels / Math.max(1, hdrTotal);
+          const whiteCardRatio = whiteCardPixels / Math.max(1, hdrTotal);
+          let detectedTitleBox = null;
+          if (bgLum > 85 && darkCardRatio > 0.14 && darkCardYRows.length >= 4) {
+            detectedTitleBox = {
+              style: 'black_box_white',
+              bgColor: '#000000',
+              topY: Number(darkCardYRows[0].toFixed(3)),
+              botY: Number(darkCardYRows[darkCardYRows.length - 1].toFixed(3))
+            };
+          } else if (bgLum < 80 && whiteCardRatio > 0.22) {
+            detectedTitleBox = {
+              style: 'white_box_black',
+              bgColor: '#ffffff'
+            };
+          }
+
+          const hasHeaderText = brightYRows.length >= 2 || Boolean(detectedTitleBox);
           const accentHex = partBadge?.borderHex
             ? partBadge.borderHex
             : (vividBest && vividBest.n >= 12
@@ -5134,9 +5213,9 @@ function bindTemplateControls() {
           if (brightYRows.length >= 2) {
             const firstY = brightYRows[0];
             const lastY = brightYRows[brightYRows.length - 1];
-            if (lastY - firstY > 0.055) {
-              titleTopY = Number((firstY + (lastY - firstY) * 0.25).toFixed(3));
-              titleBottomY = Number((firstY + (lastY - firstY) * 0.78).toFixed(3));
+            if (lastY - firstY > 0.045) {
+              titleTopY = Number((firstY + (lastY - firstY) * 0.24).toFixed(3));
+              titleBottomY = Number((firstY + (lastY - firstY) * 0.76).toFixed(3));
             } else {
               titleTopY = Number(((firstY + lastY) / 2).toFixed(3));
             }
@@ -5145,24 +5224,36 @@ function bindTemplateControls() {
             titleBottomY = Number(Math.max(0.14, customBox.y * 0.70).toFixed(3));
           }
 
-          // 4. Detect bottom Part badge style (white_box vs underline vs pill) in 70%..92%
-          let whiteBoxPixels = 0; let botCheckTotal = 0; let coloredBarPixels = 0;
-          for (let y = Math.floor(H * 0.72); y < Math.floor(H * 0.90); y += 2) {
-            for (let x = Math.floor(W * 0.30); x < Math.floor(W * 0.70); x += 2) {
+          // 4. Detect bottom Part badge style (black_box vs white_box vs underline vs pill) in boxBotPct+3%..95%
+          let whiteBoxPixels = 0; let blackBoxPixels = 0; let botCheckTotal = 0; let coloredBarPixels = 0;
+          const blackBoxYRows = [];
+          const botScanStart = Math.max(Math.floor(H * 0.72), Math.floor(H * Math.min(0.86, boxBotPct + 0.03)));
+          const botScanEnd = Math.floor(H * 0.95);
+          for (let y = botScanStart; y < botScanEnd; y += 2) {
+            let rowBlack = 0;
+            for (let x = Math.floor(W * 0.28); x < Math.floor(W * 0.72); x += 2) {
               const [r, g, b] = pxAt(x, y);
               botCheckTotal += 1;
               if (r > 225 && g > 225 && b > 225) whiteBoxPixels += 1;
+              if (r < 32 && g < 32 && b < 32) { blackBoxPixels += 1; rowBlack += 1; }
               const hsv = rgbToHsv(r, g, b);
               if (hsv.s > 0.5 && hsv.v > 0.45) coloredBarPixels += 1;
             }
+            if (rowBlack > W * 0.08) blackBoxYRows.push(y / H);
           }
           const whiteRatio = whiteBoxPixels / Math.max(1, botCheckTotal);
+          const blackRatio = blackBoxPixels / Math.max(1, botCheckTotal);
           const colorBarRatio = coloredBarPixels / Math.max(1, botCheckTotal);
+          const detectedPartY = blackBoxYRows.length >= 2
+            ? Number(((blackBoxYRows[0] + blackBoxYRows[blackBoxYRows.length - 1]) / 2).toFixed(3))
+            : null;
           const detectedPartStyle = partBadge?.found
             ? 'pill_outline'
-            : (whiteRatio > 0.16 && bgLum < 160
-                ? 'white_box'
-                : (colorBarRatio > 0.015 ? 'underline' : 'pill_outline'));
+            : (blackRatio > 0.08 && bgLum > 90
+                ? 'black_box'
+                : (whiteRatio > 0.16 && bgLum < 160
+                    ? 'white_box'
+                    : (colorBarRatio > 0.015 ? 'underline' : 'pill_outline')));
 
           const aspectRatio = aspect < 0.7 ? '9:16' : aspect < 0.9 ? '4:5' : aspect < 1.15 ? '1:1' : aspect < 1.55 ? '4:3' : '16:9';
 
@@ -5177,7 +5268,9 @@ function bindTemplateControls() {
             hasHeaderText,
             has43Frame,
             isSolidBars,
+            isTexturedBars,
             isBlurredBackdrop,
+            detectedTitleBox,
             boxTopPct: Number(boxTopPct.toFixed(3)),
             boxBotPct: Number(boxBotPct.toFixed(3)),
             boxOffsetY,
@@ -5186,7 +5279,8 @@ function bindTemplateControls() {
             detectedAccentHex: accentHex,
             detectedAccentHue: Math.round(accentHsv.h),
             detectedAccentSat: Number(accentHsv.s.toFixed(2)),
-            detectedPartStyle
+            detectedPartStyle,
+            detectedPartY
           });
         } catch {
           resolve(null);
@@ -5237,10 +5331,19 @@ function bindTemplateControls() {
         }
       }
 
-      // Map measured accent hue & saturation directly to the closest viral title + subtitle preset!
+      if (metrics.detectedPartY) tpl.partY = metrics.detectedPartY;
+      // Map measured title card box or accent hue directly to the closest viral title + subtitle preset!
       const hue = metrics.detectedAccentHue;
       const sat = metrics.detectedAccentSat;
-      if (sat >= 0.42) {
+      if (metrics.detectedTitleBox?.style) {
+        tpl.titleStyle = metrics.detectedTitleBox.style;
+        tpl.titleBoxColor = metrics.detectedTitleBox.bgColor || '';
+        tpl.titleFont = 'Russo One';
+        tpl.titleTopColor = metrics.detectedTitleBox.style === 'white_box_black' ? '#09090b' : '#ffffff';
+        tpl.accentColor = tpl.titleTopColor;
+        tpl.highlightColor = '#ffe600';
+        subtitleStyle = 'cc_yellow_italic';
+      } else if (sat >= 0.42) {
         tpl.accentColor = metrics.detectedAccentHex;
         tpl.highlightColor = metrics.detectedAccentHex;
         if (hue >= 340 || hue < 18) {
@@ -5334,6 +5437,132 @@ function bindTemplateControls() {
       template: tpl,
       _cloneSummary: tags.join(' • ')
     };
+  }
+
+  // Automatically extract a 100% clean textured background (sand, kraft paper, marble, fabric, gradient)
+  // directly from the user's reference screenshot — erasing old titles, Part badges, and middle video!
+  function extractCleanBackdropFromReferenceImage(dataUrl, boxTopPct = 0.27, boxBotPct = 0.72, bgHex = '#c5b49b') {
+    return new Promise((resolve) => {
+      if (!dataUrl) return resolve('');
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || 0;
+          const natH = img.naturalHeight || 0;
+          if (natW < 64 || natH < 64) return resolve('');
+
+          const sW = Math.min(720, natW);
+          const sH = Math.max(120, Math.round((natH / natW) * sW));
+          const srcCanvas = document.createElement('canvas');
+          srcCanvas.width = sW;
+          srcCanvas.height = sH;
+          const sCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+          if (!sCtx) return resolve('');
+          sCtx.drawImage(img, 0, 0, sW, sH);
+          const pixels = sCtx.getImageData(0, 0, sW, sH).data;
+
+          const hexClean = String(bgHex || '#c5b49b').replace('#', '').padEnd(6, '0');
+          const bgR = parseInt(hexClean.slice(0, 2), 16) || 180;
+          const bgG = parseInt(hexClean.slice(2, 4), 16) || 165;
+          const bgB = parseInt(hexClean.slice(4, 6), 16) || 140;
+
+          // Find tallest contiguous clean horizontal texture band inside [yStart .. yEnd] (free of boxes/text/badges)
+          const findBestCleanBand = (yStart, yEnd) => {
+            const cleanFlags = [];
+            const x0 = Math.floor(sW * 0.04);
+            const x1 = Math.floor(sW * 0.96);
+            for (let y = yStart; y < yEnd; y++) {
+              let match = 0;
+              let total = 0;
+              for (let x = x0; x < x1; x += 3) {
+                const idx = (y * sW + x) * 4;
+                const d = Math.abs(pixels[idx] - bgR) + Math.abs(pixels[idx + 1] - bgG) + Math.abs(pixels[idx + 2] - bgB);
+                if (d <= 72) match += 1;
+                total += 1;
+              }
+              cleanFlags.push(match / Math.max(1, total) >= 0.88);
+            }
+            let bestStart = -1;
+            let bestLen = 0;
+            let curStart = -1;
+            let curLen = 0;
+            for (let i = 0; i < cleanFlags.length; i++) {
+              if (cleanFlags[i]) {
+                if (curStart === -1) curStart = i;
+                curLen += 1;
+                if (curLen > bestLen) {
+                  bestLen = curLen;
+                  bestStart = curStart;
+                }
+              } else {
+                curStart = -1;
+                curLen = 0;
+              }
+            }
+            if (bestLen < 12) return null;
+            // Trim 2px safety margin from top/bottom of clean band so no box edge bleeds in
+            const pad = Math.min(3, Math.floor(bestLen / 6));
+            return {
+              y: yStart + bestStart + pad,
+              h: Math.max(8, bestLen - pad * 2)
+            };
+          };
+
+          const topLimit = Math.max(20, Math.floor(sH * Math.max(0.10, boxTopPct - 0.015)));
+          const botStart = Math.min(sH - 20, Math.floor(sH * Math.min(0.90, boxBotPct + 0.015)));
+          const topBand = findBestCleanBand(2, topLimit);
+          const botBand = findBestCleanBand(botStart, sH - 2);
+          const fallbackBand = topBand || botBand || { y: 0, h: Math.max(16, Math.floor(sH * 0.08)) };
+
+          const outW = 720;
+          const outH = 1280;
+          const outCanvas = document.createElement('canvas');
+          outCanvas.width = outW;
+          outCanvas.height = outH;
+          const oCtx = outCanvas.getContext('2d');
+          if (!oCtx) return resolve('');
+          oCtx.fillStyle = bgHex || '#c5b49b';
+          oCtx.fillRect(0, 0, outW, outH);
+
+          // Trim 3% right edge if screenshot has a black phone-edge border when drawing clean texture strips
+          const cropX = Math.floor(sW * 0.02);
+          const cropW = Math.max(32, Math.floor(sW * 0.94));
+          const fillRegionMirrored = (band, destY0, destY1) => {
+            const tileH = Math.max(24, Math.round((band.h / sH) * outH));
+            oCtx.save();
+            oCtx.beginPath();
+            oCtx.rect(0, destY0, outW, Math.max(1, destY1 - destY0));
+            oCtx.clip();
+            let curY = destY0;
+            let flip = false;
+            while (curY < destY1) {
+              oCtx.save();
+              if (flip) {
+                oCtx.translate(0, curY + tileH);
+                oCtx.scale(1, -1);
+                oCtx.drawImage(srcCanvas, cropX, band.y, cropW, band.h, 0, 0, outW, tileH);
+              } else {
+                oCtx.drawImage(srcCanvas, cropX, band.y, cropW, band.h, 0, curY, outW, tileH);
+              }
+              oCtx.restore();
+              curY += tileH;
+              flip = !flip;
+            }
+            oCtx.restore();
+          };
+
+          const midSplit = Math.round(outH * 0.5);
+          fillRegionMirrored(topBand || fallbackBand, 0, midSplit);
+          fillRegionMirrored(botBand || fallbackBand, midSplit, outH);
+
+          resolve(outCanvas.toDataURL('image/jpeg', 0.91));
+        } catch {
+          resolve('');
+        }
+      };
+      img.onerror = () => resolve('');
+      img.src = dataUrl;
+    });
   }
 
   // Compress/resize a crisp copy of the original screenshot for AI Vision (keeps text/layout razor-sharp at <=1440px, ~150-300KB instead of 5-15MB PNG!)
@@ -5437,6 +5666,8 @@ function bindTemplateControls() {
             subtitleLayout: subLay,
             template: { ...(data.template || {}) },
             _isGraphicFrame: Boolean(data.isGraphicFrame || imageMetrics?.isBlankFrameTemplate),
+            _backdropType: String(data.backdropType || ''),
+            _videoBox: data.videoBox && typeof data.videoBox === 'object' ? data.videoBox : null,
             _cloneSummary: sumParts.join(' • ')
           };
         } catch (aiErr) {
@@ -5445,7 +5676,8 @@ function bindTemplateControls() {
             preset = {
               id: nextId('tpl'),
               ...buildOfflineTemplateFromImageAndPrompt(promptTxt, imageMetrics),
-              _isGraphicFrame: Boolean(imageMetrics?.isBlankFrameTemplate)
+              _isGraphicFrame: Boolean(imageMetrics?.isBlankFrameTemplate),
+              _backdropType: imageMetrics?.isTexturedBars ? 'textured_bar' : (imageMetrics?.isSolidBars ? 'solid' : '')
             };
           } else {
             throw aiErr;
@@ -5455,11 +5687,12 @@ function bindTemplateControls() {
         preset = {
           id: nextId('tpl'),
           ...buildOfflineTemplateFromImageAndPrompt(promptTxt, imageMetrics),
-          _isGraphicFrame: Boolean(imageMetrics?.isBlankFrameTemplate)
+          _isGraphicFrame: Boolean(imageMetrics?.isBlankFrameTemplate),
+          _backdropType: imageMetrics?.isTexturedBars ? 'textured_bar' : (imageMetrics?.isSolidBars ? 'solid' : '')
         };
       }
 
-      // If reference is a blank graphic frame / mockup image, bake the ACTUAL frame graphic 1:1 with exact rounded video cutout!
+      // Case A: Blank graphic frame / mockup image -> bake the ACTUAL frame graphic 1:1 with exact rounded video cutout!
       if ((preset._isGraphicFrame || imageMetrics?.isBlankFrameTemplate) && pendingSampleImage?.dataUrl) {
         const framePrep = await prepareImageForAiVision(pendingSampleImage, 1920, 0.92);
         const frameDataUrl = framePrep?.base64
@@ -5494,8 +5727,74 @@ function bindTemplateControls() {
           preset.template.customBox ? `Ô video bo góc (${Math.round(preset.template.customBox.w * 100)}%×${Math.round(preset.template.customBox.h * 100)}%)` : 'Khung 4:3',
           preset.template.partDrawnInFrame ? 'Badge Part khớp vị trí' : ''
         ].filter(Boolean).join(' • ');
+      } else if (
+        pendingSampleImage?.dataUrl &&
+        preset.template?.enabled !== false &&
+        (preset._backdropType === 'textured_bar' || (imageMetrics?.isTexturedBars && preset._backdropType !== 'blur_video'))
+      ) {
+        // Case B: Real video screenshot with textured top & bottom bars (sand, kraft paper, marble, fabric, gradient)!
+        // Automatically extract the REAL clean texture strips from the screenshot itself (zero manual background upload needed!)
+        const vTop = Number.isFinite(Number(preset._videoBox?.yTop))
+          ? Math.max(0.14, Math.min(0.45, Number(preset._videoBox.yTop)))
+          : (imageMetrics?.boxTopPct || 0.27);
+        const vBot = Number.isFinite(Number(preset._videoBox?.yBot))
+          ? Math.max(vTop + 0.22, Math.min(0.86, Number(preset._videoBox.yBot)))
+          : (imageMetrics?.boxBotPct || 0.72);
+        const bgHex = preset.template.bgColor || imageMetrics?.bgColor || '#c5b49b';
+        const cleanTextureUrl = await extractCleanBackdropFromReferenceImage(pendingSampleImage.dataUrl, vTop, vBot, bgHex);
+        preset.template.enabled = true;
+        preset.template.outerBlur = false;
+        preset.fitMode = 'cover';
+        preset.template.bgColor = bgHex;
+        if (cleanTextureUrl) {
+          preset.template.bgImageDataUrl = cleanTextureUrl;
+        }
+        if (!preset.template.customBox) {
+          preset.template.customBox = {
+            x: 0,
+            y: Number(vTop.toFixed(4)),
+            w: 1,
+            h: Number((vBot - vTop).toFixed(4)),
+            radius: 0
+          };
+          preset.template.boxOffsetY = 0;
+        }
+        // Apply pixel-measured black_box title / part fallback if AI Vision missed them
+        if (imageMetrics?.detectedTitleBox?.style && !['black_box_white', 'white_box_black'].includes(preset.template.titleStyle)) {
+          preset.template.titleStyle = imageMetrics.detectedTitleBox.style;
+          preset.template.titleBoxColor = imageMetrics.detectedTitleBox.bgColor || '#000000';
+          if (preset.template.titleStyle === 'black_box_white') {
+            preset.template.titleTopColor = '#ffffff';
+            preset.template.accentColor = '#ffffff';
+          }
+        }
+        if (imageMetrics?.detectedPartStyle === 'black_box' && preset.template.partText && preset.template.partStyle === 'white_box') {
+          preset.template.partStyle = 'black_box';
+          preset.template.showPartUnderline = false;
+        }
+        if (imageMetrics?.detectedPartY && (preset.template.partY === null || preset.template.partY === undefined)) {
+          preset.template.partY = imageMetrics.detectedPartY;
+        }
+        preset._cloneSummary = [
+          cleanTextureUrl ? 'Tự tách nền chất liệu ảnh mẫu' : `Nền ${bgHex}`,
+          preset.template.titleStyle === 'black_box_white' ? 'Title hộp đen chữ trắng' : (preset.template.titleStyle || ''),
+          preset.template.partStyle === 'black_box' ? 'Part hộp đen' : '',
+          preset.template.titleFont ? `Font ${preset.template.titleFont}` : ''
+        ].filter(Boolean).join(' • ');
+      } else if (preset._backdropType === 'solid' && preset.template?.enabled !== false) {
+        // Solid flat top/bottom bars: keep video clean Cover without unwanted blur bars
+        preset.template.outerBlur = false;
+        if (preset.fitMode === 'blur_bg') preset.fitMode = 'cover';
+        if (!preset.template.customBox && preset._videoBox && Number.isFinite(Number(preset._videoBox.yTop)) && Number.isFinite(Number(preset._videoBox.yBot))) {
+          const vTop = Math.max(0.14, Math.min(0.45, Number(preset._videoBox.yTop)));
+          const vBot = Math.max(vTop + 0.22, Math.min(0.86, Number(preset._videoBox.yBot)));
+          preset.template.customBox = { x: 0, y: Number(vTop.toFixed(4)), w: 1, h: Number((vBot - vTop).toFixed(4)), radius: 0 };
+          preset.template.boxOffsetY = 0;
+        }
       }
       delete preset._isGraphicFrame;
+      delete preset._backdropType;
+      delete preset._videoBox;
 
       preset.topic = String($('tplSaveTopicInput')?.value || (activeTplTopicFilter !== 'all' ? activeTplTopicFilter : 'Chung')).trim() || 'Chung';
       preset.voiceFilter = structuredClone(store.project.voiceFilter || createDefaultVoiceFilter());
