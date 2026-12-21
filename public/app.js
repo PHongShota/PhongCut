@@ -16,9 +16,14 @@ import {
   BUILTIN_TEMPLATES,
   TITLE_STYLE_PRESETS,
   SUBTITLE_STYLE_PRESETS,
-  saveApiConfig
+  saveApiConfig,
+  evaluateOverlayState,
+  generateOverlayKeyframes,
+  upsertOverlayKeyframe,
+  removeOverlayKeyframe,
+  findOverlayKeyframeNear
 } from './state.js';
-import { importFiles, addMediaToTimeline, generateDemoVideo, importBgmFiles, applyBgmFromUrl, DEFAULT_BGM_VOL } from './media.js';
+import { importFiles, addMediaToTimeline, addMediaAsOverlay, importOverlayFiles, generateDemoVideo, importBgmFiles, applyBgmFromUrl, DEFAULT_BGM_VOL } from './media.js';
 import { VideoEngine } from './engine.js';
 import { TimelineUI, splitVideoAtTime, trimVideoLeftAtTime, trimVideoRightAtTime } from './timeline.js';
 import {
@@ -165,6 +170,7 @@ engine.onTimeUpdate = (t) => {
   $('timecodeCurrent').textContent = formatTime(t);
   timeline.updatePlayhead();
   syncTemplatePreviewForPlayhead(t);
+  syncOverlayPlayheadUi();
 };
 
 engine.onHudUpdate = (tags) => {
@@ -214,6 +220,7 @@ function renderAll(reason = 'change') {
   if (reason !== 'playback') {
     timeline.render();
     renderMediaGrid();
+    renderOverlayPanel();
     renderBgmSlot();
     renderSubtitleList();
     renderCensorDetectedList();
@@ -2053,13 +2060,24 @@ function renderMediaGrid() {
       </div>
       <div class="media-meta">
         <span class="media-name" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
-        <button class="media-add-btn" title="Thêm vào Timeline">+</button>
+        <div style="display:flex;gap:3px;flex-shrink:0">
+          ${m.kind !== 'audio' ? '<button class="media-add-btn media-ov-btn" title="Thêm làm Lớp phủ Keyframe (◆ Phủ KF)" style="background:rgba(34,211,238,0.18);color:#67e8f9;border-color:rgba(34,211,238,0.45)">◆</button>' : ''}
+          <button class="media-add-btn media-tl-btn" title="Thêm vào Timeline">+</button>
+        </div>
       </div>
     `;
-    card.querySelector('.media-add-btn').addEventListener('click', () => {
+    card.querySelector('.media-tl-btn').addEventListener('click', () => {
       addMediaToTimeline(m);
       showToast(`Đã thêm "${m.name}" vào Timeline`, 'success');
     });
+    const ovBtn = card.querySelector('.media-ov-btn');
+    if (ovBtn) {
+      ovBtn.addEventListener('click', () => {
+        const opts = getOverlayAutoOptions();
+        addMediaAsOverlay(m, opts);
+        showToast(`◆ Đã thêm "${m.name}" làm Lớp phủ Keyframe!`, 'success');
+      });
+    }
     grid.appendChild(card);
   }
 }
@@ -2115,12 +2133,18 @@ $('btnEmptyUpload').addEventListener('click', () => $('fileInput').click());
 $('btnGenDemo').addEventListener('click', handleGenerateDemo);
 $('btnEmptyDemo').addEventListener('click', handleGenerateDemo);
 $('btnClearProject')?.addEventListener('click', () => {
-  if (store.project.videoClips.length === 0 && store.project.textClips.length === 0 && store.project.audioClips.length === 0) {
+  if (
+    store.project.videoClips.length === 0 &&
+    (store.project.overlayClips || []).length === 0 &&
+    store.project.textClips.length === 0 &&
+    store.project.audioClips.length === 0
+  ) {
     return showToast('Timeline đang trống sẵn.');
   }
   store.pushUndo();
   engine.pause();
   store.project.videoClips = [];
+  store.project.overlayClips = [];
   store.project.textClips = [];
   store.project.audioClips = [];
   store.selected = null;
@@ -2994,6 +3018,7 @@ function renderInspector() {
 
   $('inspectorEmpty').classList.toggle('hidden', Boolean(clip));
   $('inspectorVideo').classList.toggle('hidden', !(clip && sel.track === 'video'));
+  $('inspectorOverlay')?.classList.toggle('hidden', !(clip && sel.track === 'overlay'));
   $('inspectorText').classList.toggle('hidden', !(clip && sel.track === 'text'));
   $('inspectorAudio').classList.toggle('hidden', !(clip && sel.track === 'audio'));
 
@@ -3056,6 +3081,10 @@ function renderInspector() {
     $('insTextColor').value = clip.color || '#ffffff';
     $('insTextStart').value = clip.start.toFixed(2);
     $('insTextDur').value = clip.duration.toFixed(2);
+  } else if (sel.track === 'overlay') {
+    const ovIdx = (store.project.overlayClips || []).indexOf(clip);
+    $('inspectorClipTag').textContent = `Phủ KF O${ovIdx + 1}`;
+    syncOverlayPlayheadUi();
   } else if (sel.track === 'audio') {
     $('inspectorClipTag').textContent = 'Nhạc (A1)';
     $('insAudioVolume').value = clip.volume;
@@ -3247,6 +3276,26 @@ function doDuplicate() {
     store.selected = { track: 'video', id: copy.id };
     store.emit('timeline');
     showToast('Đã nhân đôi clip');
+  } else if (store.selected.track === 'overlay') {
+    const ovs = store.project.overlayClips || [];
+    const idx = ovs.findIndex((c) => c.id === store.selected.id);
+    if (idx === -1) return;
+    store.pushUndo();
+    const copy = structuredClone(ovs[idx]);
+    copy.id = nextId('ovclip');
+    copy.layerIndex = ovs.length;
+    copy.keyframes = generateOverlayKeyframes(copy, copy.preset || 'reup_chaos', {
+      duration: copy.duration,
+      intervalSec: copy.intervalSec || 2.0,
+      maxRotation: copy.maxRotation ?? 55,
+      opacity: copy.opacity ?? 0.55,
+      scale: copy.scale ?? 0.48,
+      layerIndex: copy.layerIndex
+    });
+    ovs.splice(idx + 1, 0, copy);
+    store.selected = { track: 'overlay', id: copy.id };
+    store.emit('timeline');
+    showToast('◆ Đã nhân đôi lớp phủ (kèm Keyframe lệch pha mới)!', 'success');
   }
 }
 
@@ -3255,6 +3304,8 @@ function doDeleteSelected() {
   store.pushUndo();
   if (store.selected.track === 'video') {
     store.project.videoClips = store.project.videoClips.filter((c) => c.id !== store.selected.id);
+  } else if (store.selected.track === 'overlay') {
+    store.project.overlayClips = (store.project.overlayClips || []).filter((c) => c.id !== store.selected.id);
   } else if (store.selected.track === 'text') {
     store.project.textClips = store.project.textClips.filter((c) => c.id !== store.selected.id);
   } else if (store.selected.track === 'audio') {
@@ -5905,10 +5956,15 @@ function bindPreviewTextDrag() {
     return { x: nx, snapped: false };
   };
 
-  // Visual cursor cue on hover over ANY draggable element (Title, Part, Watermark, Subtitles, Video Box)
+  // Visual cursor cue on hover over ANY draggable element (Overlay handles, Title, Part, Watermark, Subtitles, Video Box)
   cvs.addEventListener('pointermove', (e) => {
     if (drag) return;
     const pt = canvasPoint(e);
+    const ovHit = engine.hitTestOverlayAt?.(pt.x, pt.y);
+    if (ovHit) {
+      cvs.style.cursor = ovHit.mode === 'rotate' ? 'crosshair' : ovHit.mode === 'scale' ? 'nwse-resize' : 'grab';
+      return;
+    }
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
     cvs.style.cursor = hit ? 'grab' : '';
   });
@@ -5919,6 +5975,39 @@ function bindPreviewTextDrag() {
   cvs.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.altKey) return;
     const pt = canvasPoint(e);
+
+    // 1. Interactive CapCut-style Overlay Keyframe drag / scale / rotate
+    const ovHit = engine.hitTestOverlayAt?.(pt.x, pt.y);
+    if (ovHit) {
+      const ov = (store.project.overlayClips || []).find((o) => o.id === ovHit.id);
+      if (ov) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (store.isPlaying) engine.pause();
+        store.pushUndo();
+        store.selected = { track: 'overlay', id: ov.id };
+        const localT = Math.max(0, Math.min(ov.duration || 10, store.currentTime - (ov.start || 0)));
+        const st = evaluateOverlayState(ov, localT);
+        drag = {
+          ov,
+          ovMode: ovHit.mode,
+          localT,
+          offX: ovHit.cx - pt.x,
+          offY: ovHit.cy - pt.y,
+          cx: ovHit.cx,
+          cy: ovHit.cy,
+          startDist: Math.max(10, Math.hypot(pt.x - ovHit.cx, pt.y - ovHit.cy)),
+          origScale: st.scale,
+          startAngle: Math.atan2(pt.y - ovHit.cy, pt.x - ovHit.cx),
+          origRotation: st.rotation
+        };
+        cvs.style.cursor = ovHit.mode === 'rotate' ? 'crosshair' : ovHit.mode === 'scale' ? 'nwse-resize' : 'grabbing';
+        try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        store.emit('select');
+        return;
+      }
+    }
+
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
     if (!hit) return;
 
@@ -5992,6 +6081,52 @@ function bindPreviewTextDrag() {
     const pt = canvasPoint(e);
     const W = Math.max(1, cvs.width);
     const H = Math.max(1, cvs.height);
+
+    if (drag.ov) {
+      const ov = drag.ov;
+      const patch = {};
+      let label = '';
+      let snapped = false;
+      let guideCx = drag.cx;
+      let guideCy = drag.cy;
+
+      if (drag.ovMode === 'move') {
+        const rawNx = Math.max(-0.25, Math.min(1.25, (pt.x + drag.offX) / W));
+        const ny = Math.max(-0.25, Math.min(1.25, (pt.y + drag.offY) / H));
+        const sn = snapCenterX(rawNx, 0.014);
+        snapped = sn.snapped;
+        patch.x = Number(sn.x.toFixed(4));
+        patch.y = Number(ny.toFixed(4));
+        guideCx = patch.x * W;
+        guideCy = patch.y * H;
+        label = `◆ Lớp phủ • X ${Math.round(patch.x * 100)}% • Y ${Math.round(patch.y * 100)}%`;
+      } else if (drag.ovMode === 'scale') {
+        const curDist = Math.max(10, Math.hypot(pt.x - drag.cx, pt.y - drag.cy));
+        const nextScale = Math.max(0.15, Math.min(1.4, drag.origScale * (curDist / drag.startDist)));
+        patch.scale = Number(nextScale.toFixed(3));
+        label = `◆ Kích thước • ${Math.round(patch.scale * 100)}%`;
+      } else if (drag.ovMode === 'rotate') {
+        const curAngle = Math.atan2(pt.y - drag.cy, pt.x - drag.cx);
+        let deg = Math.round(drag.origRotation + ((curAngle - drag.startAngle) * 180) / Math.PI);
+        while (deg > 180) deg -= 360;
+        while (deg < -180) deg += 360;
+        if (Math.abs(deg) <= 3) deg = 0;
+        patch.rotation = deg;
+        label = `◆ Xoay • ${deg}°`;
+      }
+
+      applyOverlayTransformPatch(ov, patch, { emit: false });
+      engine.activeDragGuide = {
+        snapCenterX: snapped,
+        cx: guideCx,
+        cy: guideCy,
+        box: null,
+        label
+      };
+      engine.renderCurrentFrame();
+      syncOverlayPlayheadUi();
+      return;
+    }
 
     if (drag.tpl && drag.kind === 'videoBox') {
       const dx = pt.x - drag.startX;
@@ -6126,9 +6261,14 @@ function bindPreviewTextDrag() {
   const finish = () => {
     if (!drag) return;
     const wasTpl = Boolean(drag.tpl);
+    const wasOv = Boolean(drag.ov);
     drag = null;
     cvs.style.cursor = '';
     engine.activeDragGuide = null;
+    if (wasOv) {
+      store.emit('timeline');
+      return;
+    }
     if (wasTpl) {
       renderTemplateControls();
       schedulePersistActiveForm();
@@ -6650,10 +6790,470 @@ function bindVoiceFxControls() {
   renderVoiceFxControls();
 }
 
+// ---------------- OVERLAY KEYFRAME CONTROLS (CAPCUT-STYLE) ----------------
+function getSelectedOverlayClip() {
+  const ovs = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
+  if (store.selected?.track === 'overlay') {
+    const found = ovs.find((o) => o.id === store.selected.id);
+    if (found) return found;
+  }
+  return ovs[0] || null;
+}
+
+function getOverlayAutoOptions() {
+  return {
+    preset: $('ovAutoPreset')?.value || 'reup_chaos',
+    intervalSec: Number($('ovAutoInterval')?.value) || 2.0,
+    maxRotation: Number($('ovAutoMaxRot')?.value) ?? 55,
+    scale: (Number($('ovAutoScale')?.value) || 48) / 100,
+    opacity: (Number($('ovAutoOpacity')?.value) || 55) / 100
+  };
+}
+
+function applyOverlayTransformPatch(ov, patch, { emit = true, forceKeyframe = false } = {}) {
+  if (!ov) return;
+  const localT = Math.max(0, Math.min(Number(ov.duration) || 10, store.currentTime - (Number(ov.start) || 0)));
+  const useKf = forceKeyframe || ov.autoKeyframe !== false || (Array.isArray(ov.keyframes) && ov.keyframes.length > 0);
+  if (useKf) {
+    upsertOverlayKeyframe(ov, localT, patch);
+  } else {
+    if (patch.x !== undefined) ov.x = Number(patch.x);
+    if (patch.y !== undefined) ov.y = Number(patch.y);
+    if (patch.scale !== undefined) ov.scale = Number(patch.scale);
+    if (patch.rotation !== undefined) ov.rotation = Number(patch.rotation);
+    if (patch.opacity !== undefined) ov.opacity = Number(patch.opacity);
+  }
+  if (patch.opacity !== undefined) {
+    ov.opacity = Number(patch.opacity);
+  }
+  if (emit) {
+    engine.renderCurrentFrame();
+    timeline.render();
+    syncOverlayPlayheadUi();
+  }
+}
+
+function syncOverlayPlayheadUi() {
+  const ov = getSelectedOverlayClip();
+  const editor = $('ovKeyframeEditor');
+  if (!ov) {
+    editor?.classList.add('hidden');
+    return;
+  }
+  editor?.classList.remove('hidden');
+
+  const ovs = store.project.overlayClips || [];
+  const ovIdx = ovs.indexOf(ov);
+  const localT = Math.max(0, Math.min(Number(ov.duration) || 10, store.currentTime - (Number(ov.start) || 0)));
+  const st = evaluateOverlayState(ov, localT);
+  const nearKf = findOverlayKeyframeNear(ov, localT, 0.12);
+  const kfCount = Array.isArray(ov.keyframes) ? ov.keyframes.length : 0;
+
+  if ($('ovSelectedTitle')) $('ovSelectedTitle').textContent = `O${ovIdx + 1} · ${ov.name}`;
+  if ($('ovKfStatusPill')) $('ovKfStatusPill').textContent = `◆ ${kfCount} KF`;
+
+  const xPct = Number((st.x * 100).toFixed(1));
+  const yPct = Number((st.y * 100).toFixed(1));
+  const scalePct = Math.round(st.scale * 100);
+  const rotDeg = Math.round(st.rotation);
+  const opPct = Math.round(st.opacity * 100);
+
+  if ($('ovPosX')) $('ovPosX').value = String(xPct);
+  if ($('ovPosY')) $('ovPosY').value = String(yPct);
+  if ($('valOvPosX')) $('valOvPosX').textContent = `${Math.round(xPct)}%`;
+  if ($('valOvPosY')) $('valOvPosY').textContent = `${Math.round(yPct)}%`;
+  if ($('ovScale')) $('ovScale').value = String(scalePct);
+  if ($('valOvScale')) $('valOvScale').textContent = `${scalePct}%`;
+  if ($('ovRotation')) $('ovRotation').value = String(rotDeg);
+  if ($('valOvRotation')) $('valOvRotation').textContent = `${rotDeg}°`;
+  if ($('ovOpacity')) $('ovOpacity').value = String(opPct);
+  if ($('valOvOpacity')) $('valOvOpacity').textContent = `${opPct}%`;
+  if ($('ovSpeed')) $('ovSpeed').value = String(ov.speed || 1);
+  if ($('valOvSpeed')) $('valOvSpeed').textContent = `${(ov.speed || 1).toFixed(2)}x`;
+  if ($('ovLoop')) $('ovLoop').checked = ov.loop !== false;
+  if ($('ovFitVideo')) $('ovFitVideo').checked = ov.fitToVideo !== false;
+  if ($('ovAutoKfToggle')) $('ovAutoKfToggle').checked = ov.autoKeyframe !== false;
+
+  // Sync Right Inspector sliders too
+  if ($('insOvX')) $('insOvX').value = String(xPct);
+  if ($('insOvY')) $('insOvY').value = String(yPct);
+  if ($('valInsOvX')) $('valInsOvX').textContent = `${Math.round(xPct)}%`;
+  if ($('valInsOvY')) $('valInsOvY').textContent = `${Math.round(yPct)}%`;
+  if ($('insOvScale')) $('insOvScale').value = String(scalePct);
+  if ($('valInsOvScale')) $('valInsOvScale').textContent = `${scalePct}%`;
+  if ($('insOvRot')) $('insOvRot').value = String(rotDeg);
+  if ($('valInsOvRot')) $('valInsOvRot').textContent = `${rotDeg}°`;
+  if ($('insOvOpacity')) $('insOvOpacity').value = String(opPct);
+  if ($('valInsOvOpacity')) $('valInsOvOpacity').textContent = `${opPct}%`;
+
+  const toggleBtn = $('btnOvToggleKf');
+  const insToggleBtn = $('btnInsOvToggleKf');
+  for (const btn of [toggleBtn, insToggleBtn]) {
+    if (!btn) continue;
+    btn.classList.toggle('on-kf', Boolean(nearKf));
+    btn.textContent = nearKf ? `◆ Đang ở KF (${nearKf.time.toFixed(1)}s)` : '◆ Thêm Keyframe';
+  }
+
+  document.querySelectorAll('.ov-op-pill').forEach((p) => {
+    p.classList.toggle('active', Math.abs(Number(p.dataset.ovop) - opPct) <= 2);
+  });
+
+  // Update active state on keyframe chips without rebuilding DOM during playback
+  const chipsEl = $('ovKeyframeChips');
+  if (chipsEl) {
+    chipsEl.querySelectorAll('.ov-kf-chip').forEach((chip) => {
+      const kt = Number(chip.dataset.kfTime);
+      chip.classList.toggle('active', Math.abs(kt - localT) <= 0.12);
+    });
+  }
+}
+
+function renderOverlayPanel() {
+  const ovs = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
+  if ($('ovCountBadge')) $('ovCountBadge').textContent = `${ovs.length} lớp`;
+
+  const listEl = $('overlayLayerList');
+  if (listEl) {
+    if (ovs.length === 0) {
+      listEl.innerHTML = '<div class="ov-layer-empty">Chưa có lớp phủ nào. Bấm <b>➕ Thêm Lớp phủ</b> hoặc kéo thả 1–3 video/ảnh vào ô trên — tool sẽ tự tạo Keyframe bay, xoay, zoom y hệt CapCut!</div>';
+    } else {
+      const selOv = getSelectedOverlayClip();
+      listEl.innerHTML = '';
+      ovs.forEach((ov, idx) => {
+        const media = store.getMediaById(ov.mediaId);
+        const isSel = selOv && selOv.id === ov.id;
+        const kfCount = Array.isArray(ov.keyframes) ? ov.keyframes.length : 0;
+        const row = document.createElement('div');
+        row.className = `ov-layer-item${isSel ? ' selected' : ''}${ov.enabled === false ? ' disabled' : ''}`;
+        row.innerHTML = `
+          <div class="ov-layer-thumb" ${media?.thumbnail ? `style="background-image:url('${media.thumbnail}')"` : ''}>${media?.thumbnail ? '' : '◆'}</div>
+          <div class="ov-layer-meta">
+            <span class="ov-layer-name" title="${escapeHtml(ov.name)}">O${idx + 1} · ${escapeHtml(ov.name)}</span>
+            <span class="ov-layer-sub">◆ ${kfCount} KF • Mờ ${Math.round((ov.opacity ?? 0.55) * 100)}% • ${ov.duration.toFixed(1)}s</span>
+          </div>
+          <div class="ov-layer-actions">
+            <button type="button" class="bgm-icon-btn ov-act-eye" title="Ẩn / Hiện lớp phủ này">${ov.enabled === false ? '🚫' : '👁'}</button>
+            <button type="button" class="bgm-icon-btn ov-act-dup" title="Nhân đôi lớp phủ (Keyframe lệch pha)">⧉</button>
+            <button type="button" class="bgm-icon-btn danger ov-act-del" title="Xóa lớp phủ này">✕</button>
+          </div>
+        `;
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('button')) return;
+          store.selected = { track: 'overlay', id: ov.id };
+          store.emit('select');
+        });
+        row.querySelector('.ov-act-eye').addEventListener('click', () => {
+          store.pushUndo();
+          ov.enabled = ov.enabled === false;
+          store.emit('timeline');
+        });
+        row.querySelector('.ov-act-dup').addEventListener('click', () => {
+          store.selected = { track: 'overlay', id: ov.id };
+          doDuplicate();
+        });
+        row.querySelector('.ov-act-del').addEventListener('click', () => {
+          store.pushUndo();
+          store.project.overlayClips = ovs.filter((o) => o.id !== ov.id);
+          store.ensureValidSelection();
+          store.emit('timeline');
+          showToast(`Đã xóa lớp phủ O${idx + 1}`);
+        });
+        listEl.appendChild(row);
+      });
+    }
+  }
+
+  const selOv = getSelectedOverlayClip();
+  const chipsEl = $('ovKeyframeChips');
+  if (chipsEl) {
+    chipsEl.innerHTML = '';
+    if (selOv && Array.isArray(selOv.keyframes) && selOv.keyframes.length > 0) {
+      const localT = Math.max(0, store.currentTime - (selOv.start || 0));
+      for (const kf of selOv.keyframes) {
+        const chip = document.createElement('span');
+        chip.className = `ov-kf-chip${Math.abs(kf.time - localT) <= 0.12 ? ' active' : ''}`;
+        chip.dataset.kfTime = String(kf.time);
+        chip.title = `X:${Math.round(kf.x * 100)}% Y:${Math.round(kf.y * 100)}% • Scale:${Math.round(kf.scale * 100)}% • Xoay:${Math.round(kf.rotation)}° • Mờ:${Math.round(kf.opacity * 100)}%`;
+        chip.innerHTML = `◆ ${kf.time.toFixed(1)}s <span class="ov-kf-chip-del" title="Xóa Keyframe này">×</span>`;
+        chip.addEventListener('click', (e) => {
+          if (e.target.closest('.ov-kf-chip-del')) {
+            store.pushUndo();
+            removeOverlayKeyframe(selOv, kf.id);
+            store.emit('timeline');
+            return;
+          }
+          if (store.isPlaying) engine.pause();
+          store.selected = { track: 'overlay', id: selOv.id };
+          engine.seek((selOv.start || 0) + kf.time);
+          store.emit('select');
+        });
+        chipsEl.appendChild(chip);
+      }
+    } else if (selOv) {
+      chipsEl.innerHTML = '<span class="tpl-hint">Chưa có Keyframe — bấm <b>◆ Thêm Keyframe</b> hoặc <b>🎲 Random KF</b>.</span>';
+    }
+  }
+
+  syncOverlayPlayheadUi();
+}
+
+function bindOverlayControls() {
+  const dropZone = $('overlayDropZone');
+  const fileInput = $('overlayFileInput');
+
+  const handleOverlayImport = async (fileList) => {
+    try {
+      const opts = getOverlayAutoOptions();
+      const added = await importOverlayFiles(fileList, opts);
+      if (added.length) {
+        showToast(`◆ Đã thêm ${added.length} lớp phủ kèm Keyframe tự động!`, 'success');
+      }
+    } catch (err) {
+      showToast(err.message || 'Không thể nạp file lớp phủ.', 'error');
+    }
+  };
+
+  $('btnPickOverlays')?.addEventListener('click', () => fileInput?.click());
+  fileInput?.addEventListener('change', (e) => {
+    if (e.target.files?.length) handleOverlayImport(e.target.files);
+    e.target.value = '';
+  });
+
+  if (dropZone) {
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.add('dragover');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) handleOverlayImport(e.dataTransfer.files);
+    });
+  }
+
+  $('btnClearOverlays')?.addEventListener('click', () => {
+    if (!(store.project.overlayClips || []).length) return showToast('Chưa có lớp phủ nào để xóa.');
+    store.pushUndo();
+    store.project.overlayClips = [];
+    store.ensureValidSelection();
+    store.emit('timeline');
+    showToast('Đã xóa toàn bộ lớp phủ Keyframe.');
+  });
+
+  // Live auto-generator slider value labels
+  $('ovAutoInterval')?.addEventListener('input', (e) => {
+    if ($('valOvAutoInterval')) $('valOvAutoInterval').textContent = `${Number(e.target.value).toFixed(1)}s`;
+  });
+  $('ovAutoMaxRot')?.addEventListener('input', (e) => {
+    if ($('valOvAutoMaxRot')) $('valOvAutoMaxRot').textContent = `${Math.round(Number(e.target.value))}°`;
+  });
+  $('ovAutoScale')?.addEventListener('input', (e) => {
+    if ($('valOvAutoScale')) $('valOvAutoScale').textContent = `${Math.round(Number(e.target.value))}%`;
+  });
+  $('ovAutoOpacity')?.addEventListener('input', (e) => {
+    if ($('valOvAutoOpacity')) $('valOvAutoOpacity').textContent = `${Math.round(Number(e.target.value))}%`;
+  });
+
+  const regenClipKeyframes = (ov, idx) => {
+    const opts = getOverlayAutoOptions();
+    ov.preset = opts.preset;
+    ov.intervalSec = opts.intervalSec;
+    ov.maxRotation = opts.maxRotation;
+    ov.scale = opts.scale;
+    ov.opacity = opts.opacity;
+    ov.layerIndex = idx;
+    ov.keyframes = generateOverlayKeyframes(ov, opts.preset, {
+      duration: ov.duration,
+      intervalSec: opts.intervalSec,
+      maxRotation: opts.maxRotation,
+      opacity: opts.opacity,
+      scale: opts.scale,
+      layerIndex: idx
+    });
+  };
+
+  $('btnOvRegenOne')?.addEventListener('click', () => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return showToast('Hãy thêm ít nhất 1 lớp phủ trước.', 'error');
+    store.pushUndo();
+    const idx = (store.project.overlayClips || []).indexOf(ov);
+    regenClipKeyframes(ov, Math.max(0, idx));
+    store.selected = { track: 'overlay', id: ov.id };
+    store.emit('timeline');
+    showToast(`🎲 Đã tạo lại ${ov.keyframes.length} Keyframe cho lớp O${idx + 1}!`, 'success');
+  });
+
+  $('btnOvRegenAll')?.addEventListener('click', () => {
+    const ovs = store.project.overlayClips || [];
+    if (!ovs.length) return showToast('Hãy thêm ít nhất 1 lớp phủ trước.', 'error');
+    store.pushUndo();
+    ovs.forEach((ov, idx) => regenClipKeyframes(ov, idx));
+    store.emit('timeline');
+    showToast(`🎲 Đã random lại Keyframe cho toàn bộ ${ovs.length} lớp phủ!`, 'success');
+  });
+
+  const jumpRelativeKf = (dir) => {
+    const ov = getSelectedOverlayClip();
+    if (!ov || !Array.isArray(ov.keyframes) || !ov.keyframes.length) return;
+    if (store.isPlaying) engine.pause();
+    const localT = store.currentTime - (ov.start || 0);
+    let target = null;
+    if (dir < 0) {
+      for (let i = ov.keyframes.length - 1; i >= 0; i -= 1) {
+        if (ov.keyframes[i].time < localT - 0.08) { target = ov.keyframes[i]; break; }
+      }
+      if (!target) target = ov.keyframes[0];
+    } else {
+      for (let i = 0; i < ov.keyframes.length; i += 1) {
+        if (ov.keyframes[i].time > localT + 0.08) { target = ov.keyframes[i]; break; }
+      }
+      if (!target) target = ov.keyframes[ov.keyframes.length - 1];
+    }
+    if (target) {
+      store.selected = { track: 'overlay', id: ov.id };
+      engine.seek((ov.start || 0) + target.time);
+      store.emit('select');
+    }
+  };
+
+  const addOrUpdateKfAtPlayhead = () => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    store.pushUndo();
+    const localT = Math.max(0, Math.min(Number(ov.duration) || 10, store.currentTime - (ov.start || 0)));
+    const st = evaluateOverlayState(ov, localT);
+    upsertOverlayKeyframe(ov, localT, st);
+    store.selected = { track: 'overlay', id: ov.id };
+    store.emit('timeline');
+    showToast(`◆ Đã ghi Keyframe tại ${localT.toFixed(2)}s`, 'success');
+  };
+
+  const deleteKfAtPlayhead = () => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    const localT = Math.max(0, store.currentTime - (ov.start || 0));
+    store.pushUndo();
+    if (removeOverlayKeyframe(ov, localT)) {
+      store.emit('timeline');
+      showToast('Đã xóa Keyframe tại vị trí kim thời gian.');
+    } else {
+      showToast('Kim thời gian không nằm trên Keyframe nào.', 'error');
+    }
+  };
+
+  for (const id of ['btnOvPrevKf', 'btnInsOvPrevKf']) $(id)?.addEventListener('click', () => jumpRelativeKf(-1));
+  for (const id of ['btnOvNextKf', 'btnInsOvNextKf']) $(id)?.addEventListener('click', () => jumpRelativeKf(1));
+  for (const id of ['btnOvToggleKf', 'btnInsOvToggleKf']) $(id)?.addEventListener('click', addOrUpdateKfAtPlayhead);
+  for (const id of ['btnOvDelKf', 'btnInsOvDelKf']) $(id)?.addEventListener('click', deleteKfAtPlayhead);
+
+  $('btnInsOvRandomKf')?.addEventListener('click', () => $('btnOvRegenOne')?.click());
+  $('btnInsOvOpenTab')?.addEventListener('click', () => document.querySelector('.nav-tab[data-tab="overlay"]')?.click());
+
+  $('btnOvClearKfs')?.addEventListener('click', () => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    store.pushUndo();
+    const localT = Math.max(0, store.currentTime - (ov.start || 0));
+    const st = evaluateOverlayState(ov, localT);
+    ov.x = st.x; ov.y = st.y; ov.scale = st.scale; ov.rotation = st.rotation; ov.opacity = st.opacity;
+    ov.keyframes = [];
+    ov.preset = 'manual';
+    store.emit('timeline');
+    showToast('Đã xóa hết Keyframe của lớp phủ này.');
+  });
+
+  $('ovAutoKfToggle')?.addEventListener('change', (e) => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    ov.autoKeyframe = e.target.checked;
+  });
+
+  const bindTransformSlider = (ids, toPatch) => {
+    for (const id of ids) {
+      const el = $(id);
+      if (!el) continue;
+      el.addEventListener('pointerdown', () => {
+        if (getSelectedOverlayClip()) store.pushUndo();
+      });
+      el.addEventListener('input', (e) => {
+        const ov = getSelectedOverlayClip();
+        if (!ov) return;
+        applyOverlayTransformPatch(ov, toPatch(Number(e.target.value)), { emit: true });
+      });
+      el.addEventListener('change', () => store.emit('timeline'));
+    }
+  };
+
+  bindTransformSlider(['ovPosX', 'insOvX'], (v) => ({ x: v / 100 }));
+  bindTransformSlider(['ovPosY', 'insOvY'], (v) => ({ y: v / 100 }));
+  bindTransformSlider(['ovScale', 'insOvScale'], (v) => ({ scale: v / 100 }));
+  bindTransformSlider(['ovRotation', 'insOvRot'], (v) => ({ rotation: v }));
+
+  // Opacity applies to ALL keyframes of this overlay when adjusted via quick pills (or current keyframe via slider? Apply uniformly across clip for predictable CapCut "Độ mờ" UX!)
+  const applyOpacityToOverlay = (pct) => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    const op = Math.max(0.01, Math.min(1, pct / 100));
+    ov.opacity = Number(op.toFixed(3));
+    if (Array.isArray(ov.keyframes)) {
+      for (const kf of ov.keyframes) kf.opacity = ov.opacity;
+    }
+    engine.renderCurrentFrame();
+    timeline.render();
+    syncOverlayPlayheadUi();
+  };
+
+  for (const id of ['ovOpacity', 'insOvOpacity']) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener('pointerdown', () => { if (getSelectedOverlayClip()) store.pushUndo(); });
+    el.addEventListener('input', (e) => applyOpacityToOverlay(Number(e.target.value)));
+    el.addEventListener('change', () => store.emit('timeline'));
+  }
+
+  document.querySelectorAll('.ov-op-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!getSelectedOverlayClip()) return;
+      store.pushUndo();
+      applyOpacityToOverlay(Number(btn.dataset.ovop));
+      store.emit('timeline');
+    });
+  });
+
+  $('ovSpeed')?.addEventListener('input', (e) => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    ov.speed = Math.max(0.25, Math.min(3, Number(e.target.value) || 1));
+    if ($('valOvSpeed')) $('valOvSpeed').textContent = `${ov.speed.toFixed(2)}x`;
+    engine.syncElementsAtTime(store.currentTime, store.isPlaying);
+  });
+  $('ovSpeed')?.addEventListener('change', () => store.emit('timeline'));
+
+  $('ovLoop')?.addEventListener('change', (e) => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    store.pushUndo();
+    ov.loop = e.target.checked;
+    store.emit('timeline');
+  });
+
+  $('ovFitVideo')?.addEventListener('change', (e) => {
+    const ov = getSelectedOverlayClip();
+    if (!ov) return;
+    store.pushUndo();
+    ov.fitToVideo = e.target.checked;
+    store.emit('timeline');
+  });
+}
+
 // Boot
 initPresetGrids();
 bindPreviewControls();
 bindPreviewTextDrag();
+bindOverlayControls();
 bindMultiPartAiCutter();
 bindBgmControls();
 bindVideoInspector();

@@ -494,6 +494,9 @@ export class VideoExporter {
     // 1. Verify which timeline media files are ACTUALLY present on server (never trust stale client set!)
     const neededMediaIds = new Set();
     for (const v of store.project.videoClips) neededMediaIds.add(v.mediaId);
+    for (const ov of (store.project.overlayClips || [])) {
+      if (ov && ov.enabled !== false && ov.mediaId) neededMediaIds.add(ov.mediaId);
+    }
     for (const a of store.project.audioClips) neededMediaIds.add(a.mediaId);
 
     let serverPresent = new Set();
@@ -702,6 +705,21 @@ export class VideoExporter {
           addReq(prev.clip, prevSrcTime);
         }
       }
+
+      // Schedule active keyframe overlay video frames too
+      for (const ov of (store.project.overlayClips || [])) {
+        if (!ov || ov.enabled === false) continue;
+        const ovS = Number(ov.start) || 0;
+        const ovD = Math.max(0.1, Number(ov.duration) || 1);
+        if (t < ovS || t >= ovS + ovD) continue;
+        const ovMedia = store.getMediaById(ov.mediaId);
+        if (!ovMedia || ovMedia.kind !== 'video') continue;
+        const ovSpd = clamp(Number(ov.speed) || 1, 0.25, 3);
+        const rawDur = Math.max(0.1, Number(ovMedia.duration) || 10);
+        const rawPos = (Number(ov.trimStart) || 0) + (t - ovS) * ovSpd;
+        const ovSrcT = ov.loop !== false ? (rawPos % rawDur) : clamp(rawPos, 0, Math.max(0.05, rawDur - 0.04));
+        addReq(ov, ovSrcT);
+      }
     }
 
     // 3. Initialize sequential GPU decoders (VideoSampleSink) per video clip
@@ -712,7 +730,9 @@ export class VideoExporter {
       const mediaTrackCache = new Map(); // mediaId -> { sink, firstTs, maxTs } | null
 
       for (const [clipId, reqs] of clipFrameReqs.entries()) {
-        const clipObj = store.project.videoClips.find((c) => c.id === clipId);
+        const clipObj =
+          store.project.videoClips.find((c) => c.id === clipId) ||
+          (store.project.overlayClips || []).find((o) => o.id === clipId);
         const media = clipObj ? store.getMediaById(clipObj.mediaId) : null;
         if (!media) continue;
 
@@ -741,7 +761,7 @@ export class VideoExporter {
           const iter = trackInfo.sink.samplesAtTimestamps(timestamps);
           clipDecoders.set(clipId, { mode: 'sink', iter, lastSample: null, reqs, cursor: 0 });
         } else {
-          const entry = this.engine.mediaElements.get(clipId);
+          const entry = this.engine.mediaElements.get(clipId) || this.engine.overlayElements.get(clipId);
           clipDecoders.set(clipId, { mode: 'video', videoEl: entry?.el || null, reqs, cursor: 0 });
         }
       }

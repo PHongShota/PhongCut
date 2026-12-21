@@ -39,6 +39,7 @@
       <aside class="left-panel">
         <nav class="nav-rail">
           <button class="nav-tab active" data-tab="media"><span>▣</span><span>Media</span></button>
+          <button class="nav-tab" data-tab="overlay"><span>◆</span><span>Phủ KF</span></button>
           <button class="nav-tab" data-tab="template"><span>4:3</span><span>Tiêu đề</span></button>
           <button class="nav-tab" data-tab="subtitles"><span>CC</span><span>Phụ đề</span></button>
           <button class="nav-tab" data-tab="ai"><span>✦</span><span>AI Edit</span></button>
@@ -97,6 +98,137 @@
             </div>
             <div id="mediaGrid" class="media-grid"></div>
             <input id="fileInput" type="file" accept="video/*,image/*,audio/*" multiple hidden>
+          </section>
+
+          <section id="pane-overlay" class="tab-pane">
+            <div class="pane-header">
+              <h3>◆ Lớp phủ Keyframe (Kiểu CapCut)</h3>
+              <p class="pane-sub">Thêm 1–3 video/ảnh lớp phủ tự bay, xoay, zoom theo Keyframe — xuất GPU chuẩn xác</p>
+            </div>
+            <div class="preset-section ov-panel-body">
+              <div id="overlayDropZone" class="drop-zone ov-drop-zone">
+                <strong>Kéo thả 1 hoặc nhiều video/ảnh lớp phủ</strong>
+                <span>MP4, MOV, WEBM, PNG, JPG • Tự lặp &amp; tự tạo Keyframe ngay</span>
+                <div class="drop-actions">
+                  <button type="button" id="btnPickOverlays" class="btn-primary">➕ Thêm Lớp phủ</button>
+                  <button type="button" id="btnClearOverlays" class="btn-secondary">🗑 Xóa hết</button>
+                </div>
+                <input id="overlayFileInput" type="file" accept="video/*,image/*,.mp4,.mov,.webm,.mkv,.png,.jpg,.jpeg,.webp" multiple hidden>
+              </div>
+
+              <div class="ov-auto-card">
+                <div class="field-row">
+                  <strong style="font-size:12px">⚡ Tự tạo Keyframe hàng loạt</strong>
+                  <span id="ovCountBadge" class="ov-count-badge">0 lớp</span>
+                </div>
+                <div class="field-group" style="margin:0">
+                  <label>Kiểu chuyển động Keyframe</label>
+                  <select id="ovAutoPreset" class="dark-select">
+                    <option value="reup_chaos" selected>🔥 Lách mạnh (Bay + Xoay + Zoom giống mẫu)</option>
+                    <option value="pip_slide">↔ Trôi cạnh + Zoom nhẹ</option>
+                    <option value="orbit_spin">🔄 Xoay lắc nhịp quanh khung</option>
+                    <option value="corner_jump">📐 Đảo 4 góc + Lật góc</option>
+                    <option value="subtle_drift">💨 Trôi nhẹ ẩn nền (Độ mờ thấp)</option>
+                  </select>
+                </div>
+                <div class="sub-pos-grid">
+                  <label>Nhịp KF: <b id="valOvAutoInterval">2.0s</b>
+                    <input id="ovAutoInterval" type="range" min="0.8" max="5" step="0.2" value="2.0">
+                  </label>
+                  <label>Góc xoay max: <b id="valOvAutoMaxRot">55°</b>
+                    <input id="ovAutoMaxRot" type="range" min="0" max="180" step="5" value="55">
+                  </label>
+                </div>
+                <div class="sub-pos-grid">
+                  <label>Cỡ cơ bản: <b id="valOvAutoScale">48%</b>
+                    <input id="ovAutoScale" type="range" min="20" max="95" step="2" value="48">
+                  </label>
+                  <label>Độ mờ mặc định: <b id="valOvAutoOpacity">55%</b>
+                    <input id="ovAutoOpacity" type="range" min="1" max="100" step="1" value="55">
+                  </label>
+                </div>
+                <div class="row-buttons">
+                  <button type="button" id="btnOvRegenOne" class="btn-primary">🎲 Random KF lớp chọn</button>
+                  <button type="button" id="btnOvRegenAll" class="btn-secondary">🎲 Random tất cả</button>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-row">
+                  <label>📚 Danh sách Lớp phủ (O1, O2, O3...)</label>
+                  <span class="tpl-hint">Bấm để chọn &amp; kéo trực tiếp trên màn hình</span>
+                </div>
+                <div id="overlayLayerList" class="ov-layer-list"></div>
+              </div>
+
+              <div id="ovKeyframeEditor" class="ov-kf-editor hidden">
+                <div class="ov-kf-topbar">
+                  <strong id="ovSelectedTitle" class="ov-sel-title">Lớp phủ #1</strong>
+                  <span id="ovKfStatusPill" class="ov-kf-pill">◆ 0 KF</span>
+                </div>
+                <div class="ov-kf-nav">
+                  <button type="button" id="btnOvPrevKf" class="ov-kf-btn" title="Nhảy về Keyframe trước">◀</button>
+                  <button type="button" id="btnOvToggleKf" class="ov-kf-btn primary" title="Thêm hoặc cập nhật Keyframe tại giây hiện tại">◆ Thêm Keyframe</button>
+                  <button type="button" id="btnOvNextKf" class="ov-kf-btn" title="Nhảy tới Keyframe tiếp theo">▶</button>
+                  <button type="button" id="btnOvDelKf" class="ov-kf-btn danger" title="Xóa Keyframe tại vị trí kim thời gian">✕</button>
+                </div>
+                <label class="checkbox-row" style="font-size:11.5px">
+                  <input id="ovAutoKfToggle" type="checkbox" checked> Tự động ghi ◆ Keyframe khi kéo khung hoặc kéo thanh trượt
+                </label>
+
+                <div class="sub-pos-grid">
+                  <label>Vị trí X: <b id="valOvPosX">50%</b>
+                    <input id="ovPosX" type="range" min="-20" max="120" step="0.5" value="50">
+                  </label>
+                  <label>Vị trí Y: <b id="valOvPosY">50%</b>
+                    <input id="ovPosY" type="range" min="-20" max="120" step="0.5" value="50">
+                  </label>
+                </div>
+
+                <div class="field-group" style="margin:0">
+                  <div class="field-row"><label>Kích thước (Scale)</label><span id="valOvScale">48%</span></div>
+                  <input id="ovScale" type="range" min="15" max="140" step="1" value="48">
+                </div>
+
+                <div class="field-group" style="margin:0">
+                  <div class="field-row"><label>Góc xoay (Rotation)</label><span id="valOvRotation">0°</span></div>
+                  <input id="ovRotation" type="range" min="-180" max="180" step="1" value="0">
+                </div>
+
+                <div class="field-group" style="margin:0">
+                  <div class="field-row">
+                    <label>Độ mờ (Opacity)</label>
+                    <div class="bgm-vol-pills">
+                      <button type="button" class="ov-op-pill" data-ovop="5">5%</button>
+                      <button type="button" class="ov-op-pill" data-ovop="15">15%</button>
+                      <button type="button" class="ov-op-pill" data-ovop="35">35%</button>
+                      <button type="button" class="ov-op-pill" data-ovop="55">55%</button>
+                      <button type="button" class="ov-op-pill" data-ovop="100">100%</button>
+                      <span id="valOvOpacity">55%</span>
+                    </div>
+                  </div>
+                  <input id="ovOpacity" type="range" min="1" max="100" step="1" value="55">
+                </div>
+
+                <div class="field-group" style="margin:0">
+                  <div class="field-row"><label>Tốc độ clip phủ</label><span id="valOvSpeed">1.00x</span></div>
+                  <input id="ovSpeed" type="range" min="0.5" max="2.5" step="0.05" value="1">
+                </div>
+
+                <div class="ov-check-row">
+                  <label class="checkbox-row"><input id="ovLoop" type="checkbox" checked> Tự lặp clip</label>
+                  <label class="checkbox-row"><input id="ovFitVideo" type="checkbox" checked> Phủ hết video</label>
+                </div>
+
+                <div class="field-group" style="margin:0">
+                  <div class="field-row">
+                    <label>Các mốc ◆ Keyframe (Bấm để nhảy tới)</label>
+                    <button type="button" id="btnOvClearKfs" class="part-link-btn" title="Xóa hết Keyframe, giữ lớp phủ đứng yên">Xóa hết KF</button>
+                  </div>
+                  <div id="ovKeyframeChips" class="ov-kf-chips"></div>
+                </div>
+              </div>
+            </div>
           </section>
 
           <section id="pane-template" class="tab-pane">
@@ -696,6 +828,26 @@
               </div>
             </div>
 
+            <div id="inspectorOverlay" class="hidden">
+              <div class="ov-ins-box">
+                <div class="ov-kf-nav">
+                  <button type="button" id="btnInsOvPrevKf" class="ov-kf-btn" title="Keyframe trước">◀</button>
+                  <button type="button" id="btnInsOvToggleKf" class="ov-kf-btn primary" title="Thêm / cập nhật Keyframe tại kim thời gian">◆ Ghi KF</button>
+                  <button type="button" id="btnInsOvNextKf" class="ov-kf-btn" title="Keyframe sau">▶</button>
+                  <button type="button" id="btnInsOvDelKf" class="ov-kf-btn danger" title="Xóa Keyframe tại đây">✕</button>
+                </div>
+                <div class="field-group"><div class="field-row"><label>Vị trí X</label><span id="valInsOvX">50%</span></div><input id="insOvX" type="range" min="-20" max="120" step="0.5" value="50"></div>
+                <div class="field-group"><div class="field-row"><label>Vị trí Y</label><span id="valInsOvY">50%</span></div><input id="insOvY" type="range" min="-20" max="120" step="0.5" value="50"></div>
+                <div class="field-group"><div class="field-row"><label>Kích thước</label><span id="valInsOvScale">48%</span></div><input id="insOvScale" type="range" min="15" max="140" step="1" value="48"></div>
+                <div class="field-group"><div class="field-row"><label>Góc xoay</label><span id="valInsOvRot">0°</span></div><input id="insOvRot" type="range" min="-180" max="180" step="1" value="0"></div>
+                <div class="field-group"><div class="field-row"><label>Độ mờ (Opacity)</label><span id="valInsOvOpacity">55%</span></div><input id="insOvOpacity" type="range" min="1" max="100" step="1" value="55"></div>
+                <div class="row-buttons">
+                  <button type="button" id="btnInsOvRandomKf" class="btn-primary">🎲 Random KF</button>
+                  <button type="button" id="btnInsOvOpenTab" class="btn-secondary">Mở bảng Phủ KF</button>
+                </div>
+              </div>
+            </div>
+
             <div id="inspectorAudio" class="hidden">
               <div class="field-group"><div class="field-row"><label>Âm lượng clip âm thanh</label><span id="valAudioVol"></span></div><input id="insAudioVolume" type="range" min="0" max="2" step=".05"></div>
               <div class="trim-inputs"><label>Bắt đầu<input id="insAudioStart" class="dark-input" type="number"></label><label>Thời lượng<input id="insAudioDur" class="dark-input" type="number"></label></div>
@@ -725,8 +877,8 @@
         </div>
       </div>
       <div class="timeline-body">
-        <div class="track-headers"><div class="ruler-corner">TIME</div><div class="track-header main-track"><span>V1</span> Video</div><div class="track-header"><span>T1</span> Chữ</div><div class="track-header"><span>A1</span> Audio</div></div>
-        <div class="timeline-scroll"><div id="timelineCanvas" class="timeline-canvas"><div id="timeRuler" class="time-ruler"></div><div id="trackVideo" class="track-lane main-track"></div><div id="trackText" class="track-lane"></div><div id="trackAudio" class="track-lane"></div><div id="playhead" class="playhead"><div class="playhead-head"></div><div class="playhead-line"></div></div></div></div>
+        <div class="track-headers"><div class="ruler-corner">TIME</div><div class="track-header overlay-track"><span>O1</span> Phủ KF</div><div class="track-header main-track"><span>V1</span> Video</div><div class="track-header"><span>T1</span> Chữ</div><div class="track-header"><span>A1</span> Audio</div></div>
+        <div class="timeline-scroll"><div id="timelineCanvas" class="timeline-canvas"><div id="timeRuler" class="time-ruler"></div><div id="trackOverlay" class="track-lane overlay-track"></div><div id="trackVideo" class="track-lane main-track"></div><div id="trackText" class="track-lane"></div><div id="trackAudio" class="track-lane"></div><div id="playhead" class="playhead"><div class="playhead-head"></div><div class="playhead-line"></div></div></div></div>
       </div>
     </section>
   </div>

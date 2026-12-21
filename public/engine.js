@@ -1,4 +1,4 @@
-import { store, ASPECT_RATIOS, COLOR_FILTERS, TITLE_FONTS, STICKER_ASSETS, clamp } from './state.js';
+import { store, ASPECT_RATIOS, COLOR_FILTERS, TITLE_FONTS, STICKER_ASSETS, clamp, evaluateOverlayState } from './state.js';
 
 const BUILTIN_STICKER_SET = new Set(STICKER_ASSETS.map((s) => s.id));
 
@@ -16,7 +16,9 @@ export class VideoEngine {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.mediaElements = new Map(); // clipId -> { el, mediaId, kind }
+    this.overlayElements = new Map(); // overlayClipId -> { el, mediaId, kind }
     this.audioElements = new Map(); // audioClipId -> { el, mediaId }
+    this.overlayHitBoxes = [];
     this.rafId = null;
     this.lastFrameMs = 0;
     this.onTimeUpdate = null;
@@ -815,10 +817,55 @@ export class VideoEngine {
       audio.preload = 'auto';
       this.audioElements.set(aClip.id, { el: audio, mediaId: media.id, kind: 'audio' });
     }
+
+    const overlayClips = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
+    const activeOverlayIds = new Set(overlayClips.map((o) => o.id));
+    for (const [id, entry] of this.overlayElements.entries()) {
+      if (!activeOverlayIds.has(id)) {
+        if (entry.kind === 'video') {
+          entry.el.pause();
+          entry.el.removeAttribute('src');
+          entry.el.load();
+        }
+        this.overlayElements.delete(id);
+      }
+    }
+
+    for (const ov of overlayClips) {
+      const media = store.getMediaById(ov.mediaId);
+      if (!media) continue;
+      const existing = this.overlayElements.get(ov.id);
+      if (existing && existing.mediaId === media.id) continue;
+
+      if (media.kind === 'image') {
+        const img = new Image();
+        img.src = media.url;
+        img.onload = () => { if (!store.isPlaying && !this.isExporting) this.renderCurrentFrame(); };
+        this.overlayElements.set(ov.id, { el: img, mediaId: media.id, kind: 'image' });
+      } else {
+        const video = document.createElement('video');
+        video.src = media.url;
+        video.preload = 'auto';
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.crossOrigin = 'anonymous';
+        video.addEventListener('seeked', () => {
+          if (!store.isPlaying && !this.isExporting) this.renderCurrentFrame();
+        });
+        video.addEventListener('loadeddata', () => {
+          if (!store.isPlaying && !this.isExporting) this.renderCurrentFrame();
+        });
+        this.overlayElements.set(ov.id, { el: video, mediaId: media.id, kind: 'video' });
+      }
+    }
   }
 
   pauseAllMedia() {
     for (const { el, kind } of this.mediaElements.values()) {
+      if (kind === 'video' && !el.paused) el.pause();
+    }
+    for (const { el, kind } of this.overlayElements.values()) {
       if (kind === 'video' && !el.paused) el.pause();
     }
     for (const { el } of this.audioElements.values()) {
@@ -1017,6 +1064,39 @@ export class VideoEngine {
 
     this.syncBeepAudio(t, playing);
     this.syncVoiceFilterChain(playing);
+
+    // Sync animated keyframe overlay video elements (always muted, auto-looped)
+    const overlayClips = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
+    for (const ov of overlayClips) {
+      const entry = this.overlayElements.get(ov.id);
+      if (!entry || entry.kind !== 'video') continue;
+      const video = entry.el;
+      const inRange = ov.enabled !== false && t >= ov.start && t < ov.start + ov.duration;
+      video.muted = true;
+      if (inRange) {
+        const speed = clamp(Number(ov.speed) || 1, 0.25, 3);
+        const rawDur = Number.isFinite(video.duration) && video.duration > 0.1 ? video.duration : 0;
+        const rawPos = (Number(ov.trimStart) || 0) + (t - ov.start) * speed;
+        const targetTime = ov.loop !== false && rawDur > 0 ? (rawPos % rawDur) : clamp(rawPos, 0, Math.max(0.05, rawDur - 0.04));
+        video.loop = ov.loop !== false;
+        video.playbackRate = speed;
+        if (playing) {
+          if (Math.abs(video.currentTime - targetTime) > 0.22) {
+            try { video.currentTime = targetTime; } catch { /* ignore */ }
+          }
+          if (video.paused && video.readyState >= 2) {
+            video.play().catch(() => {});
+          }
+        } else {
+          if (!video.paused) video.pause();
+          if (Math.abs(video.currentTime - targetTime) > 0.03) {
+            try { video.currentTime = targetTime; } catch { /* ignore */ }
+          }
+        }
+      } else if (!video.paused) {
+        video.pause();
+      }
+    }
   }
 
   renderCurrentFrame() {
@@ -1877,6 +1957,168 @@ export class VideoEngine {
     return null;
   }
 
+  hitTestOverlayAt(canvasX, canvasY) {
+    const boxes = this.overlayHitBoxes || [];
+    // First check handles (rotate / scale) of currently selected overlay
+    for (let i = boxes.length - 1; i >= 0; i--) {
+      const b = boxes[i];
+      if (!b.selected) continue;
+      const knobR = Math.max(18, b.handleRadius * 1.6);
+      if (b.rotHandle && Math.hypot(canvasX - b.rotHandle.x, canvasY - b.rotHandle.y) <= knobR) {
+        return { ...b, mode: 'rotate' };
+      }
+      if (Array.isArray(b.corners)) {
+        for (const c of b.corners) {
+          if (Math.hypot(canvasX - c.x, canvasY - c.y) <= knobR) {
+            return { ...b, mode: 'scale' };
+          }
+        }
+      }
+    }
+    // Then check rotated body of any visible overlay top-to-bottom
+    for (let i = boxes.length - 1; i >= 0; i--) {
+      const b = boxes[i];
+      const dx = canvasX - b.cx;
+      const dy = canvasY - b.cy;
+      const cos = Math.cos(-b.rad);
+      const sin = Math.sin(-b.rad);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      if (Math.abs(lx) <= b.halfW && Math.abs(ly) <= b.halfH) {
+        return { ...b, mode: 'move' };
+      }
+    }
+    return null;
+  }
+
+  drawOverlayClips(ctx, width, height, t, frameOverrides = null) {
+    const overlayClips = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
+    if (!frameOverrides) {
+      this.overlayHitBoxes = [];
+    }
+    if (!overlayClips.length) return;
+
+    const selOverlayId = (!frameOverrides && store.selected?.track === 'overlay') ? store.selected.id : null;
+
+    for (const ov of overlayClips) {
+      if (ov.enabled === false) continue;
+      const start = Number(ov.start) || 0;
+      const dur = Math.max(0.1, Number(ov.duration) || 1);
+      if (t < start || t >= start + dur) continue;
+
+      const media = store.getMediaById(ov.mediaId);
+      const overrideSample = frameOverrides?.get(ov.id) || null;
+      const entry = this.overlayElements.get(ov.id);
+      if (!overrideSample && !entry) continue;
+
+      const el = entry?.el || null;
+      if (!overrideSample) {
+        if (entry.kind === 'video' && (!el || el.readyState < 2)) continue;
+        if (entry.kind === 'image' && (!el || !el.complete || !el.naturalWidth)) continue;
+      }
+
+      const natW = overrideSample
+        ? (overrideSample.displayWidth || overrideSample.codedWidth || media?.width || 360)
+        : (entry.kind === 'image' ? (el.naturalWidth || 360) : (el.videoWidth || media?.width || 360));
+      const natH = overrideSample
+        ? (overrideSample.displayHeight || overrideSample.codedHeight || media?.height || 640)
+        : (entry.kind === 'image' ? (el.naturalHeight || 640) : (el.videoHeight || media?.height || 640));
+
+      const localTime = clamp(t - start, 0, dur);
+      const st = evaluateOverlayState(ov, localTime);
+
+      const drawW = Math.max(24, width * st.scale);
+      const drawH = Math.max(24, drawW * (natH / Math.max(1, natW)));
+      const cx = st.x * width;
+      const cy = st.y * height;
+      const rad = (st.rotation * Math.PI) / 180;
+
+      ctx.save();
+      ctx.globalAlpha = clamp(st.opacity, 0.01, 1);
+      ctx.translate(cx, cy);
+      ctx.rotate(rad);
+      if (overrideSample) {
+        if (typeof overrideSample.draw === 'function') {
+          overrideSample.draw(ctx, -drawW / 2, -drawH / 2, drawW, drawH);
+        } else {
+          ctx.drawImage(overrideSample, -drawW / 2, -drawH / 2, drawW, drawH);
+        }
+      } else {
+        ctx.drawImage(el, -drawW / 2, -drawH / 2, drawW, drawH);
+      }
+      ctx.restore();
+
+      if (!frameOverrides) {
+        const isSel = selOverlayId === ov.id;
+        const halfW = drawW / 2;
+        const halfH = drawH / 2;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const toWorld = (lx, ly) => ({
+          x: cx + lx * cos - ly * sin,
+          y: cy + lx * sin + ly * cos
+        });
+        const handleRadius = Math.max(8, Math.round(width * 0.013));
+        const rotOffset = Math.max(30, Math.round(width * 0.055));
+        const corners = [
+          toWorld(-halfW, -halfH),
+          toWorld(halfW, -halfH),
+          toWorld(halfW, halfH),
+          toWorld(-halfW, halfH)
+        ];
+        const rotHandle = toWorld(0, -halfH - rotOffset);
+
+        this.overlayHitBoxes.push({
+          id: ov.id,
+          cx,
+          cy,
+          halfW,
+          halfH,
+          rad,
+          scale: st.scale,
+          rotation: st.rotation,
+          opacity: st.opacity,
+          selected: isSel,
+          handleRadius,
+          corners,
+          rotHandle
+        });
+
+        // CapCut-style cyan bounding box & transform handles on selected overlay (preview only!)
+        if (isSel) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(rad);
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = Math.max(2.5, width * 0.0036);
+          ctx.strokeRect(-halfW, -halfH, drawW, drawH);
+
+          // Stem & rotation knob at top
+          ctx.beginPath();
+          ctx.moveTo(0, -halfH);
+          ctx.lineTo(0, -halfH - rotOffset);
+          ctx.stroke();
+
+          ctx.fillStyle = '#082f49';
+          ctx.beginPath();
+          ctx.arc(0, -halfH - rotOffset, handleRadius * 1.15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          // Corner scale knobs
+          for (const [lx, ly] of [[-halfW, -halfH], [halfW, -halfH], [halfW, halfH], [-halfW, halfH]]) {
+            ctx.fillStyle = '#ecfeff';
+            ctx.beginPath();
+            ctx.arc(lx, ly, handleRadius * 0.85, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+    }
+  }
+
   // Export transparent PNG containing ONLY the 4:3 viral template header/footer (or full graphic frame with transparent video cutout!) for pixel-identical FFmpeg GPU overlay
   renderTemplateOverlayPng(width, height) {
     const viewport = this.getTemplateViewport(width, height);
@@ -2645,6 +2887,8 @@ export class VideoEngine {
     if (viewport.enabled) {
       this.drawTemplateOverlay(ctx, width, height, viewport, activeIdx !== -1);
     }
+
+    this.drawOverlayClips(ctx, width, height, t, frameOverrides);
 
     this.drawTextOverlays(ctx, width, height, t, viewport);
 

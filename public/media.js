@@ -1,4 +1,4 @@
-import { store, nextId, createVideoClipFromMedia, createAudioClipFromMedia } from './state.js';
+import { store, nextId, createVideoClipFromMedia, createAudioClipFromMedia, createOverlayClipFromMedia } from './state.js';
 
 function captureVideoMetadata(url) {
   return new Promise((resolve, reject) => {
@@ -150,6 +150,77 @@ export function addMediaToTimeline(media) {
   store.selected = { track: 'video', id: clip.id };
   store.emit('timeline');
   return clip;
+}
+
+export function addMediaAsOverlay(media, opts = {}) {
+  if (!media || (media.kind !== 'video' && media.kind !== 'image')) return null;
+  if (!Array.isArray(store.project.overlayClips)) store.project.overlayClips = [];
+  if (opts.pushUndo !== false) store.pushUndo();
+  const videoDur = store.getVideoDuration();
+  const dur = videoDur > 0.05 ? videoDur : Math.max(8, media.duration || 15);
+  const layerIndex = store.project.overlayClips.length;
+  const clip = createOverlayClipFromMedia(media, {
+    duration: dur,
+    fitToVideo: true,
+    loop: true,
+    layerIndex,
+    preset: opts.preset || 'reup_chaos',
+    intervalSec: opts.intervalSec ?? 2.0,
+    maxRotation: opts.maxRotation ?? 55,
+    opacity: opts.opacity ?? 0.55,
+    scale: opts.scale ?? 0.48
+  });
+  store.project.overlayClips.push(clip);
+  store.selected = { track: 'overlay', id: clip.id };
+  store.emit('timeline');
+  return clip;
+}
+
+export async function importOverlayFiles(fileList, opts = {}) {
+  const files = Array.from(fileList || []).filter((f) => {
+    const mime = f.type || '';
+    const ext = f.name.split('.').pop()?.toLowerCase() || '';
+    return (
+      mime.startsWith('video/') ||
+      mime.startsWith('image/') ||
+      ['mp4', 'webm', 'mov', 'mkv', 'm4v', 'jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext)
+    );
+  });
+  if (!files.length) {
+    throw new Error('Vui lòng chọn file video hoặc ảnh (MP4, MOV, WEBM, PNG, JPG).');
+  }
+
+  const importedMedia = await importFiles(files, { autoAddToTimeline: false });
+  if (!importedMedia.length) return [];
+
+  store.pushUndo();
+  if (!Array.isArray(store.project.overlayClips)) store.project.overlayClips = [];
+  const videoDur = store.getVideoDuration();
+  const created = [];
+
+  for (const media of importedMedia) {
+    const layerIndex = store.project.overlayClips.length;
+    const dur = videoDur > 0.05 ? videoDur : Math.max(8, media.duration || 15);
+    const clip = createOverlayClipFromMedia(media, {
+      duration: dur,
+      fitToVideo: true,
+      loop: true,
+      layerIndex,
+      preset: opts.preset || 'reup_chaos',
+      intervalSec: opts.intervalSec ?? 2.0,
+      maxRotation: opts.maxRotation ?? 55,
+      opacity: opts.opacity ?? 0.55,
+      scale: opts.scale ?? 0.48
+    });
+    store.project.overlayClips.push(clip);
+    created.push(clip);
+  }
+
+  if (created.length) {
+    store.selected = { track: 'overlay', id: created[created.length - 1].id };
+  }
+  store.emit('timeline');
+  return created;
 }
 
 export const DEFAULT_BGM_VOL = 0.06;

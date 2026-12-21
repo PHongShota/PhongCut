@@ -145,6 +145,7 @@ export class TimelineUI {
     this.canvas = document.getElementById('timelineCanvas');
     this.ruler = document.getElementById('timeRuler');
     this.lanes = {
+      overlay: document.getElementById('trackOverlay'),
       video: document.getElementById('trackVideo'),
       text: document.getElementById('trackText'),
       audio: document.getElementById('trackAudio')
@@ -231,6 +232,9 @@ export class TimelineUI {
           if (st.track === 'audio') {
             clip.trimStart = Math.max(0, Number(((st.origTrimStart || 0) + delta).toFixed(3)));
           }
+          if (st.track === 'overlay') {
+            clip.fitToVideo = false;
+          }
           this.render();
           this.engine.renderCurrentFrame();
         }
@@ -253,6 +257,9 @@ export class TimelineUI {
             ? Math.max(0.25, st.mediaDuration - (clip.trimStart || 0))
             : 3600;
           clip.duration = Number(clamp(st.origDuration + dxSec, 0.2, maxDur).toFixed(3));
+          if (st.track === 'overlay') {
+            clip.fitToVideo = false;
+          }
           this.render();
           this.engine.renderCurrentFrame();
         }
@@ -266,6 +273,9 @@ export class TimelineUI {
         const newStart = Math.max(0, Number((st.origStart + dxSec).toFixed(3)));
         const delta = newStart - clip.start;
         clip.start = newStart;
+        if (st.track === 'overlay') {
+          clip.fitToVideo = false;
+        }
         if (st.track === 'text' && Array.isArray(clip.words)) {
           clip.words = clip.words.map((w) => ({
             ...w,
@@ -305,6 +315,7 @@ export class TimelineUI {
     const width = Math.max(minW, Math.ceil((total + 2) * store.pxPerSec));
     this.canvas.style.width = `${width}px`;
     this.renderRuler(width);
+    this.renderLane('overlay', width);
     this.renderLane('video', width);
     this.renderLane('text', width);
     this.renderLane('audio', width);
@@ -340,22 +351,48 @@ export class TimelineUI {
     lane.innerHTML = '';
     const clips = track === 'video'
       ? store.getComputedVideoClips().map(({ clip, start, duration }) => ({ clip, start, duration }))
-      : track === 'text'
-        ? store.project.textClips.map((clip) => ({ clip, start: clip.start, duration: clip.duration }))
-        : store.project.audioClips.map((clip) => ({ clip, start: clip.start, duration: clip.duration }));
+      : track === 'overlay'
+        ? (store.project.overlayClips || []).map((clip) => ({ clip, start: clip.start, duration: clip.duration }))
+        : track === 'text'
+          ? store.project.textClips.map((clip) => ({ clip, start: clip.start, duration: clip.duration }))
+          : store.project.audioClips.map((clip) => ({ clip, start: clip.start, duration: clip.duration }));
+
+    // Stack multiple overlay clips vertically like CapCut (O1, O2, O3...)
+    const isOverlay = track === 'overlay';
+    const rowH = 26;
+    if (isOverlay) {
+      const rowCount = Math.max(1, clips.length);
+      const laneH = rowCount === 1 ? 38 : Math.max(38, rowCount * (rowH + 4) + 6);
+      lane.style.height = `${laneH}px`;
+      const headerEl = document.querySelector('.track-header.overlay-track');
+      if (headerEl) headerEl.style.height = `${laneH}px`;
+    }
 
     const frag = document.createDocumentFragment();
-    for (const item of clips) {
+    for (let idx = 0; idx < clips.length; idx += 1) {
+      const item = clips[idx];
       const el = document.createElement('div');
       const selected = store.selected?.track === track && store.selected.id === item.clip.id;
-      el.className = `tl-clip ${track === 'text' ? 'text-clip' : track === 'audio' ? 'audio-clip' : ''}${selected ? ' selected' : ''}`;
+      const trackCls = track === 'text'
+        ? 'text-clip'
+        : track === 'audio'
+          ? 'audio-clip'
+          : isOverlay
+            ? `overlay-clip${item.clip.enabled === false ? ' muted-ov' : ''}`
+            : '';
+      el.className = `tl-clip ${trackCls}${selected ? ' selected' : ''}`;
       el.style.left = `${item.start * store.pxPerSec}px`;
       el.style.width = `${Math.max(18, item.duration * store.pxPerSec)}px`;
+      if (isOverlay && clips.length > 1) {
+        el.style.top = `${3 + idx * (rowH + 4)}px`;
+        el.style.bottom = 'auto';
+        el.style.height = `${rowH}px`;
+      }
       el.dataset.track = track;
       el.dataset.id = item.clip.id;
 
       const media = item.clip.mediaId ? store.getMediaById(item.clip.mediaId) : null;
-      const thumbBg = track === 'video' && media?.thumbnail
+      const thumbBg = (track === 'video' || isOverlay) && media?.thumbnail
         ? `<div class="clip-thumb-bg" style="background-image:url('${media.thumbnail}')"></div>`
         : '';
 
@@ -363,20 +400,53 @@ export class TimelineUI {
       if (track === 'video') {
         if (item.clip.speed && item.clip.speed !== 1) badges.push(`<span class="c-badge spd">${item.clip.speed}x</span>`);
         if (item.clip.effect && item.clip.effect !== 'none') badges.push(`<span class="c-badge fx">${escapeHtml(item.clip.effect)}</span>`);
+      } else if (isOverlay) {
+        const kfCount = Array.isArray(item.clip.keyframes) ? item.clip.keyframes.length : 0;
+        if (kfCount > 0) badges.push(`<span class="c-badge ov-kf">◆ ${kfCount} KF</span>`);
+        badges.push(`<span class="c-badge">${Math.round((item.clip.opacity ?? 0.55) * 100)}%</span>`);
       } else if (track === 'audio' && item.clip.isBgm) {
         badges.push(`<span class="c-badge">🎵 BGM ${Math.round((item.clip.volume ?? 0.2) * 100)}%</span>`);
+      }
+
+      // Render clickable ◆ diamond keyframe markers along the overlay clip (just like CapCut!)
+      let kfDiamondsHtml = '';
+      if (isOverlay && Array.isArray(item.clip.keyframes) && item.clip.keyframes.length > 0) {
+        const kfs = item.clip.keyframes;
+        const dots = kfs.map((kf) => {
+          const leftPx = Math.max(4, Math.min(Math.max(18, item.duration * store.pxPerSec) - 6, kf.time * store.pxPerSec));
+          const absT = item.start + kf.time;
+          const isNear = Math.abs(store.currentTime - absT) <= 0.12;
+          return `<button type="button" class="tl-kf-diamond${isNear ? ' active' : ''}" data-kf-time="${kf.time}" style="left:${leftPx.toFixed(1)}px" title="Keyframe ${kf.time.toFixed(2)}s • X:${Math.round(kf.x * 100)}% Y:${Math.round(kf.y * 100)}% • ${Math.round(kf.rotation)}° • ${Math.round(kf.scale * 100)}%"></button>`;
+        }).join('');
+        kfDiamondsHtml = `<div class="tl-kf-rail">${dots}</div>`;
       }
 
       el.innerHTML = `
         ${thumbBg}
         <div class="trim-handle left" title="Kéo để cắt đầu"></div>
         <div class="clip-top-row">
-          <span class="clip-title">${escapeHtml(item.clip.name || item.clip.text || 'Clip')}</span>
+          <span class="clip-title">${isOverlay ? `O${idx + 1} · ` : ''}${escapeHtml(item.clip.name || item.clip.text || 'Clip')}</span>
           <span class="clip-dur">${formatDuration(item.duration)}</span>
         </div>
-        ${badges.length ? `<div class="clip-badges">${badges.join('')}</div>` : ''}
+        ${badges.length && !(isOverlay && clips.length > 1) ? `<div class="clip-badges">${badges.join('')}</div>` : ''}
+        ${kfDiamondsHtml}
         <div class="trim-handle right" title="Kéo để cắt cuối"></div>
       `;
+
+      // Clicking a ◆ keyframe diamond selects this overlay and jumps playhead straight to that keyframe
+      if (isOverlay) {
+        el.querySelectorAll('.tl-kf-diamond').forEach((dot) => {
+          dot.addEventListener('pointerdown', (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            if (store.isPlaying) this.engine.pause();
+            store.selected = { track: 'overlay', id: item.clip.id };
+            const kfTime = Number(dot.dataset.kfTime) || 0;
+            this.engine.seek(item.start + kfTime);
+            store.emit('select');
+          });
+        });
+      }
 
       // Trim Left Handle
       el.querySelector('.trim-handle.left').addEventListener('pointerdown', (event) => {
@@ -422,14 +492,14 @@ export class TimelineUI {
         };
       });
 
-      // Click to select (and scrub on video clip / drag-move on text & audio clips!)
+      // Click to select (and scrub on video clip / drag-move on overlay, text & audio clips!)
       el.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0 || event.target.closest('.trim-handle')) return;
+        if (event.button !== 0 || event.target.closest('.trim-handle') || event.target.closest('.tl-kf-diamond')) return;
         event.stopPropagation();
         store.selected = { track, id: item.clip.id };
         store.emit('select');
 
-        if (track === 'text' || (track === 'audio' && !item.clip.isBgm)) {
+        if (track === 'text' || track === 'overlay' || (track === 'audio' && !item.clip.isBgm)) {
           if (store.isPlaying) this.engine.pause();
           store.pushUndo();
           this.dragState = {

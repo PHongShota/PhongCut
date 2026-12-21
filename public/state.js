@@ -204,6 +204,285 @@ export function createAudioClipFromMedia(media, start = 0, opts = {}) {
   };
 }
 
+export const OVERLAY_KEYFRAME_PRESETS = [
+  {
+    id: 'reup_chaos',
+    name: '🔥 Lách mạnh (Giống mẫu)',
+    desc: 'Bay giữa các góc + xoay nghiêng mạnh + zoom nhịp liên tục kiểu CapCut'
+  },
+  {
+    id: 'pip_slide',
+    name: '↔ Trôi cạnh + Zoom',
+    desc: 'Trượt mượt qua lại hai bên/trên dưới + nghiêng nhẹ'
+  },
+  {
+    id: 'orbit_spin',
+    name: '🔄 Xoay lắc nhịp',
+    desc: 'Quay vòng quanh khung hình + xoay góc ±45° liên tục'
+  },
+  {
+    id: 'corner_jump',
+    name: '📐 Đảo 4 góc',
+    desc: 'Chạy qua 4 góc màn hình và tâm giữa kèm đổi cỡ'
+  },
+  {
+    id: 'subtle_drift',
+    name: '💨 Trôi nhẹ ẩn nền',
+    desc: 'Di chuyển chậm, góc xoay nhỏ, hợp lớp phủ độ mờ thấp (5–20%)'
+  }
+];
+
+export function sortOverlayKeyframes(keyframes) {
+  if (!Array.isArray(keyframes)) return [];
+  return [...keyframes]
+    .filter((k) => k && Number.isFinite(Number(k.time)))
+    .map((k) => ({
+      id: k.id || nextId('kf'),
+      time: Math.max(0, Number(Number(k.time).toFixed(3))),
+      x: clamp(Number(k.x ?? 0.5), -0.35, 1.35),
+      y: clamp(Number(k.y ?? 0.5), -0.35, 1.35),
+      scale: clamp(Number(k.scale ?? 0.48), 0.12, 1.6),
+      rotation: clamp(Number(k.rotation ?? 0), -360, 360),
+      opacity: clamp(Number(k.opacity ?? 0.55), 0.01, 1)
+    }))
+    .sort((a, b) => a.time - b.time);
+}
+
+export function evaluateOverlayState(clip, localTime) {
+  const base = {
+    x: clamp(Number(clip?.x ?? 0.5), -0.35, 1.35),
+    y: clamp(Number(clip?.y ?? 0.5), -0.35, 1.35),
+    scale: clamp(Number(clip?.scale ?? 0.48), 0.12, 1.6),
+    rotation: clamp(Number(clip?.rotation ?? 0), -360, 360),
+    opacity: clamp(Number(clip?.opacity ?? 0.55), 0.01, 1)
+  };
+  const kfs = Array.isArray(clip?.keyframes) ? clip.keyframes : [];
+  if (kfs.length === 0) return base;
+  const t = Math.max(0, Number(localTime) || 0);
+  if (kfs.length === 1 || t <= kfs[0].time) {
+    const k = kfs[0];
+    return { x: k.x, y: k.y, scale: k.scale, rotation: k.rotation, opacity: k.opacity };
+  }
+  const last = kfs[kfs.length - 1];
+  if (t >= last.time) {
+    return { x: last.x, y: last.y, scale: last.scale, rotation: last.rotation, opacity: last.opacity };
+  }
+  for (let i = 0; i < kfs.length - 1; i += 1) {
+    const k0 = kfs[i];
+    const k1 = kfs[i + 1];
+    if (t >= k0.time && t <= k1.time) {
+      const span = Math.max(0.0001, k1.time - k0.time);
+      const p = clamp((t - k0.time) / span, 0, 1);
+      return {
+        x: k0.x + (k1.x - k0.x) * p,
+        y: k0.y + (k1.y - k0.y) * p,
+        scale: k0.scale + (k1.scale - k0.scale) * p,
+        rotation: k0.rotation + (k1.rotation - k0.rotation) * p,
+        opacity: k0.opacity + (k1.opacity - k0.opacity) * p
+      };
+    }
+  }
+  return { x: last.x, y: last.y, scale: last.scale, rotation: last.rotation, opacity: last.opacity };
+}
+
+export function findOverlayKeyframeNear(clip, localTime, tolSec = 0.12) {
+  if (!clip || !Array.isArray(clip.keyframes)) return null;
+  const t = Math.max(0, Number(localTime) || 0);
+  let best = null;
+  let bestDist = Infinity;
+  for (const kf of clip.keyframes) {
+    const d = Math.abs(kf.time - t);
+    if (d <= tolSec && d < bestDist) {
+      best = kf;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+export function upsertOverlayKeyframe(clip, localTime, patch = {}) {
+  if (!clip) return null;
+  const t = clamp(Number(Number(localTime || 0).toFixed(3)), 0, Math.max(0.1, Number(clip.duration) || 10));
+  const cur = evaluateOverlayState(clip, t);
+  const nextVal = {
+    x: patch.x !== undefined ? clamp(Number(patch.x), -0.35, 1.35) : cur.x,
+    y: patch.y !== undefined ? clamp(Number(patch.y), -0.35, 1.35) : cur.y,
+    scale: patch.scale !== undefined ? clamp(Number(patch.scale), 0.12, 1.6) : cur.scale,
+    rotation: patch.rotation !== undefined ? clamp(Number(patch.rotation), -360, 360) : cur.rotation,
+    opacity: patch.opacity !== undefined ? clamp(Number(patch.opacity), 0.01, 1) : cur.opacity
+  };
+  if (!Array.isArray(clip.keyframes)) clip.keyframes = [];
+  const near = findOverlayKeyframeNear(clip, t, 0.1);
+  if (near) {
+    Object.assign(near, nextVal);
+    clip.keyframes = sortOverlayKeyframes(clip.keyframes);
+    return near;
+  }
+  const created = { id: nextId('kf'), time: t, ...nextVal };
+  clip.keyframes = sortOverlayKeyframes([...clip.keyframes, created]);
+  return created;
+}
+
+export function removeOverlayKeyframe(clip, timeOrId) {
+  if (!clip || !Array.isArray(clip.keyframes) || !clip.keyframes.length) return false;
+  if (typeof timeOrId === 'string') {
+    const before = clip.keyframes.length;
+    clip.keyframes = clip.keyframes.filter((k) => k.id !== timeOrId);
+    return clip.keyframes.length !== before;
+  }
+  const near = findOverlayKeyframeNear(clip, Number(timeOrId) || 0, 0.15);
+  if (!near) return false;
+  clip.keyframes = clip.keyframes.filter((k) => k.id !== near.id);
+  return true;
+}
+
+export function generateOverlayKeyframes(clip, preset = 'reup_chaos', opts = {}) {
+  const duration = Math.max(1, Number(opts.duration ?? clip?.duration) || 15);
+  const intervalSec = clamp(Number(opts.intervalSec ?? clip?.intervalSec) || 2.0, 0.6, 8);
+  const maxRot = clamp(Number(opts.maxRotation ?? clip?.maxRotation ?? 55), 0, 180);
+  const baseOpacity = clamp(Number(opts.opacity ?? clip?.opacity ?? 0.55), 0.01, 1);
+  const baseScale = clamp(Number(opts.scale ?? clip?.scale ?? 0.48), 0.15, 1.2);
+  const layerIndex = Math.max(0, Number(opts.layerIndex ?? clip?.layerIndex ?? 0));
+
+  // Build keyframe timestamps evenly + tiny organic jitter (never duplicating start/end)
+  const times = [0];
+  let cur = intervalSec * (0.75 + ((layerIndex * 0.23) % 0.45));
+  while (cur < duration - 0.35) {
+    times.push(Number(cur.toFixed(3)));
+    const jitter = preset === 'reup_chaos' ? (0.72 + Math.random() * 0.56) : 1;
+    cur += intervalSec * jitter;
+  }
+  if (duration - times[times.length - 1] > 0.25) {
+    times.push(Number(duration.toFixed(3)));
+  }
+
+  const randRange = (a, b) => a + Math.random() * (b - a);
+  const anchorsChaos = [
+    [0.74, 0.72], [0.28, 0.66], [0.54, 0.52], [0.80, 0.44],
+    [0.24, 0.36], [0.68, 0.26], [0.46, 0.74], [0.34, 0.48], [0.76, 0.60]
+  ];
+  const anchorsCorner = [
+    [0.24, 0.28], [0.76, 0.30], [0.76, 0.72], [0.24, 0.72], [0.50, 0.52]
+  ];
+  const phaseOffset = layerIndex * 2;
+  const kfs = [];
+
+  for (let i = 0; i < times.length; i += 1) {
+    const t = times[i];
+    let x = 0.5;
+    let y = 0.5;
+    let scale = baseScale;
+    let rotation = 0;
+
+    if (preset === 'pip_slide') {
+      const side = (i + layerIndex) % 2 === 0 ? 0.76 : 0.24;
+      x = clamp(side + randRange(-0.07, 0.07), 0.14, 0.86);
+      y = clamp(0.32 + ((i + layerIndex) % 3) * 0.19 + randRange(-0.05, 0.05), 0.18, 0.84);
+      scale = clamp(baseScale * randRange(0.84, 1.18), 0.2, 1.1);
+      rotation = Math.round(randRange(-Math.min(maxRot, 18), Math.min(maxRot, 18)));
+    } else if (preset === 'orbit_spin') {
+      const ang = ((i + layerIndex * 1.3) * 1.15);
+      x = clamp(0.5 + Math.cos(ang) * 0.27, 0.16, 0.84);
+      y = clamp(0.52 + Math.sin(ang) * 0.24, 0.2, 0.84);
+      scale = clamp(baseScale * (0.85 + 0.3 * Math.sin(ang * 0.7 + 0.5)), 0.2, 1.1);
+      rotation = Math.round(Math.sin(ang) * Math.min(maxRot, 55));
+    } else if (preset === 'corner_jump') {
+      const [ax, ay] = anchorsCorner[(i + phaseOffset) % anchorsCorner.length];
+      x = clamp(ax + randRange(-0.06, 0.06), 0.14, 0.86);
+      y = clamp(ay + randRange(-0.06, 0.06), 0.16, 0.84);
+      scale = clamp(baseScale * randRange(0.82, 1.24), 0.2, 1.15);
+      rotation = Math.round(((i % 2 === 0 ? 1 : -1) * randRange(0.25, 0.9)) * maxRot);
+    } else if (preset === 'subtle_drift') {
+      const ang = i * 0.85 + layerIndex * 1.7;
+      x = clamp(0.5 + Math.cos(ang) * 0.18, 0.22, 0.78);
+      y = clamp(0.52 + Math.sin(ang * 0.8) * 0.16, 0.24, 0.8);
+      scale = clamp(baseScale * randRange(0.92, 1.1), 0.2, 1.2);
+      rotation = Math.round(randRange(-Math.min(maxRot, 12), Math.min(maxRot, 12)));
+    } else {
+      // reup_chaos: y hệt CapCut video mẫu (lắc vị trí mạnh, xoay 30-90°, phóng to thu nhỏ liên tục)
+      const idx = (i + phaseOffset + (i > 0 ? Math.floor(Math.random() * 2) : 0)) % anchorsChaos.length;
+      const [ax, ay] = anchorsChaos[idx];
+      x = clamp(ax + randRange(-0.1, 0.1), 0.12, 0.88);
+      y = clamp(ay + randRange(-0.1, 0.1), 0.16, 0.84);
+      scale = clamp(baseScale * randRange(0.76, 1.38), 0.22, 1.15);
+      // Occasional dramatic ~80-90 deg horizontal tilt like frame 00:04 in sample video!
+      const dramaticTilt = maxRot >= 45 && i > 0 && (i + layerIndex) % 4 === 2;
+      if (dramaticTilt) {
+        rotation = Math.round((Math.random() < 0.5 ? -1 : 1) * Math.min(maxRot * 1.5, 92));
+      } else {
+        rotation = Math.round(randRange(-maxRot, maxRot));
+      }
+    }
+
+    kfs.push({
+      id: nextId('kf'),
+      time: t,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      scale: Number(scale.toFixed(3)),
+      rotation,
+      opacity: Number(baseOpacity.toFixed(3))
+    });
+  }
+
+  return sortOverlayKeyframes(kfs);
+}
+
+export function createOverlayClipFromMedia(media, opts = {}) {
+  const duration = Math.max(0.5, Number(opts.duration) || media.duration || 15);
+  const preset = opts.preset || 'reup_chaos';
+  const intervalSec = clamp(Number(opts.intervalSec) || 2.0, 0.6, 8);
+  const maxRotation = clamp(Number(opts.maxRotation ?? 55), 0, 180);
+  const opacity = clamp(Number(opts.opacity ?? 0.55), 0.01, 1);
+  const scale = clamp(Number(opts.scale ?? 0.48), 0.15, 1.2);
+  const layerIndex = Math.max(0, Number(opts.layerIndex ?? 0));
+
+  const clip = {
+    id: nextId('ovclip'),
+    mediaId: media.id,
+    name: media.name,
+    kind: media.kind === 'image' ? 'image' : 'video',
+    start: Math.max(0, Number(opts.start) || 0),
+    duration,
+    trimStart: Math.max(0, Number(opts.trimStart) || 0),
+    speed: clamp(Number(opts.speed) || 1, 0.25, 3),
+    loop: opts.loop !== undefined ? Boolean(opts.loop) : true,
+    fitToVideo: opts.fitToVideo !== undefined ? Boolean(opts.fitToVideo) : true,
+    enabled: true,
+    x: 0.5,
+    y: 0.5,
+    scale,
+    rotation: 0,
+    opacity,
+    preset,
+    intervalSec,
+    maxRotation,
+    layerIndex,
+    autoKeyframe: true,
+    keyframes: []
+  };
+
+  if (opts.autoGenerate !== false) {
+    clip.keyframes = generateOverlayKeyframes(clip, preset, {
+      duration,
+      intervalSec,
+      maxRotation,
+      opacity,
+      scale,
+      layerIndex
+    });
+    if (clip.keyframes.length > 0) {
+      const k0 = clip.keyframes[0];
+      clip.x = k0.x;
+      clip.y = k0.y;
+      clip.scale = k0.scale;
+      clip.rotation = k0.rotation;
+      clip.opacity = k0.opacity;
+    }
+  }
+  return clip;
+}
+
 const API_STORAGE_KEY = 'promptcut_api_config_v1';
 
 export function loadApiConfig() {
@@ -538,6 +817,7 @@ class StudioStore {
       template: createDefaultTemplate(),
       voiceFilter: createDefaultVoiceFilter(),
       videoClips: [],
+      overlayClips: [],
       textClips: [],
       audioClips: [],
       beepRanges: [],
@@ -569,6 +849,7 @@ class StudioStore {
   emit(reason = 'change') {
     if (reason !== 'playback') {
       this.syncBgmDurations();
+      this.syncOverlayDurations();
     }
     for (const fn of this.listeners) {
       fn(reason);
@@ -582,6 +863,7 @@ class StudioStore {
       template: this.project.template,
       voiceFilter: this.project.voiceFilter,
       videoClips: this.project.videoClips,
+      overlayClips: this.project.overlayClips || [],
       textClips: this.project.textClips,
       audioClips: this.project.audioClips,
       beepRanges: this.project.beepRanges || [],
@@ -621,6 +903,8 @@ class StudioStore {
     if (!this.selected) return;
     if (this.selected.track === 'video' && !this.project.videoClips.some((c) => c.id === this.selected.id)) {
       this.selected = this.project.videoClips[0] ? { track: 'video', id: this.project.videoClips[0].id } : null;
+    } else if (this.selected.track === 'overlay' && !(this.project.overlayClips || []).some((c) => c.id === this.selected.id)) {
+      this.selected = null;
     } else if (this.selected.track === 'text' && !this.project.textClips.some((c) => c.id === this.selected.id)) {
       this.selected = null;
     } else if (this.selected.track === 'audio' && !this.project.audioClips.some((c) => c.id === this.selected.id)) {
@@ -668,9 +952,43 @@ class StudioStore {
     }
   }
 
+  syncOverlayDurations() {
+    const videoDur = this.getVideoDuration();
+    if (videoDur <= 0.05) return;
+    if (!Array.isArray(this.project.overlayClips)) {
+      this.project.overlayClips = [];
+      return;
+    }
+    for (const ov of this.project.overlayClips) {
+      if (!ov.fitToVideo) continue;
+      const prevDur = Number(ov.duration) || 0;
+      ov.start = 0;
+      ov.duration = videoDur;
+      // If video grew significantly beyond the last keyframe and clip uses an auto preset, extend keyframes cleanly
+      const lastKf = Array.isArray(ov.keyframes) && ov.keyframes.length ? ov.keyframes[ov.keyframes.length - 1] : null;
+      if (ov.preset && ov.preset !== 'manual' && lastKf && videoDur - lastKf.time > Math.max(2.5, (ov.intervalSec || 2) * 1.5) && videoDur > prevDur + 1) {
+        const extra = generateOverlayKeyframes(ov, ov.preset, {
+          duration: videoDur - lastKf.time,
+          intervalSec: ov.intervalSec || 2.0,
+          maxRotation: ov.maxRotation ?? 55,
+          opacity: ov.opacity ?? 0.55,
+          scale: ov.scale ?? 0.48,
+          layerIndex: ov.layerIndex ?? 0
+        })
+          .filter((k) => k.time > 0.25)
+          .map((k) => ({ ...k, time: Number((lastKf.time + k.time).toFixed(3)) }));
+        ov.keyframes = sortOverlayKeyframes([...ov.keyframes, ...extra]);
+      }
+    }
+  }
+
   getTotalDuration() {
     let maxEnd = this.getVideoDuration();
     const hasVideo = maxEnd > 0.05;
+    for (const ov of (this.project.overlayClips || [])) {
+      if (hasVideo && ov.fitToVideo) continue;
+      if (ov.start + ov.duration > maxEnd) maxEnd = ov.start + ov.duration;
+    }
     for (const t of this.project.textClips) {
       if (t.start + t.duration > maxEnd) maxEnd = t.start + t.duration;
     }
@@ -686,6 +1004,9 @@ class StudioStore {
     if (!this.selected) return null;
     if (this.selected.track === 'video') {
       return this.project.videoClips.find((c) => c.id === this.selected.id) || null;
+    }
+    if (this.selected.track === 'overlay') {
+      return (this.project.overlayClips || []).find((c) => c.id === this.selected.id) || null;
     }
     if (this.selected.track === 'text') {
       return this.project.textClips.find((c) => c.id === this.selected.id) || null;
