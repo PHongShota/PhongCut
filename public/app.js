@@ -7241,25 +7241,55 @@ function toggleKfUiStealth() {
   applyKfUiVisibility(!engine.stealthHideOverlays);
 }
 
+function applyKfGizmoVisibility(showBox, { silent = false } = {}) {
+  const visible = Boolean(showBox);
+  engine.showOverlayGizmo = visible;
+  try { localStorage.setItem(KF_SHOW_GIZMO_STORAGE_KEY, visible ? '1' : '0'); } catch { /* ignore */ }
+
+  if ($('ovShowGizmoToggle')) $('ovShowGizmoToggle').checked = visible;
+
+  const topBtn = $('btnToggleKfBox');
+  if (topBtn) {
+    topBtn.classList.toggle('box-on', visible);
+    topBtn.textContent = visible ? '▣' : '▢';
+    topBtn.title = visible
+      ? 'Đang hiện khung hộp xanh trên Preview • Bấm để chỉ ẩn hộp xanh (hộp công cụ Phủ KF vẫn hiện)'
+      : 'Đang ẩn khung hộp xanh trên Preview (hộp công cụ Phủ KF vẫn hiện) • Bấm để hiện khung chỉnh tay';
+  }
+
+  const paneBtn = $('btnToggleKfBoxInPane');
+  if (paneBtn) {
+    paneBtn.classList.toggle('primary', visible);
+    paneBtn.textContent = visible ? '▣ Đang hiện hộp' : '▢ Đang ẩn hộp';
+  }
+
+  engine.renderCurrentFrame();
+  if (!silent) {
+    showToast(
+      visible
+        ? 'Đã bật khung hộp xanh chỉnh tay trên Preview.'
+        : 'Đã ẩn khung hộp xanh trên Preview (hộp công cụ Phủ KF vẫn hiện bình thường).',
+      'success'
+    );
+  }
+}
+
 function bindOverlayControls() {
-  // Restore stealth & gizmo preferences (default: hide floating cyan box so preview stays clean!)
+  // Restore stealth & gizmo preferences (default: hide floating cyan box while keeping KF toolbox visible!)
   let savedStealth = false;
   let savedGizmo = false;
   try {
     savedStealth = localStorage.getItem(KF_UI_STEALTH_STORAGE_KEY) === '1';
     savedGizmo = localStorage.getItem(KF_SHOW_GIZMO_STORAGE_KEY) === '1';
   } catch { /* ignore */ }
-  engine.showOverlayGizmo = savedGizmo;
-  if ($('ovShowGizmoToggle')) $('ovShowGizmoToggle').checked = savedGizmo;
+  applyKfGizmoVisibility(savedGizmo, { silent: true });
   applyKfUiVisibility(savedStealth, { silent: true });
 
   $('btnToggleKfUi')?.addEventListener('click', () => toggleKfUiStealth());
   $('btnHideKfWorkspace')?.addEventListener('click', () => applyKfUiVisibility(true));
-  $('ovShowGizmoToggle')?.addEventListener('change', (e) => {
-    engine.showOverlayGizmo = e.target.checked;
-    try { localStorage.setItem(KF_SHOW_GIZMO_STORAGE_KEY, e.target.checked ? '1' : '0'); } catch { /* ignore */ }
-    engine.renderCurrentFrame();
-  });
+  $('btnToggleKfBox')?.addEventListener('click', () => applyKfGizmoVisibility(!engine.showOverlayGizmo));
+  $('btnToggleKfBoxInPane')?.addEventListener('click', () => applyKfGizmoVisibility(!engine.showOverlayGizmo));
+  $('ovShowGizmoToggle')?.addEventListener('change', (e) => applyKfGizmoVisibility(e.target.checked));
 
   const dropZone = $('overlayDropZone');
   const fileInput = $('overlayFileInput');

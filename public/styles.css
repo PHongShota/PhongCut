@@ -3721,6 +3721,21 @@ input[type="range"] {
   font-size: 11px;
   padding: 5px 8px;
 }
+.ov-stealth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pz-box-btn {
+  font-size: 12px;
+  opacity: 0.72;
+}
+.pz-box-btn.box-on {
+  color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.55);
+  opacity: 1;
+}
 .pz-stealth-btn {
   font-size: 12px;
   opacity: 0.72;
@@ -3735,6 +3750,7 @@ body.kf-ui-hidden #pane-overlay,
 body.kf-ui-hidden .track-header.overlay-track,
 body.kf-ui-hidden #trackOverlay,
 body.kf-ui-hidden .media-ov-btn,
-body.kf-ui-hidden #inspectorOverlay {
+body.kf-ui-hidden #inspectorOverlay,
+body.kf-ui-hidden #btnToggleKfBox {
   display: none !important;
 }
