@@ -225,6 +225,97 @@ export async function importOverlayFiles(fileList, opts = {}) {
   return created;
 }
 
+export async function restoreOverlayLayersFromDefault(savedLayers, { replaceExisting = true } = {}) {
+  if (!Array.isArray(savedLayers) || !savedLayers.length) return [];
+  if (replaceExisting) {
+    store.project.overlayClips = [];
+  } else if (!Array.isArray(store.project.overlayClips)) {
+    store.project.overlayClips = [];
+  }
+
+  const videoDur = store.getVideoDuration();
+  const restored = [];
+
+  for (let i = 0; i < savedLayers.length; i++) {
+    const layer = savedLayers[i];
+    if (!layer?.url || !layer?.fileName) continue;
+
+    let mediaItem = store.mediaPool.find((m) => m.savedFileName === layer.fileName && m.url === layer.url);
+    if (!mediaItem) {
+      let meta = {
+        duration: Number(layer.duration) || 10,
+        width: Number(layer.width) || 1080,
+        height: Number(layer.height) || 1920,
+        thumbnail: layer.kind === 'image' ? layer.url : ''
+      };
+      try {
+        if (layer.kind === 'image') {
+          meta = await captureImageMetadata(layer.url);
+        } else {
+          meta = await captureVideoMetadata(layer.url);
+        }
+      } catch {
+        // fallback to saved metadata if thumbnail probe times out
+      }
+      mediaItem = {
+        id: nextId('media'),
+        name: layer.name || layer.fileName,
+        kind: layer.kind === 'image' ? 'image' : 'video',
+        url: layer.url,
+        blob: null,
+        savedFileName: layer.fileName,
+        duration: meta.duration || Number(layer.duration) || 10,
+        width: meta.width || Number(layer.width) || 1080,
+        height: meta.height || Number(layer.height) || 1920,
+        thumbnail: meta.thumbnail || (layer.kind === 'image' ? layer.url : '')
+      };
+      store.mediaPool.push(mediaItem);
+    }
+
+    const savedClip = layer.clip && typeof layer.clip === 'object' ? layer.clip : {};
+    const clipDur = videoDur > 0.05 && savedClip.fitToVideo !== false
+      ? videoDur
+      : Math.max(2, Number(savedClip.duration) || mediaItem.duration || 15);
+
+    const clip = createOverlayClipFromMedia(mediaItem, {
+      duration: clipDur,
+      fitToVideo: savedClip.fitToVideo !== false,
+      loop: savedClip.loop !== false,
+      layerIndex: Number.isFinite(Number(savedClip.layerIndex)) ? Number(savedClip.layerIndex) : i,
+      preset: savedClip.preset || 'turbo_spin',
+      intervalSec: Number(savedClip.intervalSec) || 0.5,
+      maxRotation: Number.isFinite(Number(savedClip.maxRotation)) ? Number(savedClip.maxRotation) : 360,
+      opacity: Number.isFinite(Number(savedClip.opacity)) ? Number(savedClip.opacity) : 0.15,
+      scale: Number.isFinite(Number(savedClip.scale)) ? Number(savedClip.scale) : 0.48,
+      speed: Number.isFinite(Number(savedClip.speed)) ? Number(savedClip.speed) : 2.5
+    });
+
+    clip.enabled = savedClip.enabled !== false;
+    clip.autoKeyframe = savedClip.autoKeyframe !== false;
+    if (Number.isFinite(Number(savedClip.x))) clip.x = Number(savedClip.x);
+    if (Number.isFinite(Number(savedClip.y))) clip.y = Number(savedClip.y);
+    if (Number.isFinite(Number(savedClip.rotation))) clip.rotation = Number(savedClip.rotation);
+    if (Array.isArray(savedClip.keyframes) && savedClip.keyframes.length > 0) {
+      clip.keyframes = savedClip.keyframes.map((kf) => ({
+        id: kf.id || nextId('kf'),
+        time: Number(kf.time) || 0,
+        x: Number.isFinite(Number(kf.x)) ? Number(kf.x) : clip.x,
+        y: Number.isFinite(Number(kf.y)) ? Number(kf.y) : clip.y,
+        scale: Number.isFinite(Number(kf.scale)) ? Number(kf.scale) : clip.scale,
+        rotation: Number.isFinite(Number(kf.rotation)) ? Number(kf.rotation) : clip.rotation,
+        opacity: Number.isFinite(Number(kf.opacity)) ? Number(kf.opacity) : clip.opacity
+      }));
+    }
+
+    store.project.overlayClips.push(clip);
+    restored.push(clip);
+  }
+
+  store.syncOverlayDurations();
+  store.emit('timeline');
+  return restored;
+}
+
 export const DEFAULT_BGM_VOL = 0.06;
 
 export async function importBgmFiles(fileList, { volumeOverride = null, bgmSetId = '' } = {}) {

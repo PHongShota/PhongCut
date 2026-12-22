@@ -23,7 +23,7 @@ import {
   removeOverlayKeyframe,
   findOverlayKeyframeNear
 } from './state.js';
-import { importFiles, addMediaToTimeline, addMediaAsOverlay, importOverlayFiles, generateDemoVideo, importBgmFiles, applyBgmFromUrl, DEFAULT_BGM_VOL } from './media.js';
+import { importFiles, addMediaToTimeline, addMediaAsOverlay, importOverlayFiles, restoreOverlayLayersFromDefault, generateDemoVideo, importBgmFiles, applyBgmFromUrl, DEFAULT_BGM_VOL } from './media.js';
 import { VideoEngine } from './engine.js';
 import { TimelineUI, splitVideoAtTime, trimVideoLeftAtTime, trimVideoRightAtTime } from './timeline.js';
 import {
@@ -2153,7 +2153,12 @@ $('btnClearProject')?.addEventListener('click', () => {
   multiPartCutRanges = null;
   userRemovedBgmManually = false;
   store.emit('timeline');
-  showToast('Đã xóa sạch Timeline cũ — sẵn sàng làm video mới!', 'success');
+  if (cachedDefaultKfConfig?.layers?.length) {
+    void restoreOverlayLayersFromDefault(cachedDefaultKfConfig.layers, { replaceExisting: true });
+    showToast(`Đã xóa Timeline cũ & giữ sẵn ${cachedDefaultKfConfig.layers.length} lớp Phủ KF mặc định!`, 'success');
+  } else {
+    showToast('Đã xóa sạch Timeline cũ — sẵn sàng làm video mới!', 'success');
+  }
 });
 $('fileInput').addEventListener('change', (e) => {
   handleFileImport(e.target.files);
@@ -7210,6 +7215,206 @@ function renderOverlayPanel() {
 
 const KF_UI_STEALTH_STORAGE_KEY = 'promptcut_kf_ui_stealth_v1';
 const KF_SHOW_GIZMO_STORAGE_KEY = 'promptcut_kf_show_gizmo_v1';
+const KF_AUTO_OPTS_STORAGE_KEY = 'promptcut_kf_auto_opts_v1';
+let cachedDefaultKfConfig = null;
+
+function applyOverlayAutoOptionsToUi(opts) {
+  if (!opts || typeof opts !== 'object') return;
+  if (opts.preset && $('ovAutoPreset')) $('ovAutoPreset').value = String(opts.preset);
+  if (Number.isFinite(Number(opts.intervalSec))) {
+    const v = Math.max(0.15, Math.min(5, Number(opts.intervalSec)));
+    if ($('ovAutoInterval')) $('ovAutoInterval').value = String(v);
+    if ($('valOvAutoInterval')) $('valOvAutoInterval').textContent = `${v.toFixed(2)}s`;
+  }
+  if (Number.isFinite(Number(opts.maxRotation))) {
+    const v = Math.max(0, Math.min(1080, Math.round(Number(opts.maxRotation))));
+    if ($('ovAutoMaxRot')) $('ovAutoMaxRot').value = String(v);
+    if ($('valOvAutoMaxRot')) $('valOvAutoMaxRot').textContent = `${v}°`;
+  }
+  if (Number.isFinite(Number(opts.speed))) {
+    const v = Math.max(0.25, Math.min(16, Number(opts.speed)));
+    if ($('ovAutoSpeed')) $('ovAutoSpeed').value = String(Math.min(10, v));
+    if ($('valOvAutoSpeed')) $('valOvAutoSpeed').textContent = `${v.toFixed(2).replace(/\.?0+$/, '')}x`;
+  }
+  if (Number.isFinite(Number(opts.scale))) {
+    const pct = Math.max(15, Math.min(140, Math.round(Number(opts.scale) * 100)));
+    if ($('ovAutoScale')) $('ovAutoScale').value = String(Math.max(20, Math.min(95, pct)));
+    if ($('valOvAutoScale')) $('valOvAutoScale').textContent = `${pct}%`;
+  }
+  if (Number.isFinite(Number(opts.opacity))) {
+    const pct = Math.max(0.1, Math.min(100, Number(opts.opacity) * 100));
+    if ($('ovAutoOpacity')) $('ovAutoOpacity').value = String(pct);
+    if ($('ovAutoOpacityNum')) $('ovAutoOpacityNum').value = formatPctText(pct);
+  }
+}
+
+function saveOverlayAutoOptionsLocal() {
+  try {
+    localStorage.setItem(KF_AUTO_OPTS_STORAGE_KEY, JSON.stringify(getOverlayAutoOptions()));
+  } catch { /* ignore */ }
+}
+
+function updateDefaultKfBadge() {
+  const badge = $('ovDefaultFormBadge');
+  if (!badge) return;
+  const layers = cachedDefaultKfConfig?.layers || [];
+  if (layers.length > 0) {
+    const firstClip = layers[0]?.clip || {};
+    const opPct = formatPctText((Number(firstClip.opacity) || 0.15) * 100);
+    const spd = Number(firstClip.speed || 1).toFixed(1).replace(/\.0$/, '');
+    badge.textContent = `⭐ ${layers.length} lớp • Mờ ${opPct}% • ${spd}x`;
+  } else if (cachedDefaultKfConfig?.autoOptions) {
+    badge.textContent = '⭐ Đã lưu thông số';
+  } else {
+    badge.textContent = 'Chưa lưu';
+  }
+}
+
+async function saveDefaultKfForm() {
+  const btn = $('btnSaveDefaultKfForm');
+  const prevText = btn?.textContent || '⭐ Lưu làm mặc định';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang lưu...';
+  }
+  try {
+    const ovs = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
+    const autoOptions = getOverlayAutoOptions();
+    saveOverlayAutoOptionsLocal();
+
+    const serializedLayers = [];
+    for (let i = 0; i < ovs.length; i++) {
+      const ov = ovs[i];
+      const media = store.getMediaById(ov.mediaId);
+      if (!media) continue;
+
+      let fileName = media.savedFileName || '';
+      if (!fileName) {
+        const blob = media.blob || (media.url ? await (await fetch(media.url)).blob() : null);
+        if (!blob) continue;
+        const upRes = await fetch(`/api/overlays/upload?name=${encodeURIComponent(media.name || 'overlay.mp4')}`, {
+          method: 'POST',
+          headers: { 'x-ov-name': encodeURIComponent(media.name || 'overlay.mp4') },
+          body: blob
+        });
+        const upJson = await upRes.json();
+        if (!upRes.ok || !upJson?.ok || !upJson.fileName) {
+          throw new Error(upJson?.error || `Không thể lưu file lớp phủ O${i + 1}`);
+        }
+        fileName = upJson.fileName;
+        media.savedFileName = fileName;
+      }
+
+      serializedLayers.push({
+        name: ov.name || media.name || `Overlay ${i + 1}`,
+        kind: media.kind === 'image' ? 'image' : 'video',
+        fileName,
+        duration: Number(media.duration) || 10,
+        width: Number(media.width) || 1080,
+        height: Number(media.height) || 1920,
+        clip: {
+          duration: Number(ov.duration) || 15,
+          preset: ov.preset || 'turbo_spin',
+          intervalSec: Number(ov.intervalSec) || 0.5,
+          maxRotation: Number.isFinite(Number(ov.maxRotation)) ? Number(ov.maxRotation) : 360,
+          speed: Number(ov.speed) || 2.5,
+          scale: Number(ov.scale) || 0.48,
+          opacity: Number.isFinite(Number(ov.opacity)) ? Number(ov.opacity) : 0.15,
+          loop: ov.loop !== false,
+          fitToVideo: ov.fitToVideo !== false,
+          enabled: ov.enabled !== false,
+          autoKeyframe: ov.autoKeyframe !== false,
+          x: Number.isFinite(Number(ov.x)) ? Number(ov.x) : 0.5,
+          y: Number.isFinite(Number(ov.y)) ? Number(ov.y) : 0.5,
+          rotation: Number.isFinite(Number(ov.rotation)) ? Number(ov.rotation) : 0,
+          layerIndex: i,
+          keyframes: Array.isArray(ov.keyframes) ? ov.keyframes.map((k) => ({
+            id: k.id,
+            time: Number(k.time) || 0,
+            x: Number(k.x) || 0.5,
+            y: Number(k.y) || 0.5,
+            scale: Number(k.scale) || 0.48,
+            rotation: Number(k.rotation) || 0,
+            opacity: Number.isFinite(Number(k.opacity)) ? Number(k.opacity) : 0.15
+          })) : []
+        }
+      });
+    }
+
+    const res = await fetch('/api/overlays/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoOptions, layers: serializedLayers })
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || 'Không thể lưu Form Keyframe mặc định.');
+    }
+    cachedDefaultKfConfig = data.config;
+    updateDefaultKfBadge();
+    showToast(
+      serializedLayers.length > 0
+        ? `⭐ Đã lưu sẵn Form Keyframe mặc định (${serializedLayers.length} lớp phủ + toàn bộ Keyframe) — mỗi lần mở app tự nạp sẵn!`
+        : '⭐ Đã lưu thông số Keyframe mặc định (hãy thêm lớp phủ rồi bấm lưu lại nếu muốn tự nạp cả file phủ)!',
+      'success'
+    );
+  } catch (err) {
+    showToast(err?.message || 'Lỗi khi lưu Form Keyframe mặc định.', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
+async function loadAndApplyDefaultKfForm({ silent = false, replaceExisting = false } = {}) {
+  try {
+    const res = await fetch('/api/overlays/default', { cache: 'no-store' });
+    const data = await res.json();
+    if (!data?.ok || !data.config) {
+      cachedDefaultKfConfig = null;
+      updateDefaultKfBadge();
+      if (!silent) showToast('Chưa có Form Keyframe mặc định nào được lưu.', 'error');
+      return;
+    }
+    cachedDefaultKfConfig = data.config;
+    if (data.config.autoOptions) {
+      applyOverlayAutoOptionsToUi(data.config.autoOptions);
+      saveOverlayAutoOptionsLocal();
+    }
+    updateDefaultKfBadge();
+
+    const layers = Array.isArray(data.config.layers) ? data.config.layers : [];
+    const curCount = (store.project.overlayClips || []).length;
+    if (layers.length > 0 && (replaceExisting || curCount === 0)) {
+      await restoreOverlayLayersFromDefault(layers, { replaceExisting: true });
+      renderOverlayPanel();
+      engine.renderCurrentFrame();
+      if (!silent) showToast(`⭐ Đã nạp lại ${layers.length} lớp Form Keyframe mặc định!`, 'success');
+    } else if (!silent) {
+      showToast('Đã nạp thông số Keyframe mặc định.', 'success');
+    }
+  } catch {
+    if (!silent) showToast('Không thể đọc Form Keyframe mặc định từ máy chủ.', 'error');
+  }
+}
+
+async function clearDefaultKfForm() {
+  try {
+    await fetch('/api/overlays/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: true })
+    });
+    cachedDefaultKfConfig = null;
+    try { localStorage.removeItem(KF_AUTO_OPTS_STORAGE_KEY); } catch { /* ignore */ }
+    updateDefaultKfBadge();
+    showToast('Đã xóa Form Keyframe mặc định.');
+  } catch {
+    showToast('Không thể xóa Form Keyframe mặc định.', 'error');
+  }
+}
 
 function applyKfUiVisibility(hidden, { silent = false } = {}) {
   const isHidden = Boolean(hidden);
@@ -7343,26 +7548,44 @@ function bindOverlayControls() {
     showToast('Đã xóa toàn bộ lớp phủ Keyframe.');
   });
 
-  // Live auto-generator slider value labels
+  // Restore saved auto-generator options immediately from localStorage, then hydrate full Default Keyframe Form (layers + media files) from server disk!
+  try {
+    const localAuto = JSON.parse(localStorage.getItem(KF_AUTO_OPTS_STORAGE_KEY) || 'null');
+    if (localAuto) applyOverlayAutoOptionsToUi(localAuto);
+  } catch { /* ignore */ }
+  void loadAndApplyDefaultKfForm({ silent: true, replaceExisting: false });
+
+  $('btnSaveDefaultKfForm')?.addEventListener('click', () => void saveDefaultKfForm());
+  $('btnReloadDefaultKfForm')?.addEventListener('click', () => void loadAndApplyDefaultKfForm({ silent: false, replaceExisting: true }));
+  $('btnClearDefaultKfForm')?.addEventListener('click', () => void clearDefaultKfForm());
+
+  // Live auto-generator slider value labels (auto-persist local defaults too)
+  $('ovAutoPreset')?.addEventListener('change', () => saveOverlayAutoOptionsLocal());
   $('ovAutoInterval')?.addEventListener('input', (e) => {
     if ($('valOvAutoInterval')) $('valOvAutoInterval').textContent = `${Number(e.target.value).toFixed(2)}s`;
+    saveOverlayAutoOptionsLocal();
   });
   $('ovAutoMaxRot')?.addEventListener('input', (e) => {
     if ($('valOvAutoMaxRot')) $('valOvAutoMaxRot').textContent = `${Math.round(Number(e.target.value))}°`;
+    saveOverlayAutoOptionsLocal();
   });
   $('ovAutoSpeed')?.addEventListener('input', (e) => {
     if ($('valOvAutoSpeed')) $('valOvAutoSpeed').textContent = `${Number(e.target.value).toFixed(2).replace(/\.?0+$/, '')}x`;
+    saveOverlayAutoOptionsLocal();
   });
   $('ovAutoScale')?.addEventListener('input', (e) => {
     if ($('valOvAutoScale')) $('valOvAutoScale').textContent = `${Math.round(Number(e.target.value))}%`;
+    saveOverlayAutoOptionsLocal();
   });
   $('ovAutoOpacity')?.addEventListener('input', (e) => {
     const v = Math.max(0.1, Math.min(100, Number(e.target.value) || 0.1));
     if ($('ovAutoOpacityNum')) $('ovAutoOpacityNum').value = formatPctText(v);
+    saveOverlayAutoOptionsLocal();
   });
   $('ovAutoOpacityNum')?.addEventListener('input', (e) => {
     const v = Math.max(0.1, Math.min(100, Number(e.target.value) || 0.1));
     if ($('ovAutoOpacity')) $('ovAutoOpacity').value = String(v);
+    saveOverlayAutoOptionsLocal();
   });
 
   const regenClipKeyframes = (ov, idx, customOpts = null) => {

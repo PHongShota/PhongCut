@@ -18,3 +18,5 @@ Thumbs.db
 .saved-censor-config.json
 .saved-bgm-config.json
 .saved-bgm/
+.saved-overlays-config.json
+.saved-overlays/

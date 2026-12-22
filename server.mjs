@@ -1081,6 +1081,192 @@ async function handleApi(req, res, pathname, url) {
       return;
     }
 
+    // 4d-overlays. Persistent Default Keyframe Overlay Form (auto-loaded on startup & new projects!)
+    if (pathname === '/api/overlays/default' && req.method === 'GET') {
+      const ovConfigFile = path.join(__dirname, '.saved-overlays-config.json');
+      const ovDir = path.join(__dirname, '.saved-overlays');
+      try {
+        if (fsSync.existsSync(ovConfigFile)) {
+          const parsed = JSON.parse(await fs.readFile(ovConfigFile, 'utf8'));
+          const rawLayers = Array.isArray(parsed?.layers) ? parsed.layers : [];
+          const validLayers = [];
+          for (const layer of rawLayers) {
+            const fname = path.basename(String(layer?.fileName || ''));
+            if (!fname) continue;
+            const fullPath = path.join(ovDir, fname);
+            if (!fsSync.existsSync(fullPath)) continue;
+            validLayers.push({
+              ...layer,
+              fileName: fname,
+              url: `/api/overlays/file/${encodeURIComponent(fname)}`
+            });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            config: {
+              autoOptions: parsed?.autoOptions && typeof parsed.autoOptions === 'object' ? parsed.autoOptions : null,
+              layers: validLayers,
+              updatedAt: parsed?.updatedAt || Date.now()
+            }
+          });
+        }
+      } catch { /* ignore */ }
+      return sendJson(res, 200, { ok: true, config: null });
+    }
+
+    if (pathname === '/api/overlays/upload' && req.method === 'POST') {
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const originalName = decodeURIComponent(String(req.headers['x-ov-name'] || url.searchParams.get('name') || 'overlay.mp4'));
+      const rawExt = path.extname(originalName).toLowerCase();
+      const safeExt = ['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(rawExt) ? rawExt : '.mp4';
+      const ovDir = path.join(__dirname, '.saved-overlays');
+      await fs.mkdir(ovDir, { recursive: true });
+      const fileName = `ov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${safeExt}`;
+      const destPath = path.join(ovDir, fileName);
+      const maxBytes = 150 * 1024 * 1024;
+      let written = 0;
+      await new Promise((resolve, reject) => {
+        const ws = fsSync.createWriteStream(destPath);
+        let failed = false;
+        const fail = (err) => {
+          if (failed) return;
+          failed = true;
+          ws.destroy();
+          fs.unlink(destPath).catch(() => {});
+          reject(err);
+        };
+        req.on('data', (chunk) => {
+          written += chunk.length;
+          if (written > maxBytes) {
+            req.destroy();
+            fail(new Error('File lớp phủ vượt quá giới hạn 150MB.'));
+          }
+        });
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        fileName,
+        url: `/api/overlays/file/${encodeURIComponent(fileName)}`,
+        size: written
+      });
+    }
+
+    if (pathname === '/api/overlays/default' && req.method === 'POST') {
+      const body = await readJsonBody(req, 10 * 1024 * 1024);
+      const ovConfigFile = path.join(__dirname, '.saved-overlays-config.json');
+      const ovDir = path.join(__dirname, '.saved-overlays');
+
+      if (body.clear) {
+        try { if (fsSync.existsSync(ovConfigFile)) await fs.unlink(ovConfigFile); } catch { /* ignore */ }
+        try {
+          if (fsSync.existsSync(ovDir)) {
+            const entries = await fs.readdir(ovDir);
+            for (const f of entries) await fs.unlink(path.join(ovDir, f)).catch(() => {});
+          }
+        } catch { /* ignore */ }
+        return sendJson(res, 200, { ok: true, cleared: true });
+      }
+
+      const safeLayers = (Array.isArray(body.layers) ? body.layers : [])
+        .slice(0, 12)
+        .map((l) => ({
+          name: String(l?.name || 'overlay'),
+          kind: l?.kind === 'image' ? 'image' : 'video',
+          fileName: path.basename(String(l?.fileName || '')),
+          duration: Number(l?.duration) || 10,
+          width: Number(l?.width) || 1080,
+          height: Number(l?.height) || 1920,
+          clip: l?.clip && typeof l.clip === 'object' ? l.clip : {}
+        }))
+        .filter((l) => l.fileName);
+
+      const savedPayload = {
+        autoOptions: body.autoOptions && typeof body.autoOptions === 'object' ? body.autoOptions : null,
+        layers: safeLayers,
+        updatedAt: Date.now()
+      };
+
+      if (!IS_RENDER) {
+        await fs.mkdir(ovDir, { recursive: true });
+        await fs.writeFile(ovConfigFile, JSON.stringify(savedPayload, null, 2), 'utf8');
+        // Clean up orphaned overlay files no longer referenced
+        try {
+          const keep = new Set(safeLayers.map((l) => l.fileName));
+          const existingFiles = await fs.readdir(ovDir);
+          for (const f of existingFiles) {
+            if (!keep.has(f)) {
+              await fs.unlink(path.join(ovDir, f)).catch(() => {});
+            }
+          }
+        } catch { /* ignore */ }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        config: {
+          ...savedPayload,
+          layers: safeLayers.map((l) => ({ ...l, url: `/api/overlays/file/${encodeURIComponent(l.fileName)}` }))
+        }
+      });
+    }
+
+    if (pathname.startsWith('/api/overlays/file/') && req.method === 'GET') {
+      const safeName = path.basename(decodeURIComponent(pathname.slice('/api/overlays/file/'.length)));
+      const filePath = path.join(__dirname, '.saved-overlays', safeName);
+      if (!safeName || !fsSync.existsSync(filePath)) {
+        return sendJson(res, 404, { error: 'Không tìm thấy file lớp phủ đã lưu.' });
+      }
+      const ext = path.extname(safeName).toLowerCase();
+      const mimeMap = {
+        '.mp4': 'video/mp4',
+        '.m4v': 'video/mp4',
+        '.mov': 'video/quicktime',
+        '.webm': 'video/webm',
+        '.mkv': 'video/x-matroska',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif'
+      };
+      const mimeType = mimeMap[ext] || 'application/octet-stream';
+      const stat = await fs.stat(filePath);
+      const total = stat.size;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+        const start = Math.max(0, Number.parseInt(startStr, 10) || 0);
+        const end = endStr ? Math.min(total - 1, Number.parseInt(endStr, 10)) : total - 1;
+        if (start >= total || end < start) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Type': mimeType,
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Cache-Control': 'no-cache'
+        });
+        fsSync.createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': mimeType,
+        'Content-Length': total,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-cache'
+      });
+      fsSync.createReadStream(filePath).pipe(res);
+      return;
+    }
+
     // 4e. Permanent sensitive-word censor config (saved to .saved-censor-config.json on local disk!)
     if (pathname === '/api/censor/config' && req.method === 'GET') {
       const cfgFile = path.join(__dirname, '.saved-censor-config.json');
