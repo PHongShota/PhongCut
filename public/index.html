@@ -383,7 +383,9 @@
                   <label>Ngang (X)<input id="tplTitleTopX" type="range" min="0" max="100" step="1" value="50"></label>
                   <label>Dọc (Y)<input id="tplTitleTopY" type="range" min="0" max="100" step="1" value="10"></label>
                 </div>
-                <div class="row-buttons"><button id="btnTitleTopReset" class="btn-secondary" type="button">Title trên về mặc định</button></div>
+                <div class="field-row" style="margin-top:6px"><label>Cỡ chữ Title trên</label><span id="valTplTitleTopScale">100%</span></div>
+                <input id="tplTitleTopScale" type="range" min="0.4" max="2.2" step="0.05" value="1">
+                <div class="row-buttons" style="margin-top:4px"><button id="btnTitleTopReset" class="btn-secondary" type="button">Title trên về mặc định</button></div>
               </div>
 
               <div class="field-group">
@@ -394,7 +396,9 @@
                   <label>Ngang (X)<input id="tplTitleBottomX" type="range" min="0" max="100" step="1" value="50"></label>
                   <label>Dọc (Y)<input id="tplTitleBottomY" type="range" min="0" max="100" step="1" value="16"></label>
                 </div>
-                <div class="row-buttons"><button id="btnTitleBottomReset" class="btn-secondary" type="button">Title dưới về mặc định</button></div>
+                <div class="field-row" style="margin-top:6px"><label>Cỡ chữ Title dưới</label><span id="valTplTitleBottomScale">100%</span></div>
+                <input id="tplTitleBottomScale" type="range" min="0.4" max="2.2" step="0.05" value="1">
+                <div class="row-buttons" style="margin-top:4px"><button id="btnTitleBottomReset" class="btn-secondary" type="button">Title dưới về mặc định</button></div>
               </div>
 
               <div class="field-group">
@@ -444,8 +448,8 @@
               </div>
 
               <div class="field-group">
-                <div class="field-row"><label>Cỡ chữ tiêu đề</label><span id="valTplScale">100%</span></div>
-                <input id="tplTitleScale" type="range" min="0.65" max="1.4" step="0.05" value="1">
+                <div class="field-row"><label>Cỡ chữ tiêu đề (Chung cả 2 dòng)</label><span id="valTplScale">100%</span></div>
+                <input id="tplTitleScale" type="range" min="0.4" max="2.2" step="0.05" value="1">
               </div>
 
               <div class="field-group">

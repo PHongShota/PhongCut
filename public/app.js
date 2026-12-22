@@ -4140,6 +4140,9 @@ function renderTemplateControls() {
     if ($(`tplTitle${key}X`)) $(`tplTitle${key}X`).value = String(xPct);
     if ($(`tplTitle${key}Y`)) $(`tplTitle${key}Y`).value = String(yPct);
     if ($(`valTplTitle${key}`)) $(`valTplTitle${key}`).textContent = `X ${xPct}% • Y ${yPct}%`;
+    const tScale = Number.isFinite(Number(tpl[`title${key}Scale`])) ? Number(tpl[`title${key}Scale`]) : 1;
+    if ($(`tplTitle${key}Scale`)) $(`tplTitle${key}Scale`).value = String(tScale);
+    if ($(`valTplTitle${key}Scale`)) $(`valTplTitle${key}Scale`).textContent = `${Math.round(tScale * 100)}%`;
   }
 
   // Sync Part position & scale sliders
@@ -4419,9 +4422,13 @@ function bindTemplateControls() {
         t[`title${key}${axis}`] = Math.max(0, Math.min(1, Number(e.target.value) / 100));
       }));
     }
+    $(`tplTitle${key}Scale`)?.addEventListener('input', (e) => updateTpl((t) => {
+      t[`title${key}Scale`] = Math.max(0.4, Math.min(2.2, Number(e.target.value) || 1));
+    }));
     $(`btnTitle${key}Reset`)?.addEventListener('click', () => updateTpl((t) => {
       t[`title${key}X`] = null;
       t[`title${key}Y`] = null;
+      t[`title${key}Scale`] = 1.0;
     }, true));
   }
   $('tplTitleTopColor')?.addEventListener('input', (e) => updateTpl((t) => { t.titleTopColor = e.target.value; }));
@@ -4454,7 +4461,7 @@ function bindTemplateControls() {
     updateTpl((t) => { t.highlightColor = color; }, true);
   });
   $('tplBgColor').addEventListener('input', (e) => updateTpl((t) => { t.bgColor = e.target.value; }));
-  $('tplTitleScale').addEventListener('input', (e) => updateTpl((t) => { t.titleScale = Number(e.target.value); }));
+  $('tplTitleScale').addEventListener('input', (e) => updateTpl((t) => { t.titleScale = Math.max(0.4, Math.min(2.2, Number(e.target.value) || 1)); }));
   $('tplBoxOffsetX')?.addEventListener('input', (e) => updateTpl((t) => { t.boxOffsetX = Number(e.target.value); }));
   $('tplBoxOffsetY').addEventListener('input', (e) => updateTpl((t) => { t.boxOffsetY = Number(e.target.value); }));
 
@@ -4586,7 +4593,9 @@ function bindTemplateControls() {
         mergedTpl[k] = null;
       }
     }
-    mergedTpl.titleScale = Math.max(0.65, Math.min(1.4, Number(mergedTpl.titleScale) || 1));
+    mergedTpl.titleScale = Math.max(0.4, Math.min(2.2, Number(mergedTpl.titleScale) || 1));
+    mergedTpl.titleTopScale = Math.max(0.4, Math.min(2.2, Number(mergedTpl.titleTopScale) || 1));
+    mergedTpl.titleBottomScale = Math.max(0.4, Math.min(2.2, Number(mergedTpl.titleBottomScale) || 1));
     mergedTpl.boxOffsetY = Math.max(-100, Math.min(100, Number(mergedTpl.boxOffsetY) || 0));
     store.project.template = mergedTpl;
 

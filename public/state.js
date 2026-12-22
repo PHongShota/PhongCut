@@ -639,6 +639,8 @@ export function createDefaultTemplate() {
     watermarkScale: 1.0, // 0.5 .. 1.8
     outerBlur: false,
     titleScale: 1.0,
+    titleTopScale: 1.0,
+    titleBottomScale: 1.0,
     boxOffsetX: 0,
     boxOffsetY: 0,
     showPartUnderline: true
