@@ -1,0 +1,490 @@
+{
+  "autoOptions": {
+    "preset": "turbo_spin",
+    "intervalSec": 0.2,
+    "maxRotation": 1080,
+    "speed": 8,
+    "scale": 0.48,
+    "opacity": 0.15
+  },
+  "layers": [
+    {
+      "name": "Sorry, can't make it. I've got a book to finish and fictional men to_7721883150347177239.mp4",
+      "kind": "video",
+      "fileName": "ov_1797927073294_tekz7.mp4",
+      "duration": 9.636009,
+      "width": 1080,
+      "height": 1920,
+      "clip": {
+        "duration": 9.636009,
+        "preset": "turbo_spin",
+        "intervalSec": 0.2,
+        "maxRotation": 1080,
+        "speed": 10,
+        "scale": 0.48,
+        "opacity": 0.005,
+        "loop": true,
+        "fitToVideo": true,
+        "enabled": true,
+        "autoKeyframe": true,
+        "x": 0.7268,
+        "y": 0.8015,
+        "rotation": 0,
+        "layerIndex": 0,
+        "keyframes": [
+          {
+            "id": "kf_mxyfcs3n_27",
+            "time": 0,
+            "x": 0.3779,
+            "y": 0.5658,
+            "scale": 0.611,
+            "rotation": 0,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_28",
+            "time": 0.14,
+            "x": 0.6018,
+            "y": 0.5556,
+            "scale": 0.624,
+            "rotation": 881,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_29",
+            "time": 0.332,
+            "x": 0.6774,
+            "y": 0.3387,
+            "scale": 0.455,
+            "rotation": 1708,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_30",
+            "time": 0.502,
+            "x": 0.3697,
+            "y": 0.6748,
+            "scale": 0.469,
+            "rotation": 2839,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_31",
+            "time": 0.728,
+            "x": 0.673,
+            "y": 0.6359,
+            "scale": 0.417,
+            "rotation": 3742,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_32",
+            "time": 0.904,
+            "x": 0.6116,
+            "y": 0.4652,
+            "scale": 0.635,
+            "rotation": 2866,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_33",
+            "time": 1.093,
+            "x": 0.1712,
+            "y": 0.3026,
+            "scale": 0.493,
+            "rotation": 3810,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_34",
+            "time": 1.3,
+            "x": 0.6859,
+            "y": 0.1674,
+            "scale": 0.417,
+            "rotation": 4631,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_35",
+            "time": 1.508,
+            "x": 0.7822,
+            "y": 0.5731,
+            "scale": 0.566,
+            "rotation": 5833,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_36",
+            "time": 1.681,
+            "x": 0.794,
+            "y": 0.6563,
+            "scale": 0.348,
+            "rotation": -1400,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_37",
+            "time": 1.862,
+            "x": 0.7274,
+            "y": 0.4315,
+            "scale": 0.38,
+            "rotation": -2232,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_38",
+            "time": 2.057,
+            "x": 0.2378,
+            "y": 0.4338,
+            "scale": 0.518,
+            "rotation": -1032,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_39",
+            "time": 2.306,
+            "x": 0.4968,
+            "y": 0.8377,
+            "scale": 0.379,
+            "rotation": -67,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_40",
+            "time": 2.458,
+            "x": 0.7206,
+            "y": 0.7306,
+            "scale": 0.432,
+            "rotation": 1012,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_41",
+            "time": 2.635,
+            "x": 0.1793,
+            "y": 0.5932,
+            "scale": 0.453,
+            "rotation": 2226,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_42",
+            "time": 2.78,
+            "x": 0.7351,
+            "y": 0.4909,
+            "scale": 0.497,
+            "rotation": 1350,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_43",
+            "time": 3.007,
+            "x": 0.719,
+            "y": 0.2921,
+            "scale": 0.578,
+            "rotation": 2552,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_44",
+            "time": 3.252,
+            "x": 0.3166,
+            "y": 0.3904,
+            "scale": 0.408,
+            "rotation": 3473,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_45",
+            "time": 3.506,
+            "x": 0.7089,
+            "y": 0.7044,
+            "scale": 0.348,
+            "rotation": 4593,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_46",
+            "time": 3.68,
+            "x": 0.4479,
+            "y": 0.4289,
+            "scale": 0.658,
+            "rotation": 5557,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_47",
+            "time": 3.846,
+            "x": 0.2767,
+            "y": 0.3099,
+            "scale": 0.521,
+            "rotation": 4350,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_48",
+            "time": 4.037,
+            "x": 0.3724,
+            "y": 0.8318,
+            "scale": 0.599,
+            "rotation": 5518,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_49",
+            "time": 4.189,
+            "x": 0.7098,
+            "y": 0.8236,
+            "scale": 0.494,
+            "rotation": -1277,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_50",
+            "time": 4.334,
+            "x": 0.6268,
+            "y": 0.6312,
+            "scale": 0.483,
+            "rotation": -214,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_51",
+            "time": 4.589,
+            "x": 0.1411,
+            "y": 0.4172,
+            "scale": 0.502,
+            "rotation": 914,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_52",
+            "time": 4.736,
+            "x": 0.3638,
+            "y": 0.7748,
+            "scale": 0.508,
+            "rotation": -313,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_53",
+            "time": 4.888,
+            "x": 0.7452,
+            "y": 0.485,
+            "scale": 0.435,
+            "rotation": 658,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_54",
+            "time": 5.059,
+            "x": 0.1831,
+            "y": 0.7267,
+            "scale": 0.401,
+            "rotation": 1780,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_55",
+            "time": 5.277,
+            "x": 0.5154,
+            "y": 0.4192,
+            "scale": 0.567,
+            "rotation": 2604,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_56",
+            "time": 5.51,
+            "x": 0.6628,
+            "y": 0.274,
+            "scale": 0.475,
+            "rotation": 3747,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_57",
+            "time": 5.69,
+            "x": 0.3588,
+            "y": 0.3789,
+            "scale": 0.618,
+            "rotation": 2578,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_58",
+            "time": 5.842,
+            "x": 0.6983,
+            "y": 0.8273,
+            "scale": 0.66,
+            "rotation": 3488,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_59",
+            "time": 6.072,
+            "x": 0.2458,
+            "y": 0.5407,
+            "scale": 0.586,
+            "rotation": 4498,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_60",
+            "time": 6.328,
+            "x": 0.3325,
+            "y": 0.4259,
+            "scale": 0.587,
+            "rotation": 5345,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_61",
+            "time": 6.554,
+            "x": 0.6129,
+            "y": 0.1954,
+            "scale": 0.438,
+            "rotation": -1266,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_62",
+            "time": 6.756,
+            "x": 0.3176,
+            "y": 0.5072,
+            "scale": 0.518,
+            "rotation": -2259,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_63",
+            "time": 6.928,
+            "x": 0.6779,
+            "y": 0.6509,
+            "scale": 0.465,
+            "rotation": -1350,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_64",
+            "time": 7.148,
+            "x": 0.6917,
+            "y": 0.45,
+            "scale": 0.435,
+            "rotation": -360,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_65",
+            "time": 7.328,
+            "x": 0.6568,
+            "y": 0.1576,
+            "scale": 0.61,
+            "rotation": 878,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_66",
+            "time": 7.575,
+            "x": 0.3506,
+            "y": 0.5716,
+            "scale": 0.645,
+            "rotation": 2053,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_67",
+            "time": 7.723,
+            "x": 0.7584,
+            "y": 0.7236,
+            "scale": 0.537,
+            "rotation": 994,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_68",
+            "time": 7.955,
+            "x": 0.5287,
+            "y": 0.6229,
+            "scale": 0.615,
+            "rotation": 1970,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_69",
+            "time": 8.146,
+            "x": 0.3586,
+            "y": 0.3822,
+            "scale": 0.538,
+            "rotation": 2981,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_70",
+            "time": 8.393,
+            "x": 0.7932,
+            "y": 0.1693,
+            "scale": 0.342,
+            "rotation": 4152,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_71",
+            "time": 8.621,
+            "x": 0.8029,
+            "y": 0.5241,
+            "scale": 0.555,
+            "rotation": 5038,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_72",
+            "time": 8.859,
+            "x": 0.3419,
+            "y": 0.6563,
+            "scale": 0.36,
+            "rotation": 3802,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_73",
+            "time": 9.004,
+            "x": 0.7257,
+            "y": 0.5571,
+            "scale": 0.65,
+            "rotation": 4689,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_74",
+            "time": 9.175,
+            "x": 0.6643,
+            "y": 0.1972,
+            "scale": 0.51,
+            "rotation": 5716,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_75",
+            "time": 9.395,
+            "x": 0.5758,
+            "y": 0.7725,
+            "scale": 0.537,
+            "rotation": -1367,
+            "opacity": 0.005
+          },
+          {
+            "id": "kf_mxyfcs3n_76",
+            "time": 9.636,
+            "x": 0.7381,
+            "y": 0.5381,
+            "scale": 0.536,
+            "rotation": -469,
+            "opacity": 0.005
+          }
+        ]
+      }
+    }
+  ],
+  "updatedAt": 1797927073300
+}
