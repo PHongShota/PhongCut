@@ -21,7 +21,7 @@ export class VideoEngine {
     this.overlayHitBoxes = [];
     this.videoBoxSelected = false;
     this.videoBoxHandles = null;
-    this.stealthHideOverlays = false;
+    this.stealthHideOverlays = true;
     this.showOverlayGizmo = false;
     this.rafId = null;
     this.lastFrameMs = 0;

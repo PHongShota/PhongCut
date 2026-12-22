@@ -7206,15 +7206,14 @@ function applyKfUiVisibility(hidden, { silent = false } = {}) {
   const isHidden = Boolean(hidden);
   engine.stealthHideOverlays = isHidden;
   document.body.classList.toggle('kf-ui-hidden', isHidden);
-  try { localStorage.setItem(KF_UI_STEALTH_STORAGE_KEY, isHidden ? '1' : '0'); } catch { /* ignore */ }
 
   const btn = $('btnToggleKfUi');
   if (btn) {
     btn.classList.toggle('kf-on', !isHidden);
     btn.textContent = isHidden ? '◇' : '◆';
     btn.title = isHidden
-      ? 'Đang ẩn giao diện Keyframe trên màn hình edit (vẫn xuất bình thường) • Bấm hoặc Ctrl+Shift+K để bật lại'
-      : 'Đang hiện giao diện Keyframe • Bấm hoặc Ctrl+Shift+K để ẩn khỏi màn hình edit';
+      ? 'Đang ẩn chức năng Phủ KF trên thanh công cụ (vẫn xuất bình thường) • Bấm hoặc Ctrl+Shift+K để bật'
+      : 'Đang hiện chức năng Phủ KF trên thanh công cụ • Bấm hoặc Ctrl+Shift+K để ẩn lại';
   }
 
   if (isHidden) {
@@ -7230,8 +7229,8 @@ function applyKfUiVisibility(hidden, { silent = false } = {}) {
   if (!silent) {
     showToast(
       isHidden
-        ? 'Đã ẩn toàn bộ giao diện & hộp Keyframe khỏi màn hình edit (vẫn xuất video bình thường • Ctrl+Shift+K để mở lại).'
-        : 'Đã bật lại hiển thị Keyframe trên màn hình edit.',
+        ? 'Đã ẩn chức năng Phủ KF khỏi thanh công cụ (vẫn xuất video bình thường • bấm ◇ hoặc Ctrl+Shift+K để bật lại).'
+        : 'Đã bật chức năng Phủ KF trên thanh công cụ.',
       'success'
     );
   }
@@ -7275,15 +7274,14 @@ function applyKfGizmoVisibility(showBox, { silent = false } = {}) {
 }
 
 function bindOverlayControls() {
-  // Restore stealth & gizmo preferences (default: hide floating cyan box while keeping KF toolbox visible!)
-  let savedStealth = false;
+  // Always hide Phủ KF toolbar & overlay UI by default on startup unless the user presses the toggle button (◇ / Ctrl+Shift+K).
   let savedGizmo = false;
   try {
-    savedStealth = localStorage.getItem(KF_UI_STEALTH_STORAGE_KEY) === '1';
+    localStorage.removeItem(KF_UI_STEALTH_STORAGE_KEY);
     savedGizmo = localStorage.getItem(KF_SHOW_GIZMO_STORAGE_KEY) === '1';
   } catch { /* ignore */ }
   applyKfGizmoVisibility(savedGizmo, { silent: true });
-  applyKfUiVisibility(savedStealth, { silent: true });
+  applyKfUiVisibility(true, { silent: true });
 
   $('btnToggleKfUi')?.addEventListener('click', () => toggleKfUiStealth());
   $('btnHideKfWorkspace')?.addEventListener('click', () => applyKfUiVisibility(true));
