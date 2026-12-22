@@ -605,7 +605,28 @@ function buildFullSourceClipFromMedia(media, styleRefClip = null) {
 
 function getBaseSourceForParts() {
   if (isSnapshotValidForCurrentProject()) {
-    const computed = computeVideoClipLayout(multiPartSourceSnapshot.videoClips);
+    // Always sync latest visual framing (fitMode, scale, scaleX/Y, x/y, rotation, flip, color) from current timeline clip so Part 2/3/4 exports NEVER revert to old un-stretched snapshot!
+    const refClip = store.project.videoClips[0] || null;
+    const syncedClips = multiPartSourceSnapshot.videoClips.map((sc) => {
+      if (!refClip || sc.mediaId !== refClip.mediaId) return sc;
+      return {
+        ...sc,
+        fitMode: refClip.fitMode || store.project.globalFitMode || sc.fitMode || 'cover',
+        scale: refClip.scale ?? sc.scale ?? 1,
+        scaleX: refClip.scaleX ?? sc.scaleX ?? 1,
+        scaleY: refClip.scaleY ?? sc.scaleY ?? 1,
+        x: refClip.x ?? sc.x ?? 0,
+        y: refClip.y ?? sc.y ?? 0,
+        rotation: refClip.rotation ?? sc.rotation ?? 0,
+        flipH: refClip.flipH ?? sc.flipH ?? false,
+        flipV: refClip.flipV ?? sc.flipV ?? false,
+        filter: refClip.filter ?? sc.filter ?? 'none',
+        brightness: refClip.brightness ?? sc.brightness ?? 1,
+        contrast: refClip.contrast ?? sc.contrast ?? 1,
+        saturation: refClip.saturation ?? sc.saturation ?? 1
+      };
+    });
+    const computed = computeVideoClipLayout(syncedClips);
     return {
       computed,
       origSubs: structuredClone(multiPartSourceSnapshot.textClips),
@@ -3115,16 +3136,69 @@ function bindVideoInspector() {
     store.emit('inspector');
   };
 
-  $('insFitMode').addEventListener('change', (e) => update((c) => { c.fitMode = e.target.value; }, true));
-  $('insScale').addEventListener('input', (e) => update((c) => { c.scale = Number(e.target.value); }));
-  $('insScaleX')?.addEventListener('input', (e) => update((c) => { c.scaleX = Number(e.target.value); }));
-  $('insScaleY')?.addEventListener('input', (e) => update((c) => { c.scaleY = Number(e.target.value); }));
-  $('insPosX').addEventListener('input', (e) => update((c) => { c.x = Number(e.target.value); }));
-  $('insPosY').addEventListener('input', (e) => update((c) => { c.y = Number(e.target.value); }));
-  $('insRotation').addEventListener('input', (e) => update((c) => { c.rotation = Number(e.target.value); }));
-  $('btnFlipH').addEventListener('click', () => update((c) => { c.flipH = !c.flipH; }, true));
-  $('btnFlipV').addEventListener('click', () => update((c) => { c.flipV = !c.flipV; }, true));
-  $('btnResetTransform').addEventListener('click', () => update((c) => { c.scale = 1; c.scaleX = 1; c.scaleY = 1; c.x = 0; c.y = 0; c.rotation = 0; c.flipH = false; c.flipV = false; }, true));
+  const syncVisualPropToSiblingParts = (clip, prop, val) => {
+    for (const other of store.project.videoClips) {
+      if (other.id !== clip.id && other.mediaId === clip.mediaId) {
+        other[prop] = val;
+      }
+    }
+    if (multiPartSourceSnapshot?.videoClips) {
+      for (const sc of multiPartSourceSnapshot.videoClips) {
+        if (sc.mediaId === clip.mediaId) sc[prop] = val;
+      }
+    }
+  };
+
+  $('insFitMode').addEventListener('change', (e) => update((c) => {
+    const mode = e.target.value;
+    c.fitMode = mode;
+    store.project.globalFitMode = mode;
+    syncVisualPropToSiblingParts(c, 'fitMode', mode);
+    schedulePersistActiveForm();
+  }, true));
+  $('insScale').addEventListener('input', (e) => update((c) => {
+    const v = Number(e.target.value);
+    c.scale = v;
+    syncVisualPropToSiblingParts(c, 'scale', v);
+  }));
+  $('insScaleX')?.addEventListener('input', (e) => update((c) => {
+    const v = Number(e.target.value);
+    c.scaleX = v;
+    syncVisualPropToSiblingParts(c, 'scaleX', v);
+  }));
+  $('insScaleY')?.addEventListener('input', (e) => update((c) => {
+    const v = Number(e.target.value);
+    c.scaleY = v;
+    syncVisualPropToSiblingParts(c, 'scaleY', v);
+  }));
+  $('insPosX').addEventListener('input', (e) => update((c) => {
+    const v = Number(e.target.value);
+    c.x = v;
+    syncVisualPropToSiblingParts(c, 'x', v);
+  }));
+  $('insPosY').addEventListener('input', (e) => update((c) => {
+    const v = Number(e.target.value);
+    c.y = v;
+    syncVisualPropToSiblingParts(c, 'y', v);
+  }));
+  $('insRotation').addEventListener('input', (e) => update((c) => {
+    const v = Number(e.target.value);
+    c.rotation = v;
+    syncVisualPropToSiblingParts(c, 'rotation', v);
+  }));
+  $('btnFlipH').addEventListener('click', () => update((c) => {
+    c.flipH = !c.flipH;
+    syncVisualPropToSiblingParts(c, 'flipH', c.flipH);
+  }, true));
+  $('btnFlipV').addEventListener('click', () => update((c) => {
+    c.flipV = !c.flipV;
+    syncVisualPropToSiblingParts(c, 'flipV', c.flipV);
+  }, true));
+  $('btnResetTransform').addEventListener('click', () => update((c) => {
+    const defaults = { scale: 1, scaleX: 1, scaleY: 1, x: 0, y: 0, rotation: 0, flipH: false, flipV: false };
+    Object.assign(c, defaults);
+    for (const [k, v] of Object.entries(defaults)) syncVisualPropToSiblingParts(c, k, v);
+  }, true));
 
   $('insTrimStart').addEventListener('change', (e) => update((c) => {
     const v = Math.max(0, Number(e.target.value) || 0);
@@ -3241,7 +3315,11 @@ $('globalFitSelect').addEventListener('change', (e) => {
   store.pushUndo();
   store.project.globalFitMode = e.target.value;
   for (const c of store.project.videoClips) c.fitMode = e.target.value;
+  if (multiPartSourceSnapshot?.videoClips) {
+    for (const sc of multiPartSourceSnapshot.videoClips) sc.fitMode = e.target.value;
+  }
   store.emit('fit');
+  schedulePersistActiveForm();
 });
 
 $('projectTitle').addEventListener('input', (e) => {
@@ -4529,7 +4607,11 @@ function bindTemplateControls() {
     const nextMode = e.target.checked ? 'stretch' : 'cover';
     store.project.globalFitMode = nextMode;
     for (const c of store.project.videoClips) c.fitMode = nextMode;
+    if (multiPartSourceSnapshot?.videoClips) {
+      for (const sc of multiPartSourceSnapshot.videoClips) sc.fitMode = nextMode;
+    }
     store.emit('template');
+    schedulePersistActiveForm();
     showToast(e.target.checked ? 'Đã bật Kéo giãn video khớp khung (Stretch)!' : 'Đã về chế độ Cover (giữ tỷ lệ gốc).');
   });
   $('tplBoxRadius')?.addEventListener('input', (e) => updateTpl((t) => {

@@ -1532,6 +1532,26 @@ export class VideoEngine {
       }
       ctx.fill();
       ctx.restore();
+    } else if (isExportOverlay && !bgImg && (viewport.radius || 0) > 0 && !tpl.outerBlur) {
+      // Bake exact rounded-corner mask matching preview ctx.roundRect().clip() onto FFmpeg overlay PNG!
+      ctx.save();
+      ctx.fillStyle = tpl.bgColor || '#09090b';
+      ctx.fillRect(
+        Math.max(0, viewport.x - 2),
+        Math.max(0, viewport.y - 2),
+        Math.min(width, viewport.w + 4),
+        Math.min(height, viewport.h + 4)
+      );
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(viewport.x, viewport.y, viewport.w, viewport.h, viewport.radius);
+      } else {
+        ctx.rect(viewport.x, viewport.y, viewport.w, viewport.h);
+      }
+      ctx.fill();
+      ctx.restore();
     }
 
     // Optional crisp border around custom video box when not using a graphic frame image
