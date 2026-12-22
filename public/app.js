@@ -4005,6 +4005,7 @@ $('btnStartExport').addEventListener('click', async () => {
       let savedVideoClips = null;
       let savedTextClips = null;
       let savedBeepRanges = null;
+      let savedOverlayClips = null;
       let runStart = tk.start;
       let runEnd = tk.end;
 
@@ -4020,9 +4021,11 @@ $('btnStartExport').addEventListener('click', async () => {
         savedVideoClips = store.project.videoClips;
         savedTextClips = store.project.textClips;
         savedBeepRanges = store.project.beepRanges;
+        savedOverlayClips = structuredClone(store.project.overlayClips || []);
         store.project.videoClips = sliced.videoClips;
         store.project.textClips = sliced.textClips.sort((a, b) => a.start - b.start);
         store.project.beepRanges = sliced.beepRanges || [];
+        store.syncOverlayDurations();
         runStart = 0;
         runEnd = sliced.outDuration;
       }
@@ -4054,6 +4057,7 @@ $('btnStartExport').addEventListener('click', async () => {
           store.project.videoClips = savedVideoClips;
           store.project.textClips = savedTextClips;
           store.project.beepRanges = savedBeepRanges;
+          if (savedOverlayClips !== null) store.project.overlayClips = savedOverlayClips;
         }
       }
 
