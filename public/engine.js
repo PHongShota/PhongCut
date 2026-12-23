@@ -1532,7 +1532,7 @@ export class VideoEngine {
       }
       ctx.fill();
       ctx.restore();
-    } else if (isExportOverlay && !bgImg && (viewport.radius || 0) > 0 && !tpl.outerBlur) {
+    } else if (isExportOverlay && !bgImg && (viewport.radius || 0) > 0 && !tpl.outerBlur && store.project.globalFitMode !== 'blur_bg') {
       // Bake exact rounded-corner mask matching preview ctx.roundRect().clip() onto FFmpeg overlay PNG!
       ctx.save();
       ctx.fillStyle = tpl.bgColor || '#09090b';
