@@ -6,7 +6,7 @@
   <title>PromptCut Studio - AI Video Editor</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&family=Russo+One&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&family=Poppins:wght@900&family=Russo+One&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body class="kf-ui-hidden">
@@ -459,6 +459,44 @@
                 <div class="field-row"><label>Màu nền khung ngoài</label><input id="tplBgColor" class="color-mini" type="color" value="#09090b"></div>
               </div>
 
+              <div class="field-group" id="tplBgVideoBox" style="border:1px solid rgba(56,189,248,0.28);background:rgba(15,23,42,0.55);border-radius:10px;padding:10px;">
+                <div class="field-row" style="margin-bottom:6px">
+                  <label style="color:#7dd3fc;font-weight:700">🎬 Video Nền (Toàn bộ các Part)</label>
+                  <label style="display:flex;align-items:center;gap:5px;font-size:11px;cursor:pointer"><input id="tplBgVideoEnabled" type="checkbox"> Bật</label>
+                </div>
+                <input id="tplBgVideoInput" type="file" accept="video/*" style="display:none">
+                <div id="tplBgVideoStatus" class="tpl-hint" style="margin-bottom:6px;color:#94a3b8">Chưa chọn video nền (tự chạy xuyên suốt &amp; lặp qua mọi Part đã cắt)</div>
+                <div class="row-buttons" style="margin-bottom:6px">
+                  <button type="button" id="btnPickBgVideo" class="btn-primary" style="flex:1">📁 Chọn video nền</button>
+                  <button type="button" id="btnClearBgVideo" class="btn-secondary">✖ Xóa</button>
+                </div>
+                <div id="tplBgVideoControls" style="display:none;margin-top:6px;border-top:1px solid rgba(148,163,184,0.16);padding-top:6px">
+                  <div class="field-row"><label>Độ sáng video nền</label><span id="valBgVideoBrightness">78%</span></div>
+                  <input id="tplBgVideoBrightness" type="range" min="15" max="120" step="1" value="78">
+                  <div class="field-row" style="margin-top:4px"><label>Độ mờ nền (Blur)</label><span id="valBgVideoBlur">0px</span></div>
+                  <input id="tplBgVideoBlur" type="range" min="0" max="24" step="1" value="0">
+                  <div class="field-row" style="margin-top:4px"><label>Tốc độ video nền</label><span id="valBgVideoSpeed">1.0x</span></div>
+                  <input id="tplBgVideoSpeed" type="range" min="0.5" max="2" step="0.05" value="1">
+                  <div class="field-row" style="margin-top:6px"><label>Phóng to / Thu nhỏ nền (Size)</label><span id="valBgVideoScale">100%</span></div>
+                  <input id="tplBgVideoScale" type="range" min="30" max="250" step="1" value="100">
+                  <div class="sub-pos-grid" style="margin-top:4px">
+                    <label>Giãn ngang: <b id="valBgVideoScaleX">100%</b><input id="tplBgVideoScaleX" type="range" min="30" max="200" step="1" value="100"></label>
+                    <label>Giãn dọc: <b id="valBgVideoScaleY">100%</b><input id="tplBgVideoScaleY" type="range" min="30" max="200" step="1" value="100"></label>
+                  </div>
+                  <div class="sub-pos-grid" style="margin-top:4px">
+                    <label>Vị trí X: <b id="valBgVideoX">0%</b><input id="tplBgVideoX" type="range" min="-50" max="50" step="1" value="0"></label>
+                    <label>Vị trí Y: <b id="valBgVideoY">0%</b><input id="tplBgVideoY" type="range" min="-50" max="50" step="1" value="0"></label>
+                  </div>
+                  <div class="row-buttons" style="margin-top:5px">
+                    <button type="button" id="btnResetBgVideoSize" class="btn-secondary" style="font-size:11px">↺ Reset size nền</button>
+                  </div>
+                  <div class="row-buttons" style="margin-top:6px">
+                    <button type="button" id="btnSaveDefaultBgVideo" class="btn-secondary" style="flex:1" title="Lưu video nền này làm mặc định cho các lần mở tool sau">⭐ Lưu nền mặc định</button>
+                    <button type="button" id="btnClearDefaultBgVideo" class="btn-secondary" title="Xóa video nền mặc định đã lưu">Xóa MĐ</button>
+                  </div>
+                </div>
+              </div>
+
               <div class="field-group">
                 <div class="field-row"><label>Cỡ chữ tiêu đề (Chung cả 2 dòng)</label><span id="valTplScale">100%</span></div>
                 <input id="tplTitleScale" type="range" min="0.4" max="2.2" step="0.05" value="1">
@@ -689,6 +727,7 @@
             <div id="partPreviewPills" class="pp-pills"></div>
             <div class="pp-top-actions">
               <button type="button" id="btnPpPlayPart" class="bgm-icon-btn" title="Phát xem trước Part đang chọn">▶ Phát</button>
+              <button type="button" id="btnPpSnapWords" class="bgm-icon-btn" title="Tự căn khít đầu/cuối & điểm nối theo ranh giới từ nói (Whisper) để không bị cắt cụt chữ">✂️ Khít chữ</button>
               <button type="button" id="btnPpToggleEdit" class="bgm-icon-btn" title="Mở/Ẩn ô sửa nhanh mốc giây & tiêu đề">✏ Sửa</button>
               <button type="button" id="btnPpRestoreFull" class="bgm-icon-btn" title="Khôi phục toàn bộ video gốc trước khi cắt">🔄 Gốc</button>
             </div>
@@ -797,6 +836,21 @@
           <div class="ins-tabs"><button class="ins-tab active" data-ins="video">Video</button><button class="ins-tab" data-ins="text">Chữ</button><button class="ins-tab" data-ins="audio">Âm thanh</button></div>
           <div id="ins-video" class="ins-pane active">
             <div id="inspectorVideo" class="hidden">
+              <div class="field-group" style="border:1px solid rgba(56,189,248,0.22);background:rgba(15,23,42,0.45);border-radius:8px;padding:8px;margin-bottom:8px">
+                <div class="field-row" style="margin-bottom:5px"><label style="color:#7dd3fc;font-weight:700">📐 Tỉ lệ khung video</label><span id="valInsBoxRatio">4:3</span></div>
+                <div class="tpl-box-presets" id="insBoxRatioPresets" style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="4:3">4:3</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="16:9">16:9</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="9:16">9:16</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="1:1">1:1</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="4:5">4:5</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="21:9">21:9</button>
+                </div>
+                <div class="sub-pos-grid" style="margin-top:6px">
+                  <label>Khung W: <b id="valInsBoxW">100%</b><input id="insBoxW" type="range" min="20" max="100" step="0.5" value="100"></label>
+                  <label>Khung H: <b id="valInsBoxH">42.2%</b><input id="insBoxH" type="range" min="15" max="100" step="0.5" value="42.2"></label>
+                </div>
+              </div>
               <div class="field-group"><label>Fit mode</label><select id="insFitMode" class="dark-select"><option value="cover">Cover</option><option value="contain">Contain</option><option value="stretch">Kéo giãn (Stretch)</option><option value="blur_bg">Blur nền</option></select></div>
               <div class="field-group"><div class="field-row"><label>Phóng to / Thu nhỏ (Scale)</label><span id="valScale"></span></div><input id="insScale" type="range" min=".3" max="3" step=".01"></div>
               <div class="sub-pos-grid" style="margin-bottom:8px">
@@ -811,7 +865,14 @@
               <span id="valTrimRange"></span>
               <div class="field-group"><div class="field-row"><label>Tốc độ</label><span id="valSpeed"></span></div><input id="insSpeed" type="range" min=".25" max="4" step=".05"></div>
               <div class="field-group"><label>Hiệu ứng</label><select id="insEffect" class="dark-select"><option value="none">Không có</option></select><input id="insFxIntensity" type="range" min=".1" max="1" step=".05"><span id="valFxIntensity"></span></div>
-              <div class="field-group"><label>Chuyển cảnh</label><select id="insTransition" class="dark-select"><option value="none">Cắt thẳng</option></select><input id="insTransDur" type="range" min=".2" max="2" step=".1"><span id="valTransDur"></span></div>
+              <div class="field-group">
+                <div class="field-row"><label>Chuyển cảnh (Nhóm A / B)</label><span id="valTransDur">0.20s</span></div>
+                <select id="insTransition" class="dark-select"><option value="none">Cắt thẳng</option></select>
+                <input id="insTransDur" type="range" min="0.12" max="0.35" step="0.01" value="0.20">
+                <div class="row-buttons" style="margin-top:4px">
+                  <button type="button" id="btnInsApplyTransAll" class="btn-secondary" style="font-size:11px;flex:1" title="Áp chuyển cảnh này cho mọi điểm cắt giữa các đoạn">⚡ Áp tất cả điểm cắt</button>
+                </div>
+              </div>
               <div class="field-group"><label>Bộ lọc</label><select id="insFilter" class="dark-select"><option value="none">Gốc</option></select></div>
               <div class="field-group"><div class="field-row"><label>Độ sáng</label><span id="valBright"></span></div><input id="insBrightness" type="range" min=".5" max="1.5" step=".05"></div>
               <div class="field-group"><div class="field-row"><label>Tương phản</label><span id="valContrast"></span></div><input id="insContrast" type="range" min=".5" max="1.5" step=".05"></div>

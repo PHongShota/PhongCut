@@ -32,19 +32,67 @@ export const COLOR_FILTERS = [
 ];
 
 export const TRANSITIONS = [
-  { id: 'none', name: 'Cắt thẳng', icon: '✂️', desc: 'Không chuyển cảnh' },
-  { id: 'fade', name: 'Fade Đen', icon: '🌑', desc: 'Mờ dần qua đen' },
-  { id: 'dissolve', name: 'Dissolve', icon: '✨', desc: 'Hòa tan mượt' },
-  { id: 'zoom_in', name: 'Zoom In', icon: '🚀', desc: 'Phóng vào clip sau' },
-  { id: 'zoom_out', name: 'Zoom Out', icon: '🌀', desc: 'Thu ra clip sau' },
-  { id: 'slide_left', name: 'Trượt Trái', icon: '⬅️', desc: 'Đẩy ngang sang trái' },
-  { id: 'slide_right', name: 'Trượt Phải', icon: '➡️', desc: 'Đẩy ngang sang phải' },
-  { id: 'wipe_left', name: 'Wipe Ngang', icon: '🪟', desc: 'Quét rèm ngang' },
-  { id: 'flash_white', name: 'Flash Trắng', icon: '⚡', desc: 'Chớp trắng kiểu CapCut' },
-  { id: 'glitch', name: 'Glitch', icon: '📺', desc: 'Nhiễu kỹ thuật số' }
+  { id: 'none', name: 'Cắt thẳng', icon: '✂️', desc: 'Không chuyển cảnh (có khử tách 0.03s)', group: 'none', defaultDur: 0, sfx: '' },
+  { id: 'random', name: 'Ngẫu nhiên (3 kiểu sạch)', icon: '🎲', desc: 'Tự chọn ngẫu nhiên: whip_pan / zoom_punch / flash_white', group: 'A', defaultDur: 0.20, minDur: 0.12, maxDur: 0.35, sfx: 'whoosh_fast' },
+  // Nhóm A — Chuyển cảnh Chồng khung (Overlap: xfade + acrossfade đúng d giây!)
+  { id: 'whip_pan', name: 'Whip Pan (Mặc định)', icon: '💨', desc: 'Nhóm A • Lia cực nhanh (left/right/up/down) + whoosh_fast', group: 'A', defaultDur: 0.20, minDur: 0.12, maxDur: 0.35, sfx: 'whoosh_fast' },
+  { id: 'zoom_punch', name: 'Zoom Punch', icon: '💥', desc: 'Nhóm A • Phóng 1.0→1.12 cắt thu 1.08→1.0 + bass_pop', group: 'A', defaultDur: 0.18, minDur: 0.12, maxDur: 0.35, sfx: 'bass_pop' },
+  { id: 'flash_white', name: 'Flash Trắng', icon: '⚡', desc: 'Nhóm A • Lóe sáng trắng cực gắt (fadewhite) + camera_flash', group: 'A', defaultDur: 0.14, minDur: 0.12, maxDur: 0.35, sfx: 'camera_flash' },
+  // Nhóm B — Chuyển cảnh Phủ lớp (Overlay: cắt thẳng + khử tách 0.03s + screen overlay căn giữa điểm cắt!)
+  { id: 'tv_static', name: 'TV Static (CRT)', icon: '📺', desc: 'Nhóm B • Nhiễu CRT đen trắng + rung ±4px + tv_static', group: 'B', defaultDur: 0.18, minDur: 0.12, maxDur: 0.35, sfx: 'tv_static', overlay: 'tv_static.mp4', blend: 'lighten' },
+  { id: 'glitch_rgb', name: 'Glitch RGB', icon: '🌈', desc: 'Nhóm B • Tách kênh RGB + xé ngang (screen) + digital_glitch', group: 'B', defaultDur: 0.20, minDur: 0.12, maxDur: 0.35, sfx: 'digital_glitch', overlay: 'glitch_rgb.mp4', blend: 'screen' },
+  { id: 'film_burn', name: 'Film Burn (Cháy phim)', icon: '🔥', desc: 'Nhóm B • Tia sáng cam vàng (screen) + film_whoosh', group: 'B', defaultDur: 0.28, minDur: 0.12, maxDur: 0.35, sfx: 'film_whoosh', overlay: 'film_burn.mp4', blend: 'screen' },
+  // Legacy transitions (vẫn giữ tương thích project cũ)
+  { id: 'dissolve', name: 'Dissolve', icon: '✨', desc: 'Hòa tan mượt', group: 'A', defaultDur: 0.25, sfx: '' },
+  { id: 'zoom_in', name: 'Zoom In', icon: '🚀', desc: 'Phóng vào clip sau', group: 'A', defaultDur: 0.22, sfx: 'bass_pop' },
+  { id: 'zoom_out', name: 'Zoom Out', icon: '🌀', desc: 'Thu ra clip sau', group: 'A', defaultDur: 0.22, sfx: '' },
+  { id: 'slide_left', name: 'Trượt Trái', icon: '⬅️', desc: 'Đẩy ngang sang trái', group: 'A', defaultDur: 0.20, sfx: 'whoosh_fast' },
+  { id: 'slide_right', name: 'Trượt Phải', icon: '➡️', desc: 'Đẩy ngang sang phải', group: 'A', defaultDur: 0.20, sfx: 'whoosh_fast' },
+  { id: 'wipe_left', name: 'Wipe Ngang', icon: '🪟', desc: 'Quét rèm ngang', group: 'A', defaultDur: 0.22, sfx: 'whoosh_fast' },
+  { id: 'fade', name: 'Fade Đen', icon: '🌑', desc: 'Mờ dần qua đen', group: 'A', defaultDur: 0.28, sfx: '' },
+  { id: 'glitch', name: 'Glitch (Cũ)', icon: '📟', desc: 'Nhiễu kỹ thuật số', group: 'B', defaultDur: 0.20, sfx: 'digital_glitch', overlay: 'glitch_rgb.mp4', blend: 'screen' }
 ];
 
+export const CLEAN_RANDOM_TRANSITIONS = ['whip_pan', 'zoom_punch', 'flash_white'];
+export const TRANSITION_META_MAP = new Map(TRANSITIONS.map((t) => [t.id, t]));
+const VALID_WHIP_DIRS = new Set(['left', 'right', 'up', 'down']);
+
+export function getTransitionSpec(trans, seedIndex = 0) {
+  let type = String(trans?.type || 'none').trim().toLowerCase();
+  if (type === 'random') {
+    type = CLEAN_RANDOM_TRANSITIONS[Math.abs(Number(seedIndex) || 0) % CLEAN_RANDOM_TRANSITIONS.length];
+  }
+  const meta = TRANSITION_META_MAP.get(type);
+  if (!meta || meta.id === 'none') {
+    return { type: 'none', group: 'none', duration: 0, sfx: '', overlay: '', blend: 'screen', direction: 'left', sfxVolume: 0.25 };
+  }
+  const rawDur = Number(trans?.duration);
+  const duration = Number.isFinite(rawDur) && rawDur > 0.04
+    ? clamp(rawDur, 0.12, 0.35)
+    : (meta.defaultDur || 0.20);
+  const rawSfx = trans?.sfx !== undefined ? String(trans.sfx ?? '').trim() : (meta.sfx || '');
+  const sfx = (!rawSfx || rawSfx.toLowerCase() === 'none') ? '' : rawSfx.replace(/\.wav$/i, '');
+  const rawDir = String(trans?.direction || 'left').trim().toLowerCase();
+  const direction = VALID_WHIP_DIRS.has(rawDir) ? rawDir : 'left';
+  const rawVol = trans?.sfxVolume ?? trans?.sfx_volume;
+  const sfxVolume = rawVol !== undefined && Number.isFinite(Number(rawVol))
+    ? clamp(Number(rawVol), 0, 1)
+    : 0.25;
+  return {
+    type: meta.id,
+    group: meta.group || 'A',
+    duration,
+    sfx,
+    overlay: meta.overlay || '',
+    blend: meta.blend || 'screen',
+    direction,
+    sfxVolume
+  };
+}
+
 export const TEXT_STYLES = [
+  { id: 'cc_setting_cap', name: 'Form A • Setting (Hoa chữ đầu • Bỏ dấu)', icon: '🟡', desc: 'Vàng kem đậm viền đen, hoa chữ đầu, bỏ hết dấu câu' },
+  { id: 'cc_setting_upper', name: 'Form B • SETTING (In hoa hết • Bỏ dấu)', icon: '🟨', desc: 'Vàng kem đậm viền đen, IN HOA HẾT, bỏ hết dấu câu' },
   { id: 'viral_red', name: 'Viral Trắng Đỏ', icon: '🔥', desc: 'Trắng + Đỏ viền đen' },
   { id: 'capcut_bold', name: 'CapCut Bold', icon: 'Aa', desc: 'Chữ trắng viền đen' },
   { id: 'capcut_yellow', name: 'TikTok Vàng', icon: '🌟', desc: 'Vàng đậm viền đen' },
@@ -63,6 +111,8 @@ export const TEXT_STYLES = [
 ];
 
 export const SUBTITLE_PRESETS = [
+  { id: 'cc_setting_cap', name: 'Form A • Setting (Hoa đầu)', icon: '🟡', desc: 'Vàng đậm viền đen • Hoa chữ đầu • Chỉ chữ (bỏ , . @...)', color: '#ffe45e' },
+  { id: 'cc_setting_upper', name: 'Form B • SETTING (Hoa hết)', icon: '🟨', desc: 'Vàng đậm viền đen • IN HOA HẾT • Chỉ chữ (bỏ , . @...)', color: '#ffe45e' },
   { id: 'viral_red', name: 'Viral Trắng Đỏ', icon: '🔥', desc: 'Chuẩn form mẫu (Trắng + Đỏ)', color: '#ffffff' },
   { id: 'capcut_yellow', name: 'TikTok Vàng', icon: '🌟', desc: 'Vàng nổi viền đen', color: '#ffe600' },
   { id: 'capcut_karaoke', name: 'Karaoke Pop', icon: '🎤', desc: 'Nổi bật theo từng từ', color: '#ffffff' },
@@ -605,6 +655,25 @@ export function createDefaultVoiceFilter() {
   };
 }
 
+export function createDefaultBgVideo() {
+  return {
+    enabled: false,
+    mediaId: '',
+    name: '',
+    duration: 0,
+    brightness: 0.78, // 0.15 .. 1.2 (keep titles & Part pill super legible!)
+    blur: 0,          // 0 .. 24 px
+    speed: 1,         // 0.5 .. 2.0
+    scale: 1,         // 0.3 .. 2.5 (Phóng to / Thu nhỏ video nền)
+    scaleX: 1,        // 0.3 .. 2.0 (Giãn ngang video nền)
+    scaleY: 1,        // 0.3 .. 2.0 (Giãn dọc video nền)
+    x: 0,             // -50 .. +50 (% dịch chuyển ngang)
+    y: 0,             // -50 .. +50 (% dịch chuyển dọc)
+    loop: true,       // continuously loop across ALL cut Parts!
+    muted: true
+  };
+}
+
 export function createDefaultTemplate() {
   return {
     enabled: true,
@@ -673,6 +742,8 @@ export const TITLE_STYLE_PRESETS = [
 ];
 
 export const SUBTITLE_STYLE_PRESETS = [
+  { id: 'cc_setting_cap', name: '⭐ Form A • Setting (Hoa đầu)', sample: 'Setting', cls: 'cc-pv-setting-cap', desc: 'Vàng đậm viền đen • Chữ đầu viết in hoa • Bỏ sạch dấu , . @ ! ?' },
+  { id: 'cc_setting_upper', name: '⭐ Form B • SETTING (Hoa hết)', sample: 'SETTING', cls: 'cc-pv-setting-upper', desc: 'Vàng đậm viền đen • VIẾT IN HOA HẾT • Bỏ sạch dấu , . @ ! ?' },
   { id: 'viral_red', name: '🔥 Viral Trắng Đỏ', sample: 'VIRAL <em>RED</em>', cls: 'cc-pv-viral-red', desc: 'Chữ trắng viền đen, từ đang nói đỏ' },
   { id: 'vt_electric_cyan', name: '⚡ Thế Giới Neon', sample: 'THẾ GIỚI', cls: 'vt-pv-electric-cyan', desc: 'Neon xanh dương điện phát sáng (đỉnh cho Sub 1 chữ!)' },
   { id: 'vt_crimson_pill', name: '🔴 Đích Thực Pill', sample: 'ĐÍCH THỰC', cls: 'vt-pv-crimson-pill', desc: 'Khung pill đỏ phát sáng viền trắng kiểu Viral' },
@@ -706,6 +777,7 @@ export const TITLE_FONTS = [
   { id: 'Oswald', label: 'Oswald Bold (Hiện đại gọn)', css: '"Oswald", Impact, sans-serif' },
   { id: 'Bangers', label: 'Bangers (Comic / Anime)', css: '"Bangers", Impact, sans-serif' },
   { id: 'Montserrat', label: 'Montserrat Black (Tròn dày)', css: '"Montserrat", "Arial Black", sans-serif' },
+  { id: 'Poppins', label: 'Poppins Black (Tròn mập • Form Setting)', css: '"Poppins", "Montserrat", "Arial Black", sans-serif' },
   { id: 'Russo One', label: 'Russo One (Vuông dày • Hộp đen TikTok)', css: '"Russo One", "Montserrat", "Arial Black", sans-serif' },
   { id: 'Archivo Black', label: 'Archivo Black (Ngang siêu dày)', css: '"Archivo Black", "Montserrat", "Arial Black", sans-serif' }
 ];
@@ -852,6 +924,7 @@ class StudioStore {
       aspectRatio: '9:16',
       globalFitMode: 'cover',
       template: createDefaultTemplate(),
+      bgVideo: createDefaultBgVideo(),
       voiceFilter: createDefaultVoiceFilter(),
       videoClips: [],
       overlayClips: [],
@@ -898,6 +971,7 @@ class StudioStore {
       aspectRatio: this.project.aspectRatio,
       globalFitMode: this.project.globalFitMode,
       template: this.project.template,
+      bgVideo: this.project.bgVideo || createDefaultBgVideo(),
       voiceFilter: this.project.voiceFilter,
       videoClips: this.project.videoClips,
       overlayClips: this.project.overlayClips || [],
@@ -954,15 +1028,29 @@ class StudioStore {
   }
 
   // Returns video clips with computed sequential timelineStart & timelineEnd
+  // Group A (overlap) transitions shift clip[i] earlier by overlap `d` so total duration shortens by `d` (matching xfade + acrossfade 100%!)
+  // Group B (overlay) transitions keep cut straight (0 overlap) so total duration & audio sync never shift!
   getComputedVideoClips() {
     let cursor = 0;
-    return this.project.videoClips.map((clip, index) => {
+    const out = [];
+    for (let index = 0; index < this.project.videoClips.length; index++) {
+      const clip = this.project.videoClips[index];
       const duration = getClipDuration(clip);
-      const start = cursor;
-      const end = cursor + duration;
+      let overlapIn = 0;
+      if (index > 0) {
+        const spec = getTransitionSpec(clip.transitionIn, index);
+        if (spec.group === 'A' && spec.duration > 0.02) {
+          const prevDur = out[index - 1].duration;
+          // Biên an toàn bắt buộc: không bao giờ vượt quá 1/3 độ dài segment ngắn hơn
+          overlapIn = Math.min(spec.duration, Math.max(0, prevDur / 3), Math.max(0, duration / 3));
+        }
+      }
+      const start = Math.max(0, cursor - overlapIn);
+      const end = start + duration;
       cursor = end;
-      return { clip, index, start, end, duration };
-    });
+      out.push({ clip, index, start, end, duration, overlapIn });
+    }
+    return out;
   }
 
   getVideoDuration() {
@@ -1061,6 +1149,7 @@ class StudioStore {
       aspectRatio: this.project.aspectRatio,
       globalFitMode: this.project.globalFitMode,
       template: this.project.template,
+      bgVideo: this.project.bgVideo || createDefaultBgVideo(),
       voiceFilter: this.project.voiceFilter,
       playheadTime: Number(this.currentTime.toFixed(3)),
       totalDuration: Number(this.getTotalDuration().toFixed(3)),

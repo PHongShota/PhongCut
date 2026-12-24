@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isFasterWhisperAvailable, transcribeWithFasterWhisper } from './lib/whisper_bridge.mjs';
+import {
+  isFasterWhisperAvailable,
+  transcribeWithFasterWhisper,
+  snapBoundariesWithFasterWhisper
+} from './lib/whisper_bridge.mjs';
 import { buildAssSubtitles } from './lib/ass_builder.mjs';
 import {
   getBgmLibrary,
@@ -13,9 +17,11 @@ import {
   resolveBgmSlotFile
 } from './lib/bgm_library.mjs';
 import {
+  FFMPEG_EXE,
   checkNvencSupport,
   checkDemucsAvailable,
   saveUploadedMedia,
+  getUploadedMedia,
   checkUploadedMediaIds,
   startGpuExportJob,
   getExportJobStatus,
@@ -882,6 +888,57 @@ async function handleApi(req, res, pathname, url) {
       return sendJson(res, 200, { ok: true, present });
     }
 
+    // 4a-bis. Snap JSON segment cut boundaries to clean word/sentence boundaries via local faster-whisper (chống cắt cụt chữ!)
+    if (pathname === '/api/snap-segments' && req.method === 'POST') {
+      if (!isFasterWhisperAvailable()) {
+        return sendJson(res, 503, { error: 'faster-whisper chưa sẵn sàng để căn khít lời nói.' });
+      }
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      const mediaId = String(body.mediaId || '').trim();
+      const media = getUploadedMedia(mediaId);
+      if (!media || !media.filePath) {
+        return sendJson(res, 404, { error: 'Chưa tìm thấy file video nguồn trên server để căn khít lời nói.' });
+      }
+      const rawParts = Array.isArray(body.parts) ? body.parts : [];
+      const flatSegs = [];
+      const indexMap = [];
+      for (let pi = 0; pi < rawParts.length; pi++) {
+        const segs = Array.isArray(rawParts[pi]?.segments) ? rawParts[pi].segments : [];
+        for (let si = 0; si < segs.length; si++) {
+          flatSegs.push(segs[si]);
+          indexMap.push({ pi, si });
+        }
+      }
+      if (flatSegs.length === 0) {
+        return sendJson(res, 200, { ok: true, parts: rawParts, adjustedCount: 0, notes: [] });
+      }
+      const resSnap = await snapBoundariesWithFasterWhisper({
+        mediaPath: media.filePath,
+        ffmpegPath: FFMPEG_EXE,
+        segments: flatSegs,
+        totalDuration: Number(body.totalDuration) || Number(media.duration) || 0,
+        model: String(body.model || (IS_RENDER ? 'tiny.en' : 'small.en')),
+        language: String(body.language || 'en')
+      });
+      const outParts = rawParts.map((p) => ({
+        ...p,
+        segments: Array.isArray(p?.segments) ? p.segments.map((s) => ({ ...s })) : []
+      }));
+      const snappedList = Array.isArray(resSnap.segments) ? resSnap.segments : [];
+      for (let k = 0; k < snappedList.length && k < indexMap.length; k++) {
+        const { pi, si } = indexMap[k];
+        outParts[pi].segments[si].start = snappedList[k].start;
+        outParts[pi].segments[si].end = snappedList[k].end;
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        parts: outParts,
+        adjustedCount: Number(resSnap.adjustedCount) || 0,
+        notes: resSnap.notes || [],
+        elapsedSec: resSnap.elapsedSec || 0
+      });
+    }
+
     // 4b. Stream local media file directly to disk (zero RAM bloat even for 1GB+ videos!)
     if (pathname === '/api/media/upload' && req.method === 'POST') {
       req.setTimeout(0);
@@ -1264,6 +1321,239 @@ async function handleApi(req, res, pathname, url) {
         'Cache-Control': 'no-cache'
       });
       fsSync.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    // 4d-bgvideo. Persistent Default Background Video (spans all cut Parts, auto-loaded on startup!)
+    if (pathname === '/api/bg-video/default' && req.method === 'GET') {
+      const cfgFile = path.join(__dirname, '.saved-bg-video-config.json');
+      const bgDir = path.join(__dirname, '.saved-bg-videos');
+      try {
+        if (fsSync.existsSync(cfgFile)) {
+          const parsed = JSON.parse(await fs.readFile(cfgFile, 'utf8'));
+          const fname = path.basename(String(parsed?.fileName || ''));
+          if (fname && fsSync.existsSync(path.join(bgDir, fname))) {
+            return sendJson(res, 200, {
+              ok: true,
+              config: {
+                name: String(parsed?.name || fname),
+                fileName: fname,
+                url: `/api/bg-video/file/${encodeURIComponent(fname)}`,
+                duration: Number(parsed?.duration) || 0,
+                width: Number(parsed?.width) || 1080,
+                height: Number(parsed?.height) || 1920,
+                brightness: Number.isFinite(Number(parsed?.brightness)) ? Number(parsed.brightness) : 0.78,
+                blur: Number.isFinite(Number(parsed?.blur)) ? Number(parsed.blur) : 0,
+                speed: Number.isFinite(Number(parsed?.speed)) ? Number(parsed.speed) : 1,
+                scale: Number.isFinite(Number(parsed?.scale)) ? Number(parsed.scale) : 1,
+                scaleX: Number.isFinite(Number(parsed?.scaleX)) ? Number(parsed.scaleX) : 1,
+                scaleY: Number.isFinite(Number(parsed?.scaleY)) ? Number(parsed.scaleY) : 1,
+                x: Number.isFinite(Number(parsed?.x)) ? Number(parsed.x) : 0,
+                y: Number.isFinite(Number(parsed?.y)) ? Number(parsed.y) : 0,
+                updatedAt: parsed?.updatedAt || Date.now()
+              }
+            });
+          }
+        }
+      } catch { /* ignore */ }
+      return sendJson(res, 200, { ok: true, config: null });
+    }
+
+    if (pathname === '/api/bg-video/upload' && req.method === 'POST') {
+      req.setTimeout(0);
+      res.setTimeout(0);
+      const originalName = decodeURIComponent(String(req.headers['x-bg-name'] || url.searchParams.get('name') || 'bg_video.mp4'));
+      const rawExt = path.extname(originalName).toLowerCase();
+      const safeExt = ['.mp4', '.mov', '.webm', '.mkv', '.m4v'].includes(rawExt) ? rawExt : '.mp4';
+      const bgDir = path.join(__dirname, '.saved-bg-videos');
+      await fs.mkdir(bgDir, { recursive: true });
+      const fileName = `bg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${safeExt}`;
+      const destPath = path.join(bgDir, fileName);
+      const maxBytes = 500 * 1024 * 1024;
+      let written = 0;
+      await new Promise((resolve, reject) => {
+        const ws = fsSync.createWriteStream(destPath);
+        let failed = false;
+        const fail = (err) => {
+          if (failed) return;
+          failed = true;
+          ws.destroy();
+          fs.unlink(destPath).catch(() => {});
+          reject(err);
+        };
+        req.on('data', (chunk) => {
+          written += chunk.length;
+          if (written > maxBytes) {
+            req.destroy();
+            fail(new Error('File video nền vượt quá giới hạn 500MB.'));
+          }
+        });
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        fileName,
+        url: `/api/bg-video/file/${encodeURIComponent(fileName)}`,
+        size: written
+      });
+    }
+
+    if (pathname === '/api/bg-video/default' && req.method === 'POST') {
+      const body = await readJsonBody(req, 5 * 1024 * 1024);
+      const cfgFile = path.join(__dirname, '.saved-bg-video-config.json');
+      const bgDir = path.join(__dirname, '.saved-bg-videos');
+
+      if (body.clear) {
+        try { if (fsSync.existsSync(cfgFile)) await fs.unlink(cfgFile); } catch { /* ignore */ }
+        try {
+          if (fsSync.existsSync(bgDir)) {
+            const entries = await fs.readdir(bgDir);
+            for (const f of entries) await fs.unlink(path.join(bgDir, f)).catch(() => {});
+          }
+        } catch { /* ignore */ }
+        return sendJson(res, 200, { ok: true, cleared: true });
+      }
+
+      const fileName = path.basename(String(body.fileName || ''));
+      if (!fileName) return sendJson(res, 400, { error: 'Thiếu fileName video nền.' });
+
+      const savedPayload = {
+        name: String(body.name || fileName),
+        fileName,
+        duration: Number(body.duration) || 0,
+        width: Number(body.width) || 1080,
+        height: Number(body.height) || 1920,
+        brightness: Number.isFinite(Number(body.brightness)) ? Number(body.brightness) : 0.78,
+        blur: Number.isFinite(Number(body.blur)) ? Number(body.blur) : 0,
+        speed: Number.isFinite(Number(body.speed)) ? Number(body.speed) : 1,
+        scale: Number.isFinite(Number(body.scale)) ? Number(body.scale) : 1,
+        scaleX: Number.isFinite(Number(body.scaleX)) ? Number(body.scaleX) : 1,
+        scaleY: Number.isFinite(Number(body.scaleY)) ? Number(body.scaleY) : 1,
+        x: Number.isFinite(Number(body.x)) ? Number(body.x) : 0,
+        y: Number.isFinite(Number(body.y)) ? Number(body.y) : 0,
+        updatedAt: Date.now()
+      };
+
+      if (!IS_RENDER) {
+        await fs.mkdir(bgDir, { recursive: true });
+        await fs.writeFile(cfgFile, JSON.stringify(savedPayload, null, 2), 'utf8');
+        try {
+          const existingFiles = await fs.readdir(bgDir);
+          for (const f of existingFiles) {
+            if (f !== fileName) {
+              await fs.unlink(path.join(bgDir, f)).catch(() => {});
+            }
+          }
+        } catch { /* ignore */ }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        config: {
+          ...savedPayload,
+          url: `/api/bg-video/file/${encodeURIComponent(fileName)}`
+        }
+      });
+    }
+
+    if (pathname.startsWith('/api/bg-video/file/') && req.method === 'GET') {
+      const safeName = path.basename(decodeURIComponent(pathname.slice('/api/bg-video/file/'.length)));
+      const filePath = path.join(__dirname, '.saved-bg-videos', safeName);
+      if (!safeName || !fsSync.existsSync(filePath)) {
+        return sendJson(res, 404, { error: 'Không tìm thấy file video nền đã lưu.' });
+      }
+      const ext = path.extname(safeName).toLowerCase();
+      const mimeMap = {
+        '.mp4': 'video/mp4',
+        '.m4v': 'video/mp4',
+        '.mov': 'video/quicktime',
+        '.webm': 'video/webm',
+        '.mkv': 'video/x-matroska'
+      };
+      const mimeType = mimeMap[ext] || 'video/mp4';
+      const stat = await fs.stat(filePath);
+      const total = stat.size;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+        const start = Math.max(0, Number.parseInt(startStr, 10) || 0);
+        const end = endStr ? Math.min(total - 1, Number.parseInt(endStr, 10)) : total - 1;
+        if (start >= total || end < start) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Type': mimeType,
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Cache-Control': 'no-cache'
+        });
+        fsSync.createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': mimeType,
+        'Content-Length': total,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-cache'
+      });
+      fsSync.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    // 4d-transitions. Serve transition overlay videos & SFX WAV files from assets/transitions/
+    if (pathname.startsWith('/assets/transitions/') && req.method === 'GET') {
+      const rel = decodeURIComponent(pathname.slice('/assets/transitions/'.length)).replace(/\\/g, '/');
+      if (!rel || rel.includes('..')) return sendJson(res, 400, { error: 'Invalid asset path' });
+      const baseDir = path.resolve(__dirname, 'assets', 'transitions');
+      const fullPath = path.resolve(baseDir, rel);
+      if (!fullPath.startsWith(baseDir + path.sep) || !fsSync.existsSync(fullPath)) {
+        return sendJson(res, 404, { error: 'Transition asset not found' });
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      const mimeMap = {
+        '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.mov': 'video/quicktime',
+        '.wav': 'audio/wav',
+        '.mp3': 'audio/mpeg',
+        '.ogg': 'audio/ogg'
+      };
+      const mimeType = mimeMap[ext] || 'application/octet-stream';
+      const stat = await fs.stat(fullPath);
+      const total = stat.size;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+        const start = Math.max(0, Number.parseInt(startStr, 10) || 0);
+        const end = endStr ? Math.min(total - 1, Number.parseInt(endStr, 10)) : total - 1;
+        if (start >= total || end < start) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Type': mimeType,
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Cache-Control': 'public, max-age=300'
+        });
+        fsSync.createReadStream(fullPath, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': mimeType,
+        'Content-Length': total,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=300'
+      });
+      fsSync.createReadStream(fullPath).pipe(res);
       return;
     }
 
@@ -1735,7 +2025,7 @@ async function serveStatic(res, pathname) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/assets/transitions/')) {
     return handleApi(req, res, url.pathname, url);
   }
   return serveStatic(res, url.pathname);

@@ -1,4 +1,4 @@
-import { store, ASPECT_RATIOS, COLOR_FILTERS, TITLE_FONTS, STICKER_ASSETS, clamp, evaluateOverlayState } from './state.js';
+import { store, ASPECT_RATIOS, COLOR_FILTERS, TITLE_FONTS, STICKER_ASSETS, clamp, evaluateOverlayState, getTransitionSpec } from './state.js';
 
 const BUILTIN_STICKER_SET = new Set(STICKER_ASSETS.map((s) => s.id));
 
@@ -18,6 +18,7 @@ export class VideoEngine {
     this.mediaElements = new Map(); // clipId -> { el, mediaId, kind }
     this.overlayElements = new Map(); // overlayClipId -> { el, mediaId, kind }
     this.audioElements = new Map(); // audioClipId -> { el, mediaId }
+    this.bgVideoElement = null; // { el, mediaId, kind }
     this.overlayHitBoxes = [];
     this.videoBoxSelected = false;
     this.videoBoxHandles = null;
@@ -41,6 +42,72 @@ export class VideoEngine {
     this._voiceRack = null;
     this._voiceSources = new WeakMap();
     this.voiceBypass = false; // A/B live comparison toggle (true = hear original dry voice)
+    this._transOverlayVideos = new Map(); // overlayFile -> HTMLVideoElement
+    this._transSfxCtx = null;
+    this._transSfxBuffers = new Map(); // sfxName -> AudioBuffer | 'loading' | null
+    this._lastSfxFireAt = new Map(); // cutKey -> timestamp ms
+  }
+
+  getTransitionOverlayVideo(fileName) {
+    if (!fileName) return null;
+    let vid = this._transOverlayVideos.get(fileName);
+    if (!vid) {
+      vid = document.createElement('video');
+      vid.src = `/assets/transitions/overlays/${encodeURIComponent(fileName)}`;
+      vid.preload = 'auto';
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.crossOrigin = 'anonymous';
+      this._transOverlayVideos.set(fileName, vid);
+    }
+    return vid;
+  }
+
+  playTransitionSfx(sfxName, volume = 0.25, cutKey = '') {
+    if (!sfxName || sfxName === 'none' || store.masterMuted || this.isExporting) return;
+    const nowMs = performance.now();
+    if (cutKey && (nowMs - (this._lastSfxFireAt.get(cutKey) || 0)) < 350) return;
+    if (cutKey) this._lastSfxFireAt.set(cutKey, nowMs);
+
+    try {
+      if (!this._transSfxCtx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        this._transSfxCtx = new AudioCtx();
+      }
+      if (this._transSfxCtx.state === 'suspended') {
+        this._transSfxCtx.resume().catch(() => {});
+      }
+      const cached = this._transSfxBuffers.get(sfxName);
+      if (cached && cached !== 'loading') {
+        const src = this._transSfxCtx.createBufferSource();
+        const gain = this._transSfxCtx.createGain();
+        src.buffer = cached;
+        gain.gain.value = clamp(Number(volume ?? 0.25), 0, 1);
+        src.connect(gain).connect(this._transSfxCtx.destination);
+        src.start();
+        return;
+      }
+      if (cached === 'loading') return;
+      this._transSfxBuffers.set(sfxName, 'loading');
+      fetch(`/assets/transitions/sfx/${encodeURIComponent(sfxName)}.wav`)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((ab) => (ab && this._transSfxCtx ? this._transSfxCtx.decodeAudioData(ab) : null))
+        .then((buf) => {
+          this._transSfxBuffers.set(sfxName, buf || null);
+          if (buf && store.isPlaying && !store.masterMuted && !this.isExporting) {
+            const src = this._transSfxCtx.createBufferSource();
+            const gain = this._transSfxCtx.createGain();
+            src.buffer = buf;
+            gain.gain.value = clamp(Number(volume ?? 0.25), 0, 1);
+            src.connect(gain).connect(this._transSfxCtx.destination);
+            src.start();
+          }
+        })
+        .catch(() => {
+          this._transSfxBuffers.set(sfxName, null);
+        });
+    } catch { /* ignore */ }
   }
 
   // Real-time WebAudio Studio Voice FX Rack with true sample-accurate Dual-Delay Pitch Shifter, Mid-Side Vocal Focus, Broadcast EQ, Micro-Reverb, Haas 8ms & Pink Noise!
@@ -863,6 +930,42 @@ export class VideoEngine {
         this.overlayElements.set(ov.id, { el: video, mediaId: media.id, kind: 'video' });
       }
     }
+
+    // Background video element (spans across ALL cut Parts, auto-looped & muted)
+    const bgCfg = store.project.bgVideo;
+    const bgMedia = bgCfg?.enabled && bgCfg?.mediaId ? store.getMediaById(bgCfg.mediaId) : null;
+    if (!bgMedia || bgMedia.kind !== 'video') {
+      if (this.bgVideoElement) {
+        try {
+          this.bgVideoElement.el.pause();
+          this.bgVideoElement.el.removeAttribute('src');
+          this.bgVideoElement.el.load();
+        } catch { /* ignore */ }
+        this.bgVideoElement = null;
+      }
+    } else if (!this.bgVideoElement || this.bgVideoElement.mediaId !== bgMedia.id) {
+      if (this.bgVideoElement) {
+        try {
+          this.bgVideoElement.el.pause();
+          this.bgVideoElement.el.removeAttribute('src');
+          this.bgVideoElement.el.load();
+        } catch { /* ignore */ }
+      }
+      const video = document.createElement('video');
+      video.src = bgMedia.url;
+      video.preload = 'auto';
+      video.muted = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.crossOrigin = 'anonymous';
+      video.addEventListener('seeked', () => {
+        if (!store.isPlaying && !this.isExporting) this.renderCurrentFrame();
+      });
+      video.addEventListener('loadeddata', () => {
+        if (!store.isPlaying && !this.isExporting) this.renderCurrentFrame();
+      });
+      this.bgVideoElement = { el: video, mediaId: bgMedia.id, kind: 'video' };
+    }
   }
 
   pauseAllMedia() {
@@ -874,6 +977,9 @@ export class VideoEngine {
     }
     for (const { el } of this.audioElements.values()) {
       if (!el.paused) el.pause();
+    }
+    if (this.bgVideoElement?.el && !this.bgVideoElement.el.paused) {
+      this.bgVideoElement.el.pause();
     }
   }
 
@@ -980,10 +1086,13 @@ export class VideoEngine {
       const inRange = t >= start && t < end;
       const nextItem = computed[i + 1];
       let inNextTransition = false;
-      if (nextItem && nextItem.clip.transitionIn?.type && nextItem.clip.transitionIn.type !== 'none') {
-        const td = Math.min(nextItem.clip.transitionIn.duration || 0.6, nextItem.duration * 0.85, duration * 0.85);
-        if (t >= nextItem.start && t < nextItem.start + td) {
-          inNextTransition = true;
+      if (nextItem) {
+        const nextSpec = getTransitionSpec(nextItem.clip.transitionIn, i + 1);
+        if (nextSpec.type !== 'none') {
+          const td = Math.min(nextSpec.duration, nextItem.duration / 3, duration / 3);
+          if (t >= nextItem.start && t < nextItem.start + td) {
+            inNextTransition = true;
+          }
         }
       }
 
@@ -1069,6 +1178,31 @@ export class VideoEngine {
     this.syncBeepAudio(t, playing);
     this.syncVoiceFilterChain(playing);
 
+    // Trigger transition SFX & sync Group B overlay videos right around cut boundaries!
+    for (let i = 1; i < computed.length; i++) {
+      const item = computed[i];
+      const spec = getTransitionSpec(item.clip.transitionIn, i);
+      if (spec.type === 'none') continue;
+      const cutT = item.start;
+      const sfxTriggerT = spec.group === 'B' ? Math.max(0, cutT - spec.duration / 2) : cutT;
+      if (playing && spec.sfx && t >= sfxTriggerT && t <= sfxTriggerT + 0.08) {
+        this.playTransitionSfx(spec.sfx, spec.sfxVolume, `${item.clip.id}_${spec.type}`);
+      }
+      if (spec.group === 'B' && spec.overlay) {
+        const ovVid = this.getTransitionOverlayVideo(spec.overlay);
+        if (ovVid) {
+          const ovS = cutT - spec.duration / 2;
+          const ovE = cutT + spec.duration / 2;
+          if (t >= ovS - 0.05 && t <= ovE + 0.05) {
+            const ovLocal = clamp(t - ovS, 0, Math.max(0.02, (ovVid.duration || 0.5) - 0.01));
+            if (Math.abs((ovVid.currentTime || 0) - ovLocal) > 0.04) {
+              try { ovVid.currentTime = ovLocal; } catch { /* ignore */ }
+            }
+          }
+        }
+      }
+    }
+
     // Sync animated keyframe overlay video elements (always muted, auto-looped)
     const overlayClips = Array.isArray(store.project.overlayClips) ? store.project.overlayClips : [];
     for (const ov of overlayClips) {
@@ -1099,6 +1233,36 @@ export class VideoEngine {
         }
       } else if (!video.paused) {
         video.pause();
+      }
+    }
+
+    // Sync persistent background video across the ENTIRE timeline (all cut Parts!)
+    const bgCfg = store.project.bgVideo;
+    if (this.bgVideoElement?.el) {
+      const bgVid = this.bgVideoElement.el;
+      bgVid.muted = true;
+      if (bgCfg?.enabled) {
+        const bgSpd = clamp(Number(bgCfg.speed) || 1, 0.5, 2);
+        const rawDur = Number.isFinite(bgVid.duration) && bgVid.duration > 0.1 ? bgVid.duration : 0;
+        const rawPos = Math.max(0, t) * bgSpd;
+        const targetTime = rawDur > 0 ? (rawPos % rawDur) : 0;
+        bgVid.loop = true;
+        try { bgVid.playbackRate = bgSpd; } catch { /* ignore */ }
+        if (playing) {
+          if (rawDur > 0 && Math.abs(bgVid.currentTime - targetTime) > Math.max(0.25, bgSpd * 0.1)) {
+            try { bgVid.currentTime = targetTime; } catch { /* ignore */ }
+          }
+          if (bgVid.paused && bgVid.readyState >= 2) {
+            bgVid.play().catch(() => {});
+          }
+        } else {
+          if (!bgVid.paused) bgVid.pause();
+          if (rawDur > 0 && Math.abs(bgVid.currentTime - targetTime) > 0.03) {
+            try { bgVid.currentTime = targetTime; } catch { /* ignore */ }
+          }
+        }
+      } else if (!bgVid.paused) {
+        bgVid.pause();
       }
     }
   }
@@ -1513,8 +1677,9 @@ export class VideoEngine {
     const isInsetFrameBox = Boolean(hasBgImage && tpl.customBox && (Number(tpl.customBox.x) > 0.01 || Number(tpl.customBox.w) < 0.99 || Number(tpl.customBox.radius) > 0));
     const inset = isInsetFrameBox ? Math.max(2, Math.round(width * 0.0028)) : 0;
 
+    const hasActiveBgVideo = Boolean(store.project.bgVideo?.enabled && store.project.bgVideo?.mediaId);
     // For FFmpeg transparent overlay PNG: bake the exact graphic frame with a transparent rounded cutout over the video window!
-    if (isExportOverlay && bgImg) {
+    if (isExportOverlay && bgImg && !hasActiveBgVideo) {
       ctx.save();
       ctx.drawImage(bgImg, 0, 0, width, height);
       ctx.globalCompositeOperation = 'destination-out';
@@ -1532,7 +1697,7 @@ export class VideoEngine {
       }
       ctx.fill();
       ctx.restore();
-    } else if (isExportOverlay && !bgImg && (viewport.radius || 0) > 0 && !tpl.outerBlur && store.project.globalFitMode !== 'blur_bg') {
+    } else if (isExportOverlay && !bgImg && (viewport.radius || 0) > 0 && !tpl.outerBlur && store.project.globalFitMode !== 'blur_bg' && !hasActiveBgVideo) {
       // Bake exact rounded-corner mask matching preview ctx.roundRect().clip() onto FFmpeg overlay PNG!
       ctx.save();
       ctx.fillStyle = tpl.bgColor || '#09090b';
@@ -2515,11 +2680,20 @@ export class VideoEngine {
         if (style === 'cc_yellow_italic') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
         if (style === 'cc_mint_italic' || style === 'vt_lime_aqua') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
         if (isVtStyle) return `900 ${Math.round(sz * 1.04)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
+        if (style === 'cc_setting_cap' || style === 'cc_setting_upper') {
+          return `900 ${Math.round(sz * 1.04)}px "Poppins", "Montserrat", "Arial Black", sans-serif`;
+        }
         if (style === 'cc_white_stroke' || style === 'cc_gold_bold' || style === 'cc_lemon_stroke') {
           return `900 ${Math.round(sz * 1.0)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
         }
         return `900 ${sz}px "Segoe UI", Impact, sans-serif`;
       };
+
+      const cleanLettersOnly = (raw) => String(raw || '')
+        .replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, '')
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 
       const wantsUpper =
         style === 'viral_red' ||
@@ -2529,8 +2703,19 @@ export class VideoEngine {
         style === 'cc_yellow_italic' ||
         style === 'cc_green_hi' ||
         style === 'cc_mint_italic' ||
+        style === 'cc_setting_upper' ||
         isVtStyle;
-      const renderText = wantsUpper ? String(tc.text || '').toUpperCase() : String(tc.text || '');
+
+      let renderText;
+      if (style === 'cc_setting_cap') {
+        const cleaned = cleanLettersOnly(tc.text);
+        renderText = cleaned ? (cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase()) : '';
+      } else if (style === 'cc_setting_upper') {
+        renderText = cleanLettersOnly(tc.text).toUpperCase();
+      } else {
+        renderText = wantsUpper ? String(tc.text || '').toUpperCase() : String(tc.text || '');
+      }
+      if (!renderText.trim()) continue;
       // Always keep horizontal subtitle width cleanly inside the video width (90% max) for aesthetics
       const maxTextWidth = width * 0.90;
       const userFontScale = clamp(Number(tc.fontScale) || 1, 0.45, 2.2);
@@ -2787,6 +2972,25 @@ export class VideoEngine {
           ctx.strokeText(line, 0, ly);
           ctx.fillText(line, 0, ly);
         });
+      } else if (style === 'cc_setting_cap' || style === 'cc_setting_upper') {
+        // Form A ("Setting" - hoa chữ đầu) & Form B ("SETTING" - in hoa hết), bỏ hết dấu câu: vàng đậm viền đen dày mịn
+        ctx.lineWidth = Math.max(8, Math.round(fontSize * 0.24));
+        ctx.lineJoin = 'round';
+        ctx.miterLimit = 2;
+        ctx.strokeStyle = '#000000';
+        ctx.shadowColor = 'rgba(0,0,0,0.92)';
+        ctx.shadowBlur = 7;
+        ctx.shadowOffsetY = 3;
+        ctx.fillStyle = '#ffe45e';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          ctx.strokeText(line, 0, ly);
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+          ctx.fillText(line, 0, ly);
+          ctx.shadowBlur = 7;
+          ctx.shadowOffsetY = 3;
+        });
       } else if (style === 'cc_gold_bold') {
         // Tile 6 ("The"): Warm creamy gold bold text with crisp black outline & solid drop shadow
         ctx.lineWidth = Math.max(5, Math.round(fontSize * 0.14));
@@ -2925,7 +3129,44 @@ export class VideoEngine {
     const bgFrameImg = viewport.enabled && viewport.tpl?.bgImageDataUrl
       ? this.getTemplateBgImage(viewport.tpl.bgImageDataUrl)
       : null;
-    if (bgFrameImg) {
+
+    // Draw custom Background Video across the entire 9:16 canvas (runs seamlessly through ALL cut Parts!)
+    const bgCfg = store.project.bgVideo;
+    let drewBgVideo = false;
+    if (bgCfg?.enabled && bgCfg?.mediaId) {
+      const bgSample = frameOverrides?.get('__bg_video__') || null;
+      const bgEl = bgSample ? null : this.bgVideoElement?.el;
+      const bw = bgSample ? bgSample.displayWidth : (bgEl && bgEl.readyState >= 2 ? bgEl.videoWidth : 0);
+      const bh = bgSample ? bgSample.displayHeight : (bgEl && bgEl.readyState >= 2 ? bgEl.videoHeight : 0);
+      if (bw > 0 && bh > 0) {
+        const bgScale = Math.max(width / bw, height / bh);
+        const userScale = clamp(Number(bgCfg.scale) || 1, 0.3, 2.5);
+        const userScaleX = clamp(Number(bgCfg.scaleX) || 1, 0.3, 2.0);
+        const userScaleY = clamp(Number(bgCfg.scaleY) || 1, 0.3, 2.0);
+        const userOffX = (clamp(Number(bgCfg.x) || 0, -50, 50) / 100) * width;
+        const userOffY = (clamp(Number(bgCfg.y) || 0, -50, 50) / 100) * height;
+        const dw = bw * bgScale * userScale * userScaleX;
+        const dh = bh * bgScale * userScale * userScaleY;
+        const br = clamp(Number(bgCfg.brightness ?? 0.78), 0.15, 1.2);
+        const blurPx = clamp(Number(bgCfg.blur) || 0, 0, 24);
+        ctx.save();
+        const filters = [];
+        if (blurPx > 0.5) filters.push(`blur(${blurPx}px)`);
+        if (Math.abs(br - 1) > 0.01) filters.push(`brightness(${br.toFixed(2)})`);
+        ctx.filter = filters.length ? filters.join(' ') : 'none';
+        const padScale = blurPx > 0.5 ? 1.08 : 1;
+        const fw = dw * padScale;
+        const fh = dh * padScale;
+        const drawX = (width - fw) / 2 + userOffX;
+        const drawY = (height - fh) / 2 + userOffY;
+        if (bgSample) bgSample.draw(ctx, drawX, drawY, fw, fh);
+        else ctx.drawImage(bgEl, drawX, drawY, fw, fh);
+        ctx.restore();
+        drewBgVideo = true;
+      }
+    }
+
+    if (bgFrameImg && !drewBgVideo) {
       ctx.drawImage(bgFrameImg, 0, 0, width, height);
     }
 
@@ -2965,9 +3206,9 @@ export class VideoEngine {
         hudTags.push(uniq.join(' + '));
       }
 
-      // Full-frame frosted dark blur backdrop behind Top Title & Bottom Part when blur_bg (or template.outerBlur) is active (skip when custom graphic frame image is active)
+      // Full-frame frosted dark blur backdrop behind Top Title & Bottom Part when blur_bg (or template.outerBlur) is active (skip when custom graphic frame image or custom background video is active)
       const activeFit = cur.clip.fitMode || store.project.globalFitMode || 'cover';
-      if (viewport.enabled && !bgFrameImg && (activeFit === 'blur_bg' || viewport.tpl?.outerBlur)) {
+      if (viewport.enabled && !bgFrameImg && !drewBgVideo && (activeFit === 'blur_bg' || viewport.tpl?.outerBlur)) {
         const sampleOverride = frameOverrides?.get(cur.clip.id) || null;
         const entry = sampleOverride ? null : this.mediaElements.get(cur.clip.id);
         const el = entry?.el;
@@ -2987,11 +3228,26 @@ export class VideoEngine {
         }
       }
 
-      const trans = cur.clip.transitionIn;
-      const transType = trans?.type || 'none';
-      const maxTransDur = prev ? Math.min(cur.duration * 0.85, prev.duration * 0.85) : cur.duration * 0.85;
-      const transDur = clamp(trans?.duration || 0.6, 0.1, Math.max(0.1, maxTransDur));
-      const inTransition = transType !== 'none' && localTime < transDur;
+      const transSpec = getTransitionSpec(cur.clip.transitionIn, activeIdx);
+      const transType = transSpec.type;
+      const maxTransDur = prev ? Math.min(cur.duration / 3, prev.duration / 3) : cur.duration / 3;
+      const transDur = transSpec.type === 'none' ? 0 : Math.min(clamp(transSpec.duration, 0.12, 0.35), Math.max(0.05, maxTransDur));
+      const inGroupATrans = transSpec.group === 'A' && Boolean(prev) && transDur > 0 && localTime < transDur;
+
+      // Check if any Group B overlay transition spans across current timeline time t (centered on cut point: [t_cut - d/2, t_cut + d/2])
+      let activeGroupB = null;
+      for (let bi = 1; bi < computed.length; bi++) {
+        const bSpec = getTransitionSpec(computed[bi].clip.transitionIn, bi);
+        if (bSpec.group !== 'B' || bSpec.duration <= 0) continue;
+        const maxBDur = Math.min(computed[bi].duration / 3, computed[bi - 1].duration / 3);
+        const effBDur = Math.min(bSpec.duration, Math.max(0.06, maxBDur));
+        const halfD = effBDur / 2;
+        const cutT = computed[bi].start;
+        if (t >= cutT - halfD && t <= cutT + halfD) {
+          activeGroupB = { spec: bSpec, cutT, localP: clamp((t - (cutT - halfD)) / effBDur, 0, 1), localSec: t - (cutT - halfD) };
+          break;
+        }
+      }
 
       // Clip & translate all video rendering cleanly inside the 4:3 / custom rounded template box (or full canvas when off)
       ctx.save();
@@ -3015,74 +3271,125 @@ export class VideoEngine {
 
       const vw = viewport.w;
       const vh = viewport.h;
+      const prevOverlapLocal = prev ? clamp(t - prev.start, 0, prev.duration) : 0;
 
-      if (inTransition) {
+      if (inGroupATrans) {
         const p = easeInOutQuad(localTime / transDur);
-        hudTags.push(`Chuyển cảnh: ${transType}`);
+        hudTags.push(`Chuyển cảnh A: ${transType}`);
 
-        if (transType === 'fade') {
+        if (transType === 'whip_pan') {
+          const dStr = transSpec.direction || 'left';
+          const isVert = dStr === 'up' || dStr === 'down';
+          const sign = (dStr === 'right' || dStr === 'down') ? 1 : -1;
+          const blurPeak = Math.sin(p * Math.PI) * 8;
+          ctx.save();
+          if (blurPeak > 0.5) ctx.filter = `blur(${blurPeak.toFixed(1)}px)`;
+          if (isVert) {
+            if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { ty: sign * vh * p }, frameOverrides);
+            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { ty: -sign * vh * (1 - p) }, frameOverrides);
+          } else {
+            if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { tx: sign * vw * p }, frameOverrides);
+            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: -sign * vw * (1 - p) }, frameOverrides);
+          }
+          ctx.restore();
+        } else if (transType === 'zoom_punch') {
+          // 4-5 cuối Đoạn 1 phóng 1.0 -> 1.12, cắt dứt khoát tại đỉnh sang 4-5 đầu Đoạn 2 thu 1.08 -> 1.0
           if (prev && p < 0.5) {
-            this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, { alpha: 1 - p * 2 }, frameOverrides);
+            const p1 = p * 2;
+            this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { scale: 1 + 0.12 * p1 }, frameOverrides);
+          } else {
+            const p2 = (p - 0.5) * 2;
+            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { scale: 1.08 - 0.08 * p2 }, frameOverrides);
+          }
+        } else if (transType === 'flash_white') {
+          if (prev && p < 0.5) {
+            this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, {}, frameOverrides);
+          } else {
+            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, {}, frameOverrides);
+          }
+          const flashAlpha = 1 - Math.abs(p - 0.5) * 2;
+          ctx.fillStyle = `rgba(255, 255, 255, ${clamp(flashAlpha * 1.25, 0, 1)})`;
+          ctx.fillRect(0, 0, vw, vh);
+        } else if (transType === 'fade') {
+          if (prev && p < 0.5) {
+            this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { alpha: 1 - p * 2 }, frameOverrides);
           } else {
             const a = prev ? (p - 0.5) * 2 : p;
             this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { alpha: a }, frameOverrides);
           }
         } else if (transType === 'dissolve') {
-          if (prev) this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, { alpha: 1 - p }, frameOverrides);
+          if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { alpha: 1 - p }, frameOverrides);
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { alpha: p }, frameOverrides);
         } else if (transType === 'zoom_in') {
           if (prev && p < 0.5) {
-            this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, { scale: 1 + p * 1.1, alpha: 1 - p * 1.6 }, frameOverrides);
+            this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { scale: 1 + p * 1.1, alpha: 1 - p * 1.6 }, frameOverrides);
           }
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { scale: 0.7 + 0.3 * p, alpha: Math.min(1, p * 1.5) }, frameOverrides);
         } else if (transType === 'zoom_out') {
-          if (prev) this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, { scale: 1 - p * 0.35, alpha: 1 - p }, frameOverrides);
+          if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { scale: 1 - p * 0.35, alpha: 1 - p }, frameOverrides);
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { scale: 1.45 - 0.45 * p, alpha: p }, frameOverrides);
         } else if (transType === 'slide_left') {
-          if (prev) this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, { tx: -vw * p }, frameOverrides);
+          if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { tx: -vw * p }, frameOverrides);
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: vw * (1 - p) }, frameOverrides);
         } else if (transType === 'slide_right') {
-          if (prev) this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, { tx: vw * p }, frameOverrides);
+          if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, { tx: vw * p }, frameOverrides);
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: -vw * (1 - p) }, frameOverrides);
         } else if (transType === 'wipe_left') {
-          if (prev) this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, {}, frameOverrides);
+          if (prev) this.drawMediaLayer(ctx, prev.clip, prevOverlapLocal, prev.duration, vw, vh, {}, frameOverrides);
           ctx.save();
           ctx.beginPath();
           ctx.rect(0, 0, vw * p, vh);
           ctx.clip();
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, {}, frameOverrides);
           ctx.restore();
-        } else if (transType === 'flash_white') {
-          if (prev && p < 0.5) {
-            this.drawMediaLayer(ctx, prev.clip, prev.duration, prev.duration, vw, vh, {}, frameOverrides);
-          } else {
-            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, {}, frameOverrides);
-          }
-          const flashAlpha = 1 - Math.abs(p - 0.5) * 2;
-          ctx.fillStyle = `rgba(255, 255, 255, ${clamp(flashAlpha * 1.15, 0, 1)})`;
-          ctx.fillRect(0, 0, vw, vh);
-        } else if (transType === 'glitch') {
-          const base = p < 0.5 && prev ? prev : cur;
-          const baseLocal = base === cur ? localTime : prev.duration;
-          this.drawMediaLayer(ctx, base.clip, baseLocal, base.duration, vw, vh, {}, frameOverrides);
-          const slices = 7;
-          const strength = Math.sin(p * Math.PI) * vw * 0.08;
-          for (let s = 0; s < slices; s++) {
-            const sy = (vh / slices) * s;
-            const sh = vh / slices;
-            const shift = Math.sin(s * 13.7 + localTime * 70) * strength;
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(0, sy, vw, sh);
-            ctx.clip();
-            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: shift, alpha: 0.85 }, frameOverrides);
-            ctx.restore();
-          }
         } else {
           this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, {}, frameOverrides);
         }
       } else {
-        this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, {}, frameOverrides);
+        // Straight cut (or Group B overlay transition centered on cut point!)
+        let shakeTx = 0;
+        let shakeTy = 0;
+        if (activeGroupB && activeGroupB.spec.type === 'tv_static') {
+          const amp = 4 * (vw / 720);
+          shakeTx = Math.sin(t * 210) * amp;
+          shakeTy = Math.cos(t * 270) * amp;
+        }
+        this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: shakeTx, ty: shakeTy }, frameOverrides);
+
+        if (activeGroupB) {
+          const { spec: bSpec, localP } = activeGroupB;
+          hudTags.push(`Chuyển cảnh B: ${bSpec.type}`);
+          const peak = Math.sin(localP * Math.PI);
+
+          if (bSpec.type === 'glitch_rgb' || bSpec.type === 'glitch') {
+            // Subtle RGB chromatic horizontal slices right on cut
+            const shift = peak * vw * 0.03;
+            ctx.save();
+            ctx.globalCompositeOperation = 'screen';
+            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: shift, alpha: 0.35 * peak }, frameOverrides);
+            this.drawMediaLayer(ctx, cur.clip, localTime, cur.duration, vw, vh, { tx: -shift, alpha: 0.35 * peak }, frameOverrides);
+            ctx.restore();
+          }
+
+          const ovVid = this.getTransitionOverlayVideo(bSpec.overlay);
+          if (ovVid && ovVid.readyState >= 2) {
+            ctx.save();
+            ctx.globalCompositeOperation = bSpec.blend === 'lighten' ? 'lighten' : 'screen';
+            ctx.globalAlpha = clamp(0.95 * Math.sin(clamp(localP, 0.05, 0.95) * Math.PI) + 0.25, 0, 1);
+            ctx.drawImage(ovVid, 0, 0, vw, vh);
+            ctx.restore();
+          } else if (bSpec.type === 'film_burn') {
+            ctx.save();
+            ctx.globalCompositeOperation = 'screen';
+            const g = ctx.createRadialGradient(vw * localP, vh * 0.45, 10, vw * localP, vh * 0.45, vw * 0.65);
+            g.addColorStop(0, `rgba(255, 190, 70, ${(0.95 * peak).toFixed(2)})`);
+            g.addColorStop(0.5, `rgba(255, 95, 20, ${(0.65 * peak).toFixed(2)})`);
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, vw, vh);
+            ctx.restore();
+          }
+        }
       }
       ctx.restore();
     }

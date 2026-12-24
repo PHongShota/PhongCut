@@ -4,6 +4,8 @@ import {
   MOTION_EFFECTS,
   COLOR_FILTERS,
   TRANSITIONS,
+  TRANSITION_META_MAP,
+  CLEAN_RANDOM_TRANSITIONS,
   clamp,
   nextId,
   createVideoClipFromMedia,
@@ -413,9 +415,108 @@ export function normalizeVisualCensorList(list) {
   return out;
 }
 
+// Normalize JSON transition specs according to strict schema:
+// type: "whip_pan" | "zoom_punch" | "flash_white" | "tv_static" | "glitch_rgb" | "film_burn" | "none" | "random"
+// duration: 0.12..0.35s (clamped to <= 1/3 of shorter segment at stitch time)
+// direction (whip_pan): "left" | "right" | "up" | "down" (default "left")
+// sfx: filename without extension or "none" to mute
+// sfx_volume: 0.0..1.0 (default 0.25 ≈ -12dB so SFX doesn't overpower voiceover)
+export function normalizeTransitionSpec(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'string') {
+    const key = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (!key) return null;
+    if (key === 'none' || key === 'cut' || key === 'straight' || key === 'hard_cut') {
+      return { type: 'none', duration: 0, direction: 'left', sfx: '', sfxVolume: 0.25, explicitNone: true };
+    }
+    return normalizeTransitionSpec({ type: key });
+  }
+  if (typeof raw !== 'object') return null;
+  const rawType = String(raw.type || raw.name || raw.effect || raw.transition || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!rawType) return null;
+  if (rawType === 'none' || rawType === 'cut' || rawType === 'straight' || rawType === 'hard_cut') {
+    return { type: 'none', duration: 0, direction: 'left', sfx: '', sfxVolume: 0.25, explicitNone: true };
+  }
+
+  const aliasMap = {
+    random: 'random',
+    auto: 'random',
+    whip_pan: 'whip_pan',
+    whip: 'whip_pan',
+    whip_left: 'whip_pan',
+    whip_right: 'whip_pan',
+    whip_up: 'whip_pan',
+    whip_down: 'whip_pan',
+    smoothleft: 'whip_pan',
+    smoothright: 'whip_pan',
+    smoothup: 'whip_pan',
+    smoothdown: 'whip_pan',
+    pan: 'whip_pan',
+    zoom_punch: 'zoom_punch',
+    punch_zoom: 'zoom_punch',
+    zoomin: 'zoom_punch',
+    flash_white: 'flash_white',
+    fadewhite: 'flash_white',
+    white_flash: 'flash_white',
+    flash: 'flash_white',
+    tv_static: 'tv_static',
+    crt: 'tv_static',
+    static: 'tv_static',
+    noise: 'tv_static',
+    glitch_rgb: 'glitch_rgb',
+    rgb_glitch: 'glitch_rgb',
+    chromatic: 'glitch_rgb',
+    glitch: 'glitch_rgb',
+    film_burn: 'film_burn',
+    light_leak: 'film_burn',
+    lightleak: 'film_burn',
+    burn: 'film_burn'
+  };
+
+  let mapped = aliasMap[rawType] || (TRANSITION_META_MAP.has(rawType) ? rawType : '');
+  if (!mapped) return null;
+  if (mapped === 'random') {
+    mapped = CLEAN_RANDOM_TRANSITIONS[Math.floor(Math.random() * CLEAN_RANDOM_TRANSITIONS.length)];
+  }
+  const meta = TRANSITION_META_MAP.get(mapped);
+  const rawDur = Number(raw.duration ?? raw.dur);
+  const duration = Number.isFinite(rawDur) && rawDur > 0.04
+    ? clamp(rawDur, 0.12, 0.35)
+    : (meta?.defaultDur || 0.20);
+
+  const rawDir = String(
+    raw.direction ?? raw.dir ?? (
+      rawType.includes('right') ? 'right'
+        : rawType.includes('up') ? 'up'
+          : rawType.includes('down') ? 'down'
+            : 'left'
+    )
+  ).trim().toLowerCase();
+  const dir = ['left', 'right', 'up', 'down'].includes(rawDir) ? rawDir : 'left';
+
+  let sfx = meta?.sfx || '';
+  if (raw.sfx !== undefined) {
+    const cleanedSfx = String(raw.sfx ?? '').trim();
+    sfx = (!cleanedSfx || cleanedSfx.toLowerCase() === 'none') ? '' : cleanedSfx.replace(/\.wav$/i, '');
+  }
+
+  const rawVol = raw.sfx_volume ?? raw.sfxVolume;
+  const sfxVolume = rawVol !== undefined && Number.isFinite(Number(rawVol))
+    ? clamp(Number(rawVol), 0, 1)
+    : 0.25;
+
+  return {
+    type: mapped,
+    duration: Number(duration.toFixed(3)),
+    direction: dir,
+    sfx,
+    sfxVolume
+  };
+}
+
 // Parse structured JSON cut plans (supports { parts: [...] }, full { video_url, source_title, target_channel, render_settings, parts: [...] },
 // bare array [...], or JSON wrapped in ```json ... ``` markdown fences).
-// Supports multi-segment parts, exact milliseconds, titles, speed, audio censor, visual_censor (5 actions), caption & hashtags!
+// Supports multi-segment parts, exact milliseconds, titles, speed, Group A/B transitions + SFX, audio censor, visual_censor (5 actions), caption & hashtags!
 export function parseJsonPartsPlan(rawText) {
   let text = String(rawText || '').trim();
   if (!text) return null;
@@ -452,29 +553,62 @@ export function parseJsonPartsPlan(rawText) {
     : (Array.isArray(parsed?.parts) ? parsed.parts : null);
   if (!rawParts || rawParts.length === 0) return null;
 
+  const globalDefaultTransition = !Array.isArray(parsed)
+    ? normalizeTransitionSpec(
+        parsed?.default_transition ??
+        parsed?.transition ??
+        parsed?.render_settings?.default_transition ??
+        parsed?.render_settings?.transition
+      )
+    : null;
+
   const items = [];
   for (let idx = 0; idx < rawParts.length; idx++) {
     const p = rawParts[idx];
     if (!p || typeof p !== 'object') continue;
+
+    const partDefaultTransition =
+      normalizeTransitionSpec(p.default_transition ?? p.transition ?? p.segment_transition) ||
+      globalDefaultTransition;
 
     const rawSegs = Array.isArray(p.segments) && p.segments.length > 0
       ? p.segments
       : (p.start !== undefined && p.end !== undefined ? [{ start: p.start, end: p.end }] : []);
 
     const segments = [];
-    for (const seg of rawSegs) {
+    for (let si = 0; si < rawSegs.length; si++) {
+      const seg = rawSegs[si];
       if (!seg || typeof seg !== 'object') continue;
       const s = parseTimeToken(seg.start, { allowPlainNumber: true });
       const e = parseTimeToken(seg.end, { allowPlainNumber: true });
       if (s === null || e === null || e <= s + 0.05) continue;
+      const rawIn = seg.transition_in ?? seg.transitionIn ?? seg.in_transition ?? seg.transition_before;
+      const rawOut = seg.transition_out ?? seg.transitionOut ?? seg.out_transition ?? seg.transition_after;
+      const prevHasOut = segments.length > 0 && Boolean(segments[segments.length - 1].transitionOut);
+      const transIn = normalizeTransitionSpec(
+        rawIn !== undefined ? rawIn : (si > 0 && rawOut === undefined && !prevHasOut ? seg.transition : null)
+      );
+      const transOut = normalizeTransitionSpec(
+        rawOut !== undefined ? rawOut : ((si === 0 || prevHasOut) && rawIn === undefined ? seg.transition : null)
+      );
       segments.push({
         start: Number(Math.max(0, s).toFixed(3)),
         end: Number(e.toFixed(3)),
         startText: formatExactSecTime(s),
-        endText: formatExactSecTime(e)
+        endText: formatExactSecTime(e),
+        transitionIn: transIn,
+        transitionOut: transOut
       });
     }
     if (segments.length === 0) continue;
+
+    // Resolve final transitionIn on segment[1..N-1]: explicit seg.transitionIn > prevSeg.transitionOut > partDefaultTransition
+    for (let si = 1; si < segments.length; si++) {
+      const explicitIn = segments[si].transitionIn;
+      const prevOut = segments[si - 1].transitionOut;
+      const resolved = explicitIn || prevOut || partDefaultTransition || null;
+      segments[si].transitionIn = (resolved && resolved.type && resolved.type !== 'none') ? resolved : null;
+    }
 
     const partNum = Number.isFinite(Number(p.part ?? p.part_number ?? p.index))
       ? Number(p.part ?? p.part_number ?? p.index)
@@ -517,6 +651,7 @@ export function parseJsonPartsPlan(rawText) {
         hasTopTitle: Boolean(titleTop),
         censor,
         visualCensor,
+        defaultTransition: partDefaultTransition,
         caption,
         hashtags
       }

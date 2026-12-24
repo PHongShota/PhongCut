@@ -1,6 +1,8 @@
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -203,11 +205,376 @@ def emit_json(obj):
     sys.stdout.flush()
 
 
+CLAUSE_STARTERS = {
+    "if", "but", "so", "when", "because", "and", "then", "around", "now", "well",
+    "however", "actually", "there", "they're", "there's", "that's", "while",
+    "although", "since", "after", "before", "unless", "meanwhile", "instead",
+    "anyway", "also", "basically", "literally", "first", "next", "finally",
+    "nhưng", "nếu", "vì", "khi", "sau", "trước", "tuy", "rồi", "còn", "thế", "vậy"
+}
+
+
+def _ends_sentence(tok):
+    t = str(tok or "").strip().rstrip('"\')]}»”’')
+    return t.endswith((".", "!", "?", "。", "！", "？", "…"))
+
+
+def _is_capitalized_proper(tok):
+    t = str(tok or "").strip().lstrip('"\'([{«“‘')
+    return len(t) >= 2 and t[0].isupper() and any(ch.islower() for ch in t[1:])
+
+
+def _clean_alpha(tok):
+    return "".join(ch for ch in str(tok or "").lower() if ch.isalnum() or ch == "'")
+
+
+def _extract_wav_slice(ffmpeg_exe, media_path, start_sec, dur_sec, out_wav):
+    cmd = [
+        ffmpeg_exe, "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{max(0.0, start_sec):.3f}",
+        "-t", f"{max(0.2, dur_sec):.3f}",
+        "-i", media_path,
+        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+        out_wav
+    ]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0 or not os.path.exists(out_wav):
+        raise RuntimeError(f"FFmpeg audio slice failed: {proc.stderr.decode('utf-8', 'ignore')[-240:]}")
+
+
+def _transcribe_window_words(model, wav_path, win_start, lang_arg):
+    segs, _info = model.transcribe(
+        wav_path,
+        language=lang_arg,
+        beam_size=1,
+        best_of=1,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+    )
+    raw_words = []
+    for s in segs:
+        for w in (s.words or []):
+            tok = (w.word or "").strip()
+            if not tok:
+                continue
+            ws = max(0.0, float(w.start))
+            we = max(ws + 0.04, float(w.end))
+            raw_words.append({
+                "word": tok,
+                "start": round(win_start + ws, 3),
+                "end": round(win_start + we, 3),
+                "raw_dur": round(we - ws, 3),
+            })
+    return raw_words
+
+
+def _snap_start_time(t_s, words, min_bound, max_bound, group_a_pad=0.0):
+    if not words:
+        return round(t_s, 3), False, ""
+
+    # Find word spanning t_s, or nearest word right around t_s
+    cut_idx = None
+    for i, w in enumerate(words):
+        if w["start"] - 0.03 <= t_s <= w["end"] + 0.03:
+            cut_idx = i
+            break
+
+    # Case 1: t_s is inside a clear gap between words
+    if cut_idx is None:
+        prev_idx = None
+        next_idx = None
+        for i, w in enumerate(words):
+            if w["end"] < t_s:
+                prev_idx = i
+            elif w["start"] > t_s and next_idx is None:
+                next_idx = i
+        if next_idx is not None:
+            gap = words[next_idx]["start"] - (words[prev_idx]["end"] if prev_idx is not None else 0.0)
+            prev_ends_sent = prev_idx is not None and _ends_sentence(words[prev_idx]["word"])
+            if prev_idx is None or prev_ends_sent or gap >= 0.14:
+                # Already at a clean pause/sentence boundary! Just ensure gentle lead-in pad.
+                ideal = words[next_idx]["start"] - 0.05 - group_a_pad
+                floor_t = (words[prev_idx]["end"] + 0.02) if prev_idx is not None else 0.0
+                snapped = max(min_bound, floor_t, min(max_bound, ideal))
+                # Only adjust if close to t_s (avoid moving intentional silence intro)
+                if abs(snapped - t_s) <= 0.25:
+                    return round(snapped, 3), abs(snapped - t_s) >= 0.03, f"pause->'{words[next_idx]['word']}'"
+                return round(t_s, 3), False, ""
+            # Gap is tiny inside a phrase -> treat next_idx as anchor to check prior sentence boundary
+            cut_idx = next_idx
+        else:
+            return round(t_s, 3), False, ""
+
+    # Case 2: t_s hits mid-word OR inside a continuous phrase
+    # 2.0 If t_s lands inside a word ending a PREVIOUS sentence (".", "!", "?") -> step FORWARD to the NEW sentence!
+    cut_w = words[cut_idx]
+    if (
+        _ends_sentence(cut_w["word"])
+        and cut_idx + 1 < len(words)
+        and words[cut_idx + 1]["start"] <= t_s + 0.95
+    ):
+        nxt_w = words[cut_idx + 1]
+        lead_pad = 0.05 + group_a_pad
+        snapped = max(min_bound, cut_w["end"] + 0.015, min(max_bound, nxt_w["start"] - lead_pad))
+        return round(snapped, 3), abs(snapped - t_s) >= 0.03, f"next_sent->'{nxt_w['word']}'"
+
+    # 2a. If t_s is near the very beginning of cut_word and prev word ended a sentence or had a pause >= 0.14s
+    target_idx = cut_idx
+    found_sent_start = False
+
+    # Scan backwards up to 0.95s before t_s for a sentence boundary (. ! ?) or pause >= 0.15s
+    for j in range(cut_idx, 0, -1):
+        w_cur = words[j]
+        w_prev = words[j - 1]
+        if w_cur["start"] < t_s - 0.95 or w_cur["start"] < min_bound:
+            break
+        gap = w_cur["start"] - w_prev["end"]
+        # Also detect Whisper absorbing a pause into a capitalized/sentence-start word (raw_dur >= 0.45s on short word)
+        if _ends_sentence(w_prev["word"]) or gap >= 0.15:
+            target_idx = j
+            found_sent_start = True
+            break
+
+    # 2b. If no sentence boundary within 0.95s back, ensure we don't split a proper-noun pair (e.g. "Elon" + "Musk's")
+    if not found_sent_start and target_idx > 0:
+        w_cur = words[target_idx]
+        w_prev = words[target_idx - 1]
+        gap = w_cur["start"] - w_prev["end"]
+        if (
+            gap < 0.09
+            and _is_capitalized_proper(w_prev["word"])
+            and not _ends_sentence(w_prev["word"])
+            and w_prev["start"] >= t_s - 0.95
+            and w_prev["start"] >= min_bound
+        ):
+            target_idx -= 1
+
+    target_w = words[target_idx]
+    prev_end = words[target_idx - 1]["end"] if target_idx > 0 else 0.0
+    # Tighten DTW absorbed leading silence on target word if huge
+    word_onset = target_w["start"]
+    core_len = sum(1 for ch in target_w["word"] if ch.isalnum()) or len(target_w["word"])
+    max_w_dur = max(0.32, min(0.80, 0.24 + core_len * 0.055))
+    if target_w["raw_dur"] > max_w_dur + 0.15 and target_idx > 0 and _ends_sentence(words[target_idx - 1]["word"]):
+        # Whisper sometimes glues silence after a period into the next word's start
+        word_onset = max(target_w["start"], target_w["end"] - max_w_dur)
+
+    lead_pad = 0.05 + group_a_pad
+    floor_t = max(min_bound, prev_end + 0.015 if target_idx > 0 else 0.0)
+    snapped = max(floor_t, min(max_bound, word_onset - lead_pad))
+    # Never snap forward past t_s if it would skip part of cut_word!
+    if snapped > words[cut_idx]["start"] + 0.02 and t_s < words[cut_idx]["end"] - 0.04:
+        snapped = max(floor_t, words[cut_idx]["start"] - 0.04)
+
+    changed = abs(snapped - t_s) >= 0.03
+    return round(snapped, 3), changed, f"start->'{target_w['word']}'"
+
+
+def _snap_end_time(t_e, words, min_bound, max_bound, group_a_pad=0.0):
+    if not words:
+        return round(t_e, 3), False, ""
+
+    # Find word spanning t_e, or last word ending <= t_e
+    anchor_idx = None
+    is_mid_word = False
+    for i, w in enumerate(words):
+        if w["start"] + 0.03 < t_e < w["end"] - 0.02:
+            anchor_idx = i
+            is_mid_word = True
+            break
+    if anchor_idx is None:
+        for i, w in enumerate(words):
+            if w["end"] <= t_e + 0.03:
+                anchor_idx = i
+        if anchor_idx is None:
+            return round(t_e, 3), False, ""
+
+    anchor_w = words[anchor_idx]
+    next_w = words[anchor_idx + 1] if anchor_idx + 1 < len(words) else None
+    gap_after = (next_w["start"] - anchor_w["end"]) if next_w is not None else 1.0
+
+    # Case 1: Already cleanly after a sentence-ending word or clear silence gap (>= 0.18s) without cutting a word
+    if not is_mid_word and (_ends_sentence(anchor_w["word"]) or gap_after >= 0.18):
+        tail_pad = 0.08 + group_a_pad
+        ceil_t = (next_w["start"] - 0.02) if next_w is not None else max_bound
+        ideal = min(max_bound, ceil_t, anchor_w["end"] + tail_pad)
+        # Only extend if t_e is too tight (< anchor_w.end + 0.05)
+        if t_e < anchor_w["end"] + 0.05 and ideal > t_e:
+            return round(ideal, 3), abs(ideal - t_e) >= 0.03, f"pad->'{anchor_w['word']}'"
+        return round(t_e, 3), False, ""
+
+    # Case 2: Cuts mid-word OR cuts mid-clause right before sentence/clause finish!
+    # Scan forward up to +0.95s (and at most +3 words) to reach the end of the clause/sentence cleanly.
+    chosen_idx = anchor_idx
+    found_clause_end = False
+    max_scan_idx = min(len(words) - 1, anchor_idx + 3)
+
+    for j in range(anchor_idx, max_scan_idx + 1):
+        wj = words[j]
+        if wj["end"] > t_e + 0.95 or wj["end"] > max_bound:
+            break
+        wn = words[j + 1] if j + 1 < len(words) else None
+        g_after = (wn["start"] - wj["end"]) if wn is not None else 1.0
+
+        if _ends_sentence(wj["word"]) or g_after >= 0.15:
+            chosen_idx = j
+            found_clause_end = True
+            break
+
+        # Detect hidden pause absorbed into a short clause-starter word (e.g. 'if' dur=0.42s after 'minutes')
+        if wn is not None:
+            wn_clean = _clean_alpha(wn["word"])
+            if wn_clean in CLAUSE_STARTERS and wn["raw_dur"] >= 0.30 and len(wn_clean) <= 8:
+                chosen_idx = j
+                found_clause_end = True
+                break
+
+    if not found_clause_end:
+        # At minimum ALWAYS finish the word being cut in half (never chop mid-word!)
+        chosen_idx = anchor_idx
+
+    chosen_w = words[chosen_idx]
+    after_w = words[chosen_idx + 1] if chosen_idx + 1 < len(words) else None
+    tail_pad = 0.09 + group_a_pad
+    if after_w is not None:
+        raw_gap = after_w["start"] - chosen_w["end"]
+        if raw_gap >= 0.04:
+            ceil_t = min(max_bound, after_w["start"] - 0.015)
+        elif _clean_alpha(after_w["word"]) in CLAUSE_STARTERS and after_w["raw_dur"] >= 0.30:
+            # Absorbed pause lives at the start of after_w -> safe to take +0.08s into that pause!
+            ceil_t = min(max_bound, chosen_w["end"] + 0.10 + group_a_pad)
+        else:
+            ceil_t = min(max_bound, chosen_w["end"] + 0.05)
+    else:
+        ceil_t = max_bound
+
+    snapped = max(min_bound, min(ceil_t, chosen_w["end"] + tail_pad))
+    changed = abs(snapped - t_e) >= 0.03
+    return round(snapped, 3), changed, f"end->'{chosen_w['word']}'"
+
+
+def handle_snap_boundaries(req):
+    media_path = req.get("mediaPath")
+    ffmpeg_exe = req.get("ffmpegPath") or "ffmpeg"
+    segments = req.get("segments") or []
+    total_dur = max(0.1, float(req.get("totalDuration") or 0.0))
+    model_name = str(req.get("model") or "small.en").strip()
+    device = str(req.get("device") or "cpu").strip()
+    compute_type = str(req.get("computeType") or "int8").strip()
+    language = str(req.get("language") or "en").strip().lower()
+
+    if not media_path or not os.path.exists(media_path):
+        raise ValueError(f"Source media not found: {media_path}")
+    if not segments:
+        return {"ok": True, "segments": [], "adjustedCount": 0, "notes": []}
+
+    if language == "vi" and model_name.endswith(".en"):
+        model_name = model_name[:-3]
+    lang_arg = "en" if model_name.endswith(".en") else (language if language in ("en", "vi", "ja", "ko", "zh", "fr", "de", "es") else None)
+
+    t0 = time.perf_counter()
+    model, _batched = get_pipeline(model_name=model_name, device=device, compute_type=compute_type)
+
+    # Collect boundary windows and merge overlapping ones so we run Whisper the minimum number of times!
+    raw_windows = []
+    for seg in segments:
+        s = max(0.0, float(seg.get("start") or 0.0))
+        e = min(total_dur if total_dur > 0.1 else 1e9, float(seg.get("end") or 0.0))
+        if e <= s + 0.05:
+            continue
+        raw_windows.append((max(0.0, s - 2.6), min(total_dur, s + 1.8) if total_dur > 0.1 else s + 1.8))
+        raw_windows.append((max(0.0, e - 3.0), min(total_dur, e + 1.8) if total_dur > 0.1 else e + 1.8))
+
+    raw_windows.sort(key=lambda x: x[0])
+    merged_windows = []
+    for ws, we in raw_windows:
+        if merged_windows and ws <= merged_windows[-1][1] + 0.8:
+            merged_windows[-1] = (merged_windows[-1][0], max(merged_windows[-1][1], we))
+        else:
+            merged_windows.append((ws, we))
+
+    all_words = []
+    tmp_dir = tempfile.mkdtemp(prefix="pc_snap_")
+    try:
+        for idx, (ws, we) in enumerate(merged_windows):
+            dur = max(0.3, we - ws)
+            wav_path = os.path.join(tmp_dir, f"w_{idx}.wav")
+            _extract_wav_slice(ffmpeg_exe, media_path, ws, dur, wav_path)
+            w_list = _transcribe_window_words(model, wav_path, ws, lang_arg)
+            all_words.extend(w_list)
+    finally:
+        for fn in os.listdir(tmp_dir):
+            try:
+                os.remove(os.path.join(tmp_dir, fn))
+            except OSError:
+                pass
+        try:
+            os.rmdir(tmp_dir)
+        except OSError:
+            pass
+
+    all_words.sort(key=lambda w: (w["start"], w["end"]))
+
+    snapped_out = []
+    adjusted_count = 0
+    notes = []
+
+    for i, seg in enumerate(segments):
+        orig_s = max(0.0, float(seg.get("start") or 0.0))
+        orig_e = min(total_dur if total_dur > 0.1 else orig_s + 3600.0, float(seg.get("end") or 0.0))
+        if orig_e <= orig_s + 0.05:
+            snapped_out.append({**seg, "start": round(orig_s, 3), "end": round(orig_e, 3)})
+            continue
+
+        prev_limit = float(snapped_out[-1]["end"]) if snapped_out else 0.0
+        # Only enforce prev_limit if segments are chronologically ordered and non-overlapping
+        min_s = prev_limit if (i > 0 and orig_s >= prev_limit - 0.2) else 0.0
+        next_start = float(segments[i + 1].get("start") or total_dur) if i + 1 < len(segments) else total_dur
+        max_e = min(total_dur, next_start - 0.05) if (i + 1 < len(segments) and next_start > orig_e + 0.1) else total_dur
+
+        ov_in = max(0.0, float(seg.get("overlapIn") or 0.0))
+        ov_out = max(0.0, float(seg.get("overlapOut") or 0.0))
+        pad_in = min(0.06, ov_in / 2.0) if ov_in > 0.02 else 0.0
+        pad_out = min(0.07, ov_out / 2.0) if ov_out > 0.02 else 0.0
+
+        s_words = [w for w in all_words if w["end"] >= orig_s - 2.0 and w["start"] <= orig_s + 1.8]
+        new_s, s_chg, s_note = _snap_start_time(orig_s, s_words, min_s, max(min_s + 0.2, orig_e - 0.3), group_a_pad=pad_in)
+
+        e_words = [w for w in all_words if w["end"] >= orig_e - 2.0 and w["start"] <= orig_e + 2.0]
+        new_e, e_chg, e_note = _snap_end_time(orig_e, e_words, new_s + 0.3, max(new_s + 0.3, max_e), group_a_pad=pad_out)
+
+        if s_chg:
+            adjusted_count += 1
+            notes.append(f"seg{i+1}.start {orig_s:.2f}->{new_s:.2f} ({s_note})")
+        if e_chg:
+            adjusted_count += 1
+            notes.append(f"seg{i+1}.end {orig_e:.2f}->{new_e:.2f} ({e_note})")
+
+        snapped_out.append({
+            **seg,
+            "start": round(new_s, 3),
+            "end": round(new_e, 3),
+        })
+
+    elapsed = round(time.perf_counter() - t0, 2)
+    return {
+        "ok": True,
+        "segments": snapped_out,
+        "adjustedCount": adjusted_count,
+        "notes": notes,
+        "elapsedSec": elapsed,
+        "windowCount": len(merged_windows),
+    }
+
+
 def handle_request(req):
     req_id = req.get("id")
     action = req.get("action", "transcribe")
     if action == "ping":
         return {"ok": True, "engine": "faster-whisper (CTranslate2 Batched)"}
+    if action == "snap_boundaries":
+        return handle_snap_boundaries(req)
 
     audio_path = req.get("audioPath")
     if not audio_path or not os.path.exists(audio_path):
