@@ -706,6 +706,8 @@ export function createDefaultTemplate() {
     watermarkX: null, // normalized 0..1 horizontal center for Watermark
     watermarkY: null, // normalized 0..1 vertical center for Watermark
     watermarkScale: 1.0, // 0.5 .. 1.8
+    watermarkMove: true, // mặc định bật watermark di chuyển qua lại khắp màn hình (có thể bật/tắt)
+    watermarkMoveSpeed: 1.0, // 0.3 .. 2.5x tốc độ di chuyển
     outerBlur: false,
     titleScale: 1.0,
     titleTopScale: 1.0,

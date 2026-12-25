@@ -4540,13 +4540,20 @@ function renderTemplateControls() {
   if ($('valTplPart')) $('valTplPart').textContent = `X ${pXPct}% • Y ${pYPct}%`;
   if ($('valTplPartScale')) $('valTplPartScale').textContent = `${Math.round(pScale * 100)}%`;
 
-  // Sync Watermark position & scale sliders
+  // Sync Watermark position, scale & bouncing motion controls (moving enabled by default!)
   const defWm = anchors.watermark || { x: 0.5, y: 0.86 };
   const wX = tpl.watermarkX !== null && tpl.watermarkX !== undefined && Number.isFinite(Number(tpl.watermarkX)) ? Number(tpl.watermarkX) : defWm.x;
   const wY = tpl.watermarkY !== null && tpl.watermarkY !== undefined && Number.isFinite(Number(tpl.watermarkY)) ? Number(tpl.watermarkY) : defWm.y;
   const wScale = Number.isFinite(Number(tpl.watermarkScale)) ? Number(tpl.watermarkScale) : 1;
+  const wMove = tpl.watermarkMove !== false;
+  const wMoveSpd = Number.isFinite(Number(tpl.watermarkMoveSpeed)) ? Math.max(0.3, Math.min(2.5, Number(tpl.watermarkMoveSpeed))) : 1;
   const wXPct = Number((wX * 100).toFixed(1));
   const wYPct = Number((wY * 100).toFixed(1));
+  if ($('tplWatermarkMove')) $('tplWatermarkMove').checked = wMove;
+  if ($('tplWatermarkMoveSpeed')) $('tplWatermarkMoveSpeed').value = String(wMoveSpd);
+  if ($('valTplWatermarkMoveSpeed')) $('valTplWatermarkMoveSpeed').textContent = `${wMoveSpd.toFixed(1)}x`;
+  if ($('tplWatermarkMoveControls')) $('tplWatermarkMoveControls').style.display = wMove ? '' : 'none';
+  if ($('tplWatermarkStaticPos')) $('tplWatermarkStaticPos').style.display = wMove ? 'none' : '';
   if ($('tplWatermarkX')) $('tplWatermarkX').value = String(wXPct);
   if ($('tplWatermarkY')) $('tplWatermarkY').value = String(wYPct);
   if ($('tplWatermarkScale')) $('tplWatermarkScale').value = String(wScale);
@@ -4825,6 +4832,8 @@ function bindTemplateControls() {
   }, true));
 
   $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => { t.watermark = e.target.value; }));
+  $('tplWatermarkMove')?.addEventListener('change', (e) => updateTpl((t) => { t.watermarkMove = Boolean(e.target.checked); }, true));
+  $('tplWatermarkMoveSpeed')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkMoveSpeed = Math.max(0.3, Math.min(2.5, Number(e.target.value) || 1)); }));
   $('tplWatermarkX')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkX = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
   $('tplWatermarkY')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkY = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
   $('tplWatermarkScale')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkScale = Math.max(0.5, Math.min(1.8, Number(e.target.value) || 1)); }));
@@ -4832,6 +4841,8 @@ function bindTemplateControls() {
     t.watermarkX = null;
     t.watermarkY = null;
     t.watermarkScale = 1.0;
+    t.watermarkMove = true;
+    t.watermarkMoveSpeed = 1.0;
   }, true));
 
   $('tplAccentColor').addEventListener('input', (e) => updateTpl((t) => { t.accentColor = e.target.value; }));

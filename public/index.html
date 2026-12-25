@@ -444,11 +444,23 @@
               </div>
 
               <div class="field-group">
-                <div class="field-row"><label>Watermark</label><span id="valTplWatermark">X 50% • Y 86% • 100%</span></div>
+                <div class="field-row">
+                  <label>Watermark</label>
+                  <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:#7dd3fc;cursor:pointer" title="Watermark tự động di chuyển qua lại khắp màn hình (mặc định bật, bấm để tắt về cố định)">
+                    <input id="tplWatermarkMove" type="checkbox" checked> Di chuyển khắp màn hình
+                  </label>
+                </div>
                 <input id="tplWatermark" class="dark-input" placeholder="@YourChannel">
-                <div class="sub-pos-grid" style="margin-top:6px">
-                  <label>Ngang (X)<input id="tplWatermarkX" type="range" min="0" max="100" step="0.5" value="50"></label>
-                  <label>Dọc (Y)<input id="tplWatermarkY" type="range" min="0" max="100" step="0.5" value="86"></label>
+                <div id="tplWatermarkMoveControls" style="margin-top:6px">
+                  <div class="field-row"><label>Tốc độ di chuyển</label><span id="valTplWatermarkMoveSpeed">1.0x</span></div>
+                  <input id="tplWatermarkMoveSpeed" type="range" min="0.3" max="2.5" step="0.1" value="1">
+                </div>
+                <div id="tplWatermarkStaticPos" style="margin-top:6px">
+                  <div class="field-row"><label style="font-size:11px;color:#94a3b8">Vị trí tĩnh</label><span id="valTplWatermark" style="font-size:11px">X 50% • Y 86%</span></div>
+                  <div class="sub-pos-grid" style="margin-top:4px">
+                    <label>Ngang (X)<input id="tplWatermarkX" type="range" min="0" max="100" step="0.5" value="50"></label>
+                    <label>Dọc (Y)<input id="tplWatermarkY" type="range" min="0" max="100" step="0.5" value="86"></label>
+                  </div>
                 </div>
                 <div class="field-row" style="margin-top:6px"><label>Cỡ Watermark</label><span id="valTplWatermarkScale">100%</span></div>
                 <input id="tplWatermarkScale" type="range" min="0.5" max="1.8" step="0.05" value="1">

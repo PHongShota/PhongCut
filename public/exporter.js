@@ -542,8 +542,9 @@ export class VideoExporter {
     if (this.aborted) throw new Error('Đã hủy xuất video.');
     if (onProgress) onProgress(0.05, 0, totalDuration, 'Đang tạo phụ đề ASS Karaoke & khởi động GPU NVENC...');
 
-    // 2. Capture exact 4:3 viral template overlay PNG so FFmpeg matches preview pixel-for-pixel
+    // 2. Capture exact 4:3 viral template overlay PNG (+ moving watermark sprite PNG when enabled) so FFmpeg matches preview pixel-for-pixel
     const templatePngBase64 = this.engine.renderTemplateOverlayPng(width, height);
+    const watermarkSpritePngBase64 = this.engine.renderWatermarkSpritePng(width, height);
 
     // 3. Start multi-worker NVIDIA GPU FFmpeg render + ASS burn-in for [winStart, winEnd]
     const startRes = await fetch('/api/export/start', {
@@ -562,7 +563,8 @@ export class VideoExporter {
         bgVideoOffsetSec,
         partLabel,
         outputDir,
-        templatePngBase64
+        templatePngBase64,
+        watermarkSpritePngBase64
       })
     });
     const startData = await startRes.json().catch(() => ({}));

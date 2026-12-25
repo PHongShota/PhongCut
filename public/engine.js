@@ -1656,7 +1656,7 @@ export class VideoEngine {
     ctx.restore();
   }
 
-  drawTemplateOverlay(ctx, width, height, viewport, hasVideo, isExportOverlay = false) {
+  drawTemplateOverlay(ctx, width, height, viewport, hasVideo, isExportOverlay = false, currentTime = 0) {
     const tpl = viewport.tpl;
     if (!tpl) return;
     this.titleDefaultAnchors = {};
@@ -2212,33 +2212,48 @@ export class VideoEngine {
       }
 
       if (watermark) {
-        const wmScale = clamp(Number(tpl.watermarkScale) || 1, 0.5, 1.8);
-        const wmSize = Math.round(width * 0.044 * wmScale);
-        const defaultWmY = partText ? partY + Math.round(width * 0.14) : boxBottom + Math.round(bottomSpace * 0.48);
-        this.titleDefaultAnchors.watermark = { x: 0.5, y: clamp(defaultWmY / Math.max(1, height), 0.05, 0.96) };
-        const hasWmX = tpl.watermarkX !== null && tpl.watermarkX !== undefined && Number.isFinite(Number(tpl.watermarkX));
-        const hasWmY = tpl.watermarkY !== null && tpl.watermarkY !== undefined && Number.isFinite(Number(tpl.watermarkY));
-        const wmX = hasWmX ? Math.round(clamp(Number(tpl.watermarkX), 0.03, 0.97) * width) : Math.round(width / 2);
-        const wmY = hasWmY ? Math.round(clamp(Number(tpl.watermarkY), 0.03, 0.98) * height) : defaultWmY;
-        ctx.font = `700 ${wmSize}px "Segoe UI", Arial, sans-serif`;
-        if (partStyle === 'white_box') {
-          ctx.lineWidth = Math.max(4, Math.round(wmSize * 0.14));
-          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
-          ctx.strokeText(watermark, wmX, wmY);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-        } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-        }
-        ctx.fillText(watermark, wmX, wmY);
-        if (!isExportOverlay) {
-          const wmW = ctx.measureText(watermark).width;
-          this.textHitBoxes.push({
-            id: 'tpl:watermark',
-            cx: wmX,
-            cy: wmY,
-            halfW: Math.max(48, wmW / 2 + 18),
-            halfH: Math.max(22, wmSize * 0.85)
-          });
+        const wmMove = tpl.watermarkMove !== false;
+        // When moving watermark is enabled, skip baking static watermark into static template PNG (FFmpeg animates watermark_sprite.png smoothly!)
+        if (!(isExportOverlay && wmMove)) {
+          const wmScale = clamp(Number(tpl.watermarkScale) || 1, 0.5, 1.8);
+          const wmSize = Math.round(width * 0.044 * wmScale);
+          const defaultWmY = partText ? partY + Math.round(width * 0.14) : boxBottom + Math.round(bottomSpace * 0.48);
+          this.titleDefaultAnchors.watermark = { x: 0.5, y: clamp(defaultWmY / Math.max(1, height), 0.05, 0.96) };
+          ctx.font = `700 ${wmSize}px "Segoe UI", Arial, sans-serif`;
+          const wmW = Math.max(24, ctx.measureText(watermark).width);
+          const wmH = Math.max(16, Math.round(wmSize * 1.25));
+
+          let wmX;
+          let wmY;
+          if (wmMove) {
+            const pos = this.computeMovingWatermarkPos(width, height, wmW, wmH, currentTime, tpl.watermarkMoveSpeed);
+            wmX = Math.round(pos.cx);
+            wmY = Math.round(pos.cy);
+          } else {
+            const hasWmX = tpl.watermarkX !== null && tpl.watermarkX !== undefined && Number.isFinite(Number(tpl.watermarkX));
+            const hasWmY = tpl.watermarkY !== null && tpl.watermarkY !== undefined && Number.isFinite(Number(tpl.watermarkY));
+            wmX = hasWmX ? Math.round(clamp(Number(tpl.watermarkX), 0.03, 0.97) * width) : Math.round(width / 2);
+            wmY = hasWmY ? Math.round(clamp(Number(tpl.watermarkY), 0.03, 0.98) * height) : defaultWmY;
+          }
+
+          if (partStyle === 'white_box' || wmMove) {
+            ctx.lineWidth = Math.max(3, Math.round(wmSize * 0.12));
+            ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+            ctx.strokeText(watermark, wmX, wmY);
+            ctx.fillStyle = wmMove ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.55)';
+          } else {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+          }
+          ctx.fillText(watermark, wmX, wmY);
+          if (!isExportOverlay && !wmMove) {
+            this.textHitBoxes.push({
+              id: 'tpl:watermark',
+              cx: wmX,
+              cy: wmY,
+              halfW: Math.max(48, wmW / 2 + 18),
+              halfH: Math.max(22, wmSize * 0.85)
+            });
+          }
         }
       }
       ctx.restore();
@@ -2487,6 +2502,29 @@ export class VideoEngine {
     }
   }
 
+  // Deterministic full-screen DVD-style bouncing watermark position (matches FFmpeg GPU overlay expression 100%!)
+  computeMovingWatermarkPos(width, height, wmW, wmH, tSec = 0, moveSpeed = 1.0) {
+    const spd = clamp(Number(moveSpeed) || 1.0, 0.3, 2.5);
+    const marginX = Math.max(12, Math.round(width * 0.035));
+    const marginY = Math.max(16, Math.round(height * 0.04));
+    const xMin = marginX;
+    const yMin = marginY;
+    const spanX = Math.max(2, width - wmW - marginX * 2);
+    const spanY = Math.max(2, height - wmH - marginY * 2);
+    const vx = 0.22 * spd * width;
+    const vy = 0.137 * spd * height;
+    const phaseX = spanX * 0.25;
+    const phaseY = spanY * 0.35;
+    const t = Math.max(0, Number(tSec) || 0);
+    const twoX = 2 * spanX;
+    const twoY = 2 * spanY;
+    const modX = (((phaseX + t * vx) % twoX) + twoX) % twoX;
+    const modY = (((phaseY + t * vy) % twoY) + twoY) % twoY;
+    const x = xMin + (spanX - Math.abs(modX - spanX));
+    const y = yMin + (spanY - Math.abs(modY - spanY));
+    return { x, y, cx: x + wmW / 2, cy: y + wmH / 2 };
+  }
+
   // Export transparent PNG containing ONLY the 4:3 viral template header/footer (or full graphic frame with transparent video cutout!) for pixel-identical FFmpeg GPU overlay
   renderTemplateOverlayPng(width, height) {
     const viewport = this.getTemplateViewport(width, height);
@@ -2496,7 +2534,41 @@ export class VideoEngine {
     c.height = height;
     const ctx = c.getContext('2d');
     ctx.clearRect(0, 0, width, height);
-    this.drawTemplateOverlay(ctx, width, height, viewport, true, true);
+    this.drawTemplateOverlay(ctx, width, height, viewport, true, true, 0);
+    return c.toDataURL('image/png');
+  }
+
+  // Export tightly-cropped transparent PNG sprite of the watermark text so FFmpeg GPU can animate it bouncing across the full screen with zero font mismatch!
+  renderWatermarkSpritePng(width, height) {
+    const tpl = store.project.template;
+    if (!tpl || tpl.watermarkMove === false) return '';
+    const watermark = String(tpl.watermark || '').trim();
+    if (!watermark) return '';
+    const wmScale = clamp(Number(tpl.watermarkScale) || 1, 0.5, 1.8);
+    const wmSize = Math.round(width * 0.044 * wmScale);
+    const padX = Math.max(12, Math.round(wmSize * 0.35));
+    const padY = Math.max(10, Math.round(wmSize * 0.35));
+
+    const meas = document.createElement('canvas').getContext('2d');
+    meas.font = `700 ${wmSize}px "Segoe UI", Arial, sans-serif`;
+    const textW = Math.ceil(meas.measureText(watermark).width);
+    const spriteW = Math.min(width - 16, Math.max(32, textW + padX * 2)) & ~1;
+    const spriteH = Math.min(Math.round(height * 0.25), Math.max(24, Math.ceil(wmSize * 1.25) + padY * 2)) & ~1;
+
+    const c = document.createElement('canvas');
+    c.width = spriteW;
+    c.height = spriteH;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, spriteW, spriteH);
+    ctx.font = `700 ${wmSize}px "Segoe UI", Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(3, Math.round(wmSize * 0.12));
+    ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+    ctx.strokeText(watermark, spriteW / 2, spriteH / 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.fillText(watermark, spriteW / 2, spriteH / 2);
     return c.toDataURL('image/png');
   }
 
@@ -3395,7 +3467,29 @@ export class VideoEngine {
     }
 
     if (viewport.enabled) {
-      this.drawTemplateOverlay(ctx, width, height, viewport, activeIdx !== -1);
+      this.drawTemplateOverlay(ctx, width, height, viewport, activeIdx !== -1, false, t);
+    } else {
+      // Even when 4:3 template frame is disabled, still draw moving watermark if text is set & moving is enabled!
+      const tpl = store.project.template;
+      const wm = String(tpl?.watermark || '').trim();
+      if (wm && tpl?.watermarkMove !== false) {
+        const wmScale = clamp(Number(tpl.watermarkScale) || 1, 0.5, 1.8);
+        const wmSize = Math.round(width * 0.044 * wmScale);
+        ctx.save();
+        ctx.font = `700 ${wmSize}px "Segoe UI", Arial, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        const wmW = Math.max(24, ctx.measureText(wm).width);
+        const wmH = Math.max(16, Math.round(wmSize * 1.25));
+        const pos = this.computeMovingWatermarkPos(width, height, wmW, wmH, t, tpl.watermarkMoveSpeed);
+        ctx.lineWidth = Math.max(3, Math.round(wmSize * 0.12));
+        ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+        ctx.strokeText(wm, Math.round(pos.cx), Math.round(pos.cy));
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+        ctx.fillText(wm, Math.round(pos.cx), Math.round(pos.cy));
+        ctx.restore();
+      }
     }
 
     this.drawOverlayClips(ctx, width, height, t, frameOverrides);
