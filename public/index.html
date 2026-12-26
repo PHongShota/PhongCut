@@ -452,8 +452,8 @@
                 </div>
                 <input id="tplWatermark" class="dark-input" placeholder="@YourChannel">
                 <div id="tplWatermarkMoveControls" style="margin-top:6px">
-                  <div class="field-row"><label>Tốc độ di chuyển</label><span id="valTplWatermarkMoveSpeed">1.0x</span></div>
-                  <input id="tplWatermarkMoveSpeed" type="range" min="0.3" max="2.5" step="0.1" value="1">
+                  <div class="field-row"><label>Tốc độ di chuyển</label><span id="valTplWatermarkMoveSpeed">0.60x</span></div>
+                  <input id="tplWatermarkMoveSpeed" type="range" min="0.1" max="2.5" step="0.05" value="0.6">
                 </div>
                 <div id="tplWatermarkStaticPos" style="margin-top:6px">
                   <div class="field-row"><label style="font-size:11px;color:#94a3b8">Vị trí tĩnh</label><span id="valTplWatermark" style="font-size:11px">X 50% • Y 86%</span></div>
@@ -464,6 +464,8 @@
                 </div>
                 <div class="field-row" style="margin-top:6px"><label>Cỡ Watermark</label><span id="valTplWatermarkScale">100%</span></div>
                 <input id="tplWatermarkScale" type="range" min="0.5" max="1.8" step="0.05" value="1">
+                <div class="field-row" style="margin-top:6px"><label>Độ mờ Watermark</label><span id="valTplWatermarkOpacity">45%</span></div>
+                <input id="tplWatermarkOpacity" type="range" min="0.05" max="1" step="0.05" value="0.45">
                 <div class="row-buttons" style="margin-top:4px"><button id="btnWatermarkPosReset" class="btn-secondary" type="button">Watermark về mặc định</button></div>
               </div>
 
@@ -1121,22 +1123,25 @@
           </div>
 
           <label class="checkbox-row"><input id="exportAutoPartText" type="checkbox" checked> Tự đổi chữ <b>PART X</b> trên khung 4:3 theo Part đang xuất</label>
+          <label class="checkbox-row" style="color:#6ee7b7" title="Zoom động 1.03x→1.07x + dịch crop biên 3–5% trực tiếp lên khung video giữa + chỉnh màu nhẹ + hạt nhiễu siêu mịn + xóa metadata + tốc độ tối thiểu 1.08x + lệch pitch +2% & room-tone + EQ podcast_pro"><input id="exportAntiHash" type="checkbox" checked> 🛡️ <b>Phá Hash v5.3 + Audio Stealth</b> (zoom 1.03→1.07x, màu+grain, xóa metadata, ≥1.08x, pitch +2%, room-tone)</label>
+          <label class="checkbox-row" style="color:#7dd3fc" title="Dành cho các Part không truyền visual_remix: tự cắt shot theo scene cut, kiểm tra OCR Windows và chỉ lật ngang (hflip + zoom 1.06) xen kẽ các cảnh >= 2.0s KHÔNG có chữ"><input id="exportAutoSmartFlip" type="checkbox"> 🔄 <b>Auto Smart-Flip (Cảnh không chữ)</b> — tự quét cảnh + OCR, chỉ lật shot ≥2s sạch chữ</label>
+          <label class="checkbox-row" style="color:#fde68a" title="Tự rút gọn các khoảng im lặng > 0.35s xuống còn 0.12s (đồng bộ video + audio + phụ đề) để phá temporal fingerprint tự nhiên"><input id="exportAutoSilenceTrim" type="checkbox"> ✂️ <b>Auto Silence Trim</b> — rút gọn đoạn im lặng &gt;0.35s xuống 0.12s (đồng bộ hình + tiếng + sub)</label>
 
           <div class="export-speed-box">
             <div class="part-dur-row">
               <label>⚡ Tốc độ xuất chung (tự nhập):</label>
-              <input id="exportGlobalSpeed" class="dark-input part-sec-input" type="number" min="0.25" max="4" step="0.05" value="1">
+              <input id="exportGlobalSpeed" class="dark-input part-sec-input" type="number" min="0.25" max="4" step="0.05" value="1.08">
               <span style="font-size:11px;color:var(--text-secondary)">x</span>
               <div class="part-quick-pills">
-                <button type="button" class="spd-pill active" data-expspeed="1">1x</button>
+                <button type="button" class="spd-pill" data-expspeed="1">1x</button>
+                <button type="button" class="spd-pill active" data-expspeed="1.08">1.08x</button>
                 <button type="button" class="spd-pill" data-expspeed="1.1">1.1x</button>
                 <button type="button" class="spd-pill" data-expspeed="1.15">1.15x</button>
                 <button type="button" class="spd-pill" data-expspeed="1.2">1.2x</button>
                 <button type="button" class="spd-pill" data-expspeed="1.3">1.3x</button>
-                <button type="button" class="spd-pill" data-expspeed="1.5">1.5x</button>
               </div>
             </div>
-            <span class="tpl-hint">Có thể nhập tốc độ riêng cho từng Part/Clip ngay ở ô <b>x</b> bên trên (giữ nguyên cao độ giọng + tự đồng bộ khớp sub ASS).</span>
+            <span class="tpl-hint">Có thể nhập tốc độ riêng cho từng Part/Clip ngay ở ô <b>x</b> bên trên (khi bật Phá Hash, tốc độ hiệu dụng tự giữ tối thiểu <b>1.08x</b> + tự đồng bộ sub ASS).</span>
           </div>
         </div>
 

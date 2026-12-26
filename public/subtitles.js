@@ -518,13 +518,53 @@ function getSubtitleChunkSpec(chunkMode = 'multi') {
   return { mode: 'multi', maxWords: 6, maxChars: 36, minDur: 0.25, bridgeGap: 0 };
 }
 
+// Strip all special characters/punctuation from subtitles, keeping only letters, numbers, spaces (and censor masks like f***)
+export function cleanSubtitlePlainText(raw) {
+  return String(raw || '')
+    .replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, '')
+    .replace(/[^\p{L}\p{N}\s*]+/gu, ' ')
+    .replace(/(?<![\p{L}\p{N}\*])\*+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 // Keep every caption concise (1-word viral punch, 2-3 word hook, or 6-word storytelling) with ZERO overlap!
 function splitLongSubtitleItems(items, maxWords = 6, maxChars = 38) {
   const isSingleWord = maxWords <= 1;
   const minDur = isSingleWord ? 0.06 : (maxWords <= 3 ? 0.14 : 0.25);
   const result = [];
 
-  for (const item of items) {
+  for (const rawItem of items) {
+    let item = rawItem;
+    if (Array.isArray(rawItem.words) && rawItem.words.length > 0) {
+      const cleanedWords = [];
+      for (const wObj of rawItem.words) {
+        const cleanedTok = cleanSubtitlePlainText(wObj.word ?? wObj.text ?? '');
+        if (!cleanedTok) continue;
+        const parts = cleanedTok.split(' ').filter(Boolean);
+        const ws = Number(wObj.start) || Number(rawItem.start) || 0;
+        const we = Math.max(ws + 0.04, Number(wObj.end) || (ws + 0.15));
+        const step = (we - ws) / parts.length;
+        for (let pi = 0; pi < parts.length; pi++) {
+          cleanedWords.push({
+            word: parts[pi],
+            start: Number((ws + pi * step).toFixed(3)),
+            end: Number((ws + (pi + 1) * step).toFixed(3))
+          });
+        }
+      }
+      if (cleanedWords.length === 0) continue;
+      item = {
+        ...rawItem,
+        text: cleanedWords.map((w) => w.word).join(' '),
+        words: cleanedWords
+      };
+    } else {
+      const cleanedText = cleanSubtitlePlainText(rawItem.text);
+      if (!cleanedText) continue;
+      item = { ...rawItem, text: cleanedText };
+    }
+
     const text = String(item.text || '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
     const words = text.split(' ').filter(Boolean);
@@ -639,7 +679,7 @@ export function rechunkExistingSubtitles(chunkMode = '1word') {
   const flatWords = [];
 
   for (const tc of subs) {
-    const clean = String(tc.text || '').replace(/\s+/g, ' ').trim();
+    const clean = cleanSubtitlePlainText(tc.text);
     if (!clean) continue;
     const tokens = clean.split(' ').filter(Boolean);
     const tcStart = Number(tc.start) || 0;
@@ -1286,19 +1326,47 @@ export function distributeLinesAsSubtitles(rawText, { style = 'viral_red', posit
 // SENSITIVE WORD DETECTION & AUTO-BEEP CENSORING (WHISPER WORD TIMESTAMPS)
 // =========================================================================
 export const DEFAULT_SENSITIVE_WORDS = [
-  // English profanity / slurs / explicit NSFW
-  'fuck', 'fucking', 'fucked', 'fucker', 'fuckers', 'motherfucker', 'motherfucking', 'mf',
-  'shit', 'shitty', 'shitting', 'bullshit', 'bitch', 'bitches', 'bitching',
-  'asshole', 'assholes', 'bastard', 'bastards', 'dick', 'dicks', 'cock', 'cocks',
-  'pussy', 'cunt', 'whore', 'whores', 'slut', 'sluts', 'hoe', 'hoes',
-  'nigger', 'nigga', 'niggas', 'faggot', 'fag', 'retard', 'retarded',
-  'wtf', 'stfu', 'prick', 'twat', 'wanker',
-  'porn', 'porno', 'hentai', 'nude', 'nudes',
+  // English profanity / slurs / explicit NSFW (including common contractions, compounds & Whisper variants)
+  'fuck', 'fucking', 'fuckin', 'fucked', 'fucker', 'fuckers', 'fucks', 'fck', 'fking', 'fk',
+  'motherfucker', 'motherfuckers', 'motherfucking', 'motherfuck', 'clusterfuck', 'mf', 'mfer',
+  'shit', 'shits', 'shitty', 'shitting', 'shitted', 'bullshit', 'bullshitting', 'dipshit',
+  'horseshit', 'apeshit', 'batshit', 'shithead', 'shithole', 'shitshow', 'shite',
+  'bitch', 'bitches', 'bitching', 'bitchy', 'bitchass',
+  'ass', 'asses', 'asshole', 'assholes', 'dumbass', 'jackass', 'badass', 'smartass', 'asswipe',
+  'bastard', 'bastards', 'dick', 'dicks', 'dickhead', 'dickheads', 'cock', 'cocks', 'cocksucker',
+  'pussy', 'pussies', 'cunt', 'cunts', 'whore', 'whores', 'slut', 'sluts', 'slutty', 'hoe', 'hoes',
+  'nigger', 'niggers', 'nigga', 'niggas', 'faggot', 'faggots', 'fag', 'fags', 'retard', 'retarded',
+  'piss', 'pissed', 'pissing', 'douche', 'douchebag', 'crap', 'crappy', 'goddamn', 'dammit', 'damn',
+  'wtf', 'stfu', 'prick', 'pricks', 'twat', 'twats', 'wanker', 'wank', 'bollocks', 'jerkoff',
+  'porn', 'porno', 'hentai', 'nude', 'nudes', 'tits', 'titties', 'boobs',
+  // Common Whisper multi-word splits of profanity
+  'mother fucker', 'mother fucking', 'bull shit', 'ass hole', 'dick head', 'god damn',
+  'son of a bitch', 'piece of shit', 'holy shit', 'dumb ass', 'jack ass', 'fuck off', 'fuck you',
   // Vietnamese profanity / explicit slurs
   'địt', 'đụ', 'lồn', 'cặc', 'buồi', 'đéo', 'đếch', 'đm', 'đmm', 'đcm', 'đkm',
   'vcl', 'vkl', 'vl', 'cc', 'cl', 'clm', 'con đĩ', 'đĩ', 'khốn nạn', 'chết tiệt',
   'mẹ mày', 'bố mày'
 ];
+
+// Stem / compound / starred profanity regex so Whisper inflections ("fuckin'", "f***", "bull-shit", "shithole") NEVER slip through!
+const PROFANITY_ROOT_RE = /^(?:mother)?fuck|bullshit|dipshit|horseshit|apeshit|batshit|shithole|shithead|shitshow|shitt(?:y|ing|ed)|asshole|dumbass|jackass|dickhead|cocksuck|bitch(?:es|ing|y|ass)?$|cunt|whore|slut(?:s|ty)?$|nigg(?:a|er)|fagg?ot|retard(?:ed)?$|^f[\*@#]{2,}|^s[\*@#]{2,}|^sh[\*@#]+t|^b[\*@#]{2,}|^c[\*@#]{2,}|^d[\*@#]{2,}/i;
+
+function normalizeSensitiveToken(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/['’\-]+/g, '')
+    .replace(/^[^\p{L}\p{N}\*]+|[^\p{L}\p{N}\*]+$/gu, '')
+    .trim();
+}
+
+function isTokenSensitive(rawToken, normToken, wordSet, useDefaultList = true) {
+  if (!normToken) return false;
+  if (wordSet.has(normToken)) return true;
+  if (useDefaultList && (PROFANITY_ROOT_RE.test(normToken) || PROFANITY_ROOT_RE.test(String(rawToken || '').toLowerCase().trim()))) {
+    return true;
+  }
+  return false;
+}
 
 export const VIOLENCE_SENSITIVE_WORDS = [
   'kill', 'killed', 'killing', 'killer', 'murder', 'murdered', 'murderer',
@@ -1306,13 +1374,6 @@ export const VIOLENCE_SENSITIVE_WORDS = [
   'blood', 'gun', 'shoot', 'sex', 'sexual', 'naked', 'damn', 'goddamn', 'crap',
   'tự tử', 'giết', 'ma túy', 'hiếp dâm', 'máu me'
 ];
-
-function normalizeSensitiveToken(raw) {
-  return String(raw || '')
-    .toLowerCase()
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
-    .trim();
-}
 
 export function normalizeCustomWordsList(customWordsRaw) {
   const arr = Array.isArray(customWordsRaw)
@@ -1382,19 +1443,19 @@ function computeTightWordBeepWindow(words, idx, clipStart) {
     }
   }
 
-  // Tiny 12ms safety pad, strictly clamped so it NEVER overlaps the previous or next word!
-  const pad = 0.012;
-  const minBound = prevEnd !== null ? Math.max(0, prevEnd + 0.008) : 0;
-  const maxBound = nextStart !== null ? Math.max(minBound + 0.12, nextStart - 0.008) : Infinity;
+  // Strict 45ms safety pad so Whisper word alignment jitter NEVER lets the start ("f-") or tail ("-ck") leak past the beep!
+  const pad = 0.045;
+  const minBound = prevEnd !== null ? Math.max(0, prevEnd - 0.015) : 0;
+  const maxBound = nextStart !== null ? Math.max(minBound + 0.22, nextStart + 0.015) : Infinity;
 
   bStart = Math.max(minBound, bStart - pad);
-  bEnd = Math.min(maxBound, Math.max(bStart + 0.16, bEnd + pad));
-  if (bEnd - bStart > 0.58) {
-    bEnd = bStart + 0.58;
+  bEnd = Math.min(maxBound, Math.max(bStart + 0.24, bEnd + pad));
+  if (bEnd - bStart > 0.68) {
+    bEnd = bStart + 0.68;
   }
   return {
     start: Number(Math.max(0, bStart).toFixed(3)),
-    end: Number(Math.max(bStart + 0.12, bEnd).toFixed(3))
+    end: Number(Math.max(bStart + 0.20, bEnd).toFixed(3))
   };
 }
 
@@ -1464,129 +1525,171 @@ export function detectAndApplySensitiveBeeps({ maskSubtitle, customWords, beepVo
   if (beepVolume !== undefined) cfg.beepVolume = Math.max(0.05, Math.min(1.5, Number(beepVolume) || 0.4));
 
   const wordSet = buildSensitiveWordSet(cfg);
+  const effectiveUseDefault = cfg.useDefaultList !== false;
   const multiWordPhrases = [...wordSet].filter((w) => w.includes(' ')).map((p) => p.split(/\s+/));
+
+  // Preserve any explicit JSON-defined censor ranges (source === 'json') so Whisper auto-scan NEVER deletes them!
+  const preservedJsonBeeps = (store.project.beepRanges || [])
+    .filter((b) => b && b.source === 'json' && Number(b.end) > Number(b.start))
+    .map((b) => ({ ...b }));
 
   store.pushUndo();
   restoreRawSubtitleTexts();
 
-  const rawRanges = [];
+  const rawRanges = [...preservedJsonBeeps];
   let seq = 1;
 
-  for (const tc of store.project.textClips) {
+  // Build a flat cross-clip word stream too so 1-word-per-clip (chunkMode === 'single') catches multi-word & split profanity ("mother"+"fucker", "bull"+"shit", "god"+"damn"...)!
+  const sortedClips = [...store.project.textClips].sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0));
+  const flatWords = []; // { tc, wordObj, wordIdxInClip, norm, start, end, rawWord }
+
+  for (const tc of sortedClips) {
     if (!tc || !tc.text) continue;
     if (typeof tc._rawText !== 'string') tc._rawText = tc.text;
-
     const clipStart = Math.max(0, Number(tc.start) || 0);
     const clipDur = Math.max(0.15, Number(tc.duration) || 1);
 
     if (Array.isArray(tc.words) && tc.words.length > 0) {
-      for (const w of tc.words) {
+      for (let wi = 0; wi < tc.words.length; wi++) {
+        const w = tc.words[wi];
         if (typeof w._rawWord !== 'string') w._rawWord = w.word;
-      }
-      const matchedIdx = new Set();
-      const norms = tc.words.map((w) => normalizeSensitiveToken(w._rawWord));
-
-      for (let i = 0; i < tc.words.length; i++) {
-        if (norms[i] && wordSet.has(norms[i])) {
-          matchedIdx.add(i);
-        }
-        for (const phrase of multiWordPhrases) {
-          if (i + phrase.length <= norms.length) {
-            let ok = true;
-            for (let k = 0; k < phrase.length; k++) {
-              if (norms[i + k] !== phrase[k]) { ok = false; break; }
-            }
-            if (ok) {
-              for (let k = 0; k < phrase.length; k++) matchedIdx.add(i + k);
-            }
-          }
-        }
-      }
-
-      if (matchedIdx.size > 0) {
-        const sortedIdx = [...matchedIdx].sort((a, b) => a - b);
-        for (const idx of sortedIdx) {
-          const w = tc.words[idx];
-          const win = computeTightWordBeepWindow(tc.words, idx, clipStart);
-          const masked = maskSensitiveToken(w._rawWord);
-          if (cfg.maskSubtitle) {
-            w.word = masked;
-          }
-          rawRanges.push({
-            id: `beep_${Date.now().toString(36)}_${seq++}`,
-            start: win.start,
-            end: win.end,
-            word: w._rawWord.trim(),
-            masked: masked.trim(),
-            clipId: tc.id,
-            enabled: true
-          });
-        }
-        if (cfg.maskSubtitle) {
-          tc.text = tc.words.map((w) => w.word).join(' ').replace(/\s+/g, ' ').trim();
-        }
+        flatWords.push({
+          tc,
+          wordObj: w,
+          wordIdxInClip: wi,
+          rawWord: w._rawWord,
+          norm: normalizeSensitiveToken(w._rawWord),
+          start: Number.isFinite(Number(w.start)) ? Number(w.start) : clipStart,
+          end: Number.isFinite(Number(w.end)) ? Number(w.end) : clipStart + clipDur
+        });
       }
     } else {
-      // Fallback when word-level timestamps are absent (e.g., imported SRT / Cloud sub):
-      // Locate exact character offset proportionally & cap strictly to single-word duration!
       const tokens = String(tc._rawText).split(/\s+/).filter(Boolean);
-      const norms = tokens.map((t) => normalizeSensitiveToken(t));
-      const matchedIdx = new Set();
-      for (let i = 0; i < tokens.length; i++) {
-        if (norms[i] && wordSet.has(norms[i])) matchedIdx.add(i);
-        for (const phrase of multiWordPhrases) {
-          if (i + phrase.length <= norms.length) {
-            let ok = true;
-            for (let k = 0; k < phrase.length; k++) {
-              if (norms[i + k] !== phrase[k]) { ok = false; break; }
-            }
-            if (ok) {
-              for (let k = 0; k < phrase.length; k++) matchedIdx.add(i + k);
-            }
-          }
-        }
+      const totalChars = Math.max(1, tokens.reduce((acc, t) => acc + t.length + 1, 0));
+      let charCursor = 0;
+      for (let ti = 0; ti < tokens.length; ti++) {
+        const tok = tokens[ti];
+        const fracS = charCursor / totalChars;
+        const fracE = (charCursor + tok.length) / totalChars;
+        flatWords.push({
+          tc,
+          wordObj: null,
+          wordIdxInClip: ti,
+          tokensArr: tokens,
+          rawWord: tok,
+          norm: normalizeSensitiveToken(tok),
+          start: clipStart + fracS * clipDur,
+          end: clipStart + fracE * clipDur
+        });
+        charCursor += tok.length + 1;
       }
-      if (matchedIdx.size > 0) {
-        const totalChars = Math.max(1, tokens.reduce((acc, t) => acc + t.length + 1, 0));
-        const newTokens = [...tokens];
-        let charCursor = 0;
-        for (let i = 0; i < tokens.length; i++) {
-          const tokLen = tokens[i].length;
-          if (matchedIdx.has(i)) {
-            const fracStart = charCursor / totalChars;
-            const fracEnd = (charCursor + tokLen) / totalChars;
-            const ws = clipStart + fracStart * clipDur;
-            const rawSpan = Math.max(0.18, (fracEnd - fracStart) * clipDur);
-            const tightSpan = Math.min(0.42, rawSpan);
-            const mid = ws + rawSpan / 2;
-            const bStart = Math.max(clipStart, mid - tightSpan / 2);
-            const bEnd = Math.min(clipStart + clipDur, bStart + tightSpan);
-            const masked = maskSensitiveToken(tokens[i]);
-            if (cfg.maskSubtitle) newTokens[i] = masked;
-            rawRanges.push({
-              id: `beep_${Date.now().toString(36)}_${seq++}`,
-              start: Number(Math.max(0, bStart).toFixed(3)),
-              end: Number(Math.max(bStart + 0.14, bEnd).toFixed(3)),
-              word: tokens[i],
-              masked,
-              clipId: tc.id,
-              enabled: true
-            });
-          }
-          charCursor += tokLen + 1;
+    }
+  }
+
+  // Detect single-word matches (exact + profanity root regex), cross-clip compound splits, AND multi-word phrases!
+  const matchedFlatIdx = new Set();
+  for (let i = 0; i < flatWords.length; i++) {
+    const fw = flatWords[i];
+    if (isTokenSensitive(fw.rawWord, fw.norm, wordSet, effectiveUseDefault)) {
+      matchedFlatIdx.add(i);
+    }
+    // Check adjacent 2-word Whisper split forming a single compound curse (e.g. "mother"+"fucker", "bull"+"shit", "ass"+"hole", "dick"+"head", "god"+"damn")
+    if (i + 1 < flatWords.length && (flatWords[i + 1].start - fw.end) <= 0.25) {
+      const joined = `${fw.norm}${flatWords[i + 1].norm}`;
+      if (joined.length >= 5 && isTokenSensitive(joined, joined, wordSet, effectiveUseDefault)) {
+        matchedFlatIdx.add(i);
+        matchedFlatIdx.add(i + 1);
+      }
+    }
+    // Check explicit multi-word phrases across word/clip boundaries (gap <= 0.35s)
+    for (const phrase of multiWordPhrases) {
+      if (i + phrase.length <= flatWords.length) {
+        let ok = true;
+        for (let k = 0; k < phrase.length; k++) {
+          if (flatWords[i + k].norm !== phrase[k]) { ok = false; break; }
+          if (k > 0 && (flatWords[i + k].start - flatWords[i + k - 1].end) > 0.35) { ok = false; break; }
         }
-        if (cfg.maskSubtitle) {
-          tc.text = newTokens.join(' ');
+        if (ok) {
+          for (let k = 0; k < phrase.length; k++) matchedFlatIdx.add(i + k);
         }
       }
     }
   }
 
+  // Mask matched subtitles & build tight, leak-proof beep windows
+  const dirtyTextClips = new Set();
+  const maskedTokenMap = new Map(); // tc -> string[]
+
+  for (const idx of [...matchedFlatIdx].sort((a, b) => a - b)) {
+    const fw = flatWords[idx];
+    const tc = fw.tc;
+    const masked = maskSensitiveToken(fw.rawWord);
+    if (cfg.maskSubtitle) {
+      if (fw.wordObj) {
+        fw.wordObj.word = masked;
+        dirtyTextClips.add(tc);
+      } else if (fw.tokensArr) {
+        if (!maskedTokenMap.has(tc)) maskedTokenMap.set(tc, [...fw.tokensArr]);
+        maskedTokenMap.get(tc)[fw.wordIdxInClip] = masked;
+      }
+    }
+
+    let win;
+    if (fw.wordObj && Array.isArray(tc.words) && tc.words.length > 0) {
+      win = computeTightWordBeepWindow(tc.words, fw.wordIdxInClip, Math.max(0, Number(tc.start) || 0));
+    } else {
+      const ws = Math.max(0, fw.start);
+      const rawSpan = Math.max(0.22, fw.end - fw.start);
+      const tightSpan = Math.min(0.55, rawSpan + 0.09);
+      const mid = ws + rawSpan / 2;
+      const bStart = Math.max(0, mid - tightSpan / 2);
+      win = {
+        start: Number(bStart.toFixed(3)),
+        end: Number((bStart + tightSpan).toFixed(3))
+      };
+    }
+
+    rawRanges.push({
+      id: `beep_${Date.now().toString(36)}_${seq++}`,
+      start: win.start,
+      end: win.end,
+      word: fw.rawWord.trim(),
+      masked: masked.trim(),
+      clipId: tc.id,
+      enabled: true,
+      source: 'whisper'
+    });
+  }
+
+  for (const tc of dirtyTextClips) {
+    if (Array.isArray(tc.words)) {
+      tc.text = tc.words.map((w) => w.word).join(' ').replace(/\s+/g, ' ').trim();
+    }
+  }
+  for (const [tc, toks] of maskedTokenMap.entries()) {
+    tc.text = toks.join(' ');
+  }
+
+  // Merge overlapping or tightly adjacent beeps (< 100ms apart) so consecutive swear words ("mother" + "fucker") produce 1 clean continuous beep without a gap leak!
   rawRanges.sort((a, b) => a.start - b.start);
-  store.project.beepRanges = rawRanges;
+  const mergedRanges = [];
+  for (const r of rawRanges) {
+    const prev = mergedRanges[mergedRanges.length - 1];
+    if (prev && prev.enabled !== false && r.enabled !== false && r.start <= prev.end + 0.10) {
+      prev.end = Number(Math.max(prev.end, r.end).toFixed(3));
+      if (r.word && !prev.word.toLowerCase().includes(r.word.toLowerCase())) {
+        prev.word = `${prev.word} ${r.word}`.trim();
+      }
+      if (r.source === 'json') prev.source = 'json';
+    } else {
+      mergedRanges.push(r);
+    }
+  }
+
+  store.project.beepRanges = mergedRanges;
   syncBeepMuteRangesToVideoClips();
   store.emit('subtitles');
-  return { count: rawRanges.length, ranges: rawRanges };
+  return { count: mergedRanges.length, ranges: mergedRanges };
 }
 
 export function nudgeBeepRange(beepId, deltaSec) {

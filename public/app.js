@@ -630,6 +630,7 @@ function getBaseSourceForParts() {
       };
     });
     const computed = computeVideoClipLayout(syncedClips);
+    syncSubtitleAppearanceToBase();
     return {
       computed,
       origSubs: structuredClone(multiPartSourceSnapshot.textClips),
@@ -670,6 +671,40 @@ function getMaxAvailableVideoDuration() {
   return Math.max(cur, snap, mediaDur);
 }
 
+// Sync the user's latest subtitle layout/style (posX, posY, position, fontScale, style, color, animation)
+// from the active Part back into multiPartSourceSnapshot.textClips so ALL Parts 2..N inherit it in Preview & Batch Export!
+function syncSubtitleAppearanceToBase(explicitBase = null) {
+  const liveSub = (store.project.textClips || []).find((t) => t && t.isSubtitle);
+  if (!liveSub) return null;
+  const tpl = {
+    posX: liveSub.posX ?? null,
+    posY: liveSub.posY ?? null,
+    position: liveSub.position || 'bottom',
+    fontScale: liveSub.fontScale ?? 1,
+    style: liveSub.style || 'viral_red',
+    color: liveSub.color || '#ffffff',
+    animation: liveSub.animation || 'pop'
+  };
+  const targets = [];
+  if (explicitBase && Array.isArray(explicitBase.origSubs)) targets.push(explicitBase.origSubs);
+  if (multiPartSourceSnapshot && Array.isArray(multiPartSourceSnapshot.textClips)) {
+    targets.push(multiPartSourceSnapshot.textClips);
+  }
+  for (const list of targets) {
+    for (const s of list) {
+      if (!s || !s.isSubtitle) continue;
+      s.posX = tpl.posX;
+      s.posY = tpl.posY;
+      s.position = tpl.position;
+      s.fontScale = tpl.fontScale;
+      s.style = tpl.style;
+      s.color = tpl.color;
+      s.animation = tpl.animation;
+    }
+  }
+  return tpl;
+}
+
 function slicePartFromBase(base, startSec, endSec, partSpd = 1, partMeta = null, partLabelPrefix = '') {
   const newVideoClips = [];
   const newSubs = [];
@@ -705,8 +740,27 @@ function slicePartFromBase(base, startSec, endSec, partSpd = 1, partMeta = null,
       mergedVcs.push(structuredClone(vc));
     }
     copy.visualCensors = mergedVcs;
+
+    // visual_remix timestamps are in original source-video time (applied AFTER visual_censor & BEFORE 9:16 canvas/titles/subs!)
+    const hasExplicitPartVrs = Boolean(partMeta && Array.isArray(partMeta.visualRemix));
+    const sourceVrs = hasExplicitPartVrs
+      ? partMeta.visualRemix
+      : (Array.isArray(item.clip.visualRemixes) ? item.clip.visualRemixes : []);
+    const mergedVrs = [];
+    const seenVr = new Set();
+    for (const vr of sourceVrs) {
+      if (!vr || typeof vr !== 'object') continue;
+      if (vr.end <= copy.trimStart + 0.02 || vr.start >= copy.trimEnd - 0.02) continue;
+      const key = `${vr.action}_${vr.start}_${vr.end}_${vr.zoom ?? ''}_${vr.pan ?? ''}_${vr.from ?? ''}_${vr.to ?? ''}`;
+      if (seenVr.has(key)) continue;
+      seenVr.add(key);
+      mergedVrs.push(structuredClone(vr));
+    }
+    copy.visualRemixes = mergedVrs;
     newVideoClips.push(copy);
   }
+  // First sync any manual subtitle position/scale/style tweaks from the active Part into base.origSubs & snapshot!
+  const liveSubTpl = syncSubtitleAppearanceToBase(base);
   for (const tc of (base.origSubs || [])) {
     const ts = Number(tc.start) || 0;
     const te = ts + Math.max(0.1, Number(tc.duration) || 1);
@@ -714,6 +768,15 @@ function slicePartFromBase(base, startSec, endSec, partSpd = 1, partMeta = null,
     const ovE = Math.min(endSec, te);
     if (ovE - ovS < 0.08) continue;
     const subCopy = structuredClone(tc);
+    if (liveSubTpl && subCopy.isSubtitle) {
+      subCopy.posX = liveSubTpl.posX;
+      subCopy.posY = liveSubTpl.posY;
+      subCopy.position = liveSubTpl.position;
+      subCopy.fontScale = liveSubTpl.fontScale;
+      subCopy.style = liveSubTpl.style;
+      subCopy.color = liveSubTpl.color;
+      subCopy.animation = liveSubTpl.animation;
+    }
     subCopy.id = nextId('tclip');
     subCopy.start = Number(((ovS - startSec) / spd).toFixed(3));
     subCopy.duration = Number(((ovE - ovS) / spd).toFixed(3));
@@ -760,42 +823,52 @@ function slicePartSegmentsFromBase(base, segments, partSpd = 1, partMeta = null,
   if (validSegs.length === 0) {
     return { videoClips: [], textClips: [], beepRanges: [], outDuration: 0 };
   }
-  if (validSegs.length === 1) {
-    return slicePartFromBase(base, validSegs[0].start, validSegs[0].end, partSpd, partMeta, partLabelPrefix);
-  }
 
   const allVideoClips = [];
   const allSubs = [];
   const allBeeps = [];
+  const segTimelineStarts = [];
   let cursor = 0;
 
   for (let si = 0; si < validSegs.length; si++) {
     const seg = validSegs[si];
-    const segMeta = partMeta ? { ...structuredClone(partMeta), segIndex: si, segCount: validSegs.length } : null;
-    const prefix = partLabelPrefix ? `${partLabelPrefix} (${si + 1}/${validSegs.length})` : '';
+    const segMeta = partMeta
+      ? (validSegs.length > 1 ? { ...structuredClone(partMeta), segIndex: si, segCount: validSegs.length } : structuredClone(partMeta))
+      : null;
+    const prefix = partLabelPrefix
+      ? (validSegs.length > 1 ? `${partLabelPrefix} (${si + 1}/${validSegs.length})` : partLabelPrefix)
+      : '';
     const sliced = slicePartFromBase(base, seg.start, seg.end, partSpd, segMeta, prefix);
-    if (sliced.videoClips.length === 0) continue;
+    if (sliced.videoClips.length === 0) {
+      segTimelineStarts.push(cursor);
+      continue;
+    }
 
-    // Attach JSON/Part transition between stitched segments (Group A overlap shifts cursor earlier by overlapIn!)
+    // Attach JSON/Part transition between stitched segments (accepts both object and string transition_out/in!)
     let overlapIn = 0;
     if (si === 0) {
       sliced.videoClips[0].transitionIn = { type: 'none', duration: 0 };
     } else {
-      const transObj = seg.transitionIn || validSegs[si - 1]?.transitionOut || partMeta?.defaultTransition || null;
+      const rawTrans = seg.transitionIn || validSegs[si - 1]?.transitionOut || partMeta?.defaultTransition || null;
+      const transObj = typeof rawTrans === 'string' ? { type: rawTrans } : rawTrans;
       if (transObj && transObj.type && transObj.type !== 'none') {
-        const spec = getTransitionSpec(transObj);
-        sliced.videoClips[0].transitionIn = {
-          type: spec.type,
-          duration: spec.duration,
-          direction: spec.direction,
-          sfx: spec.sfx,
-          sfxVolume: spec.sfxVolume
-        };
-        if (spec.group === 'A' && spec.duration > 0.02 && allVideoClips.length > 0) {
-          const prevClip = allVideoClips[allVideoClips.length - 1];
-          const prevDur = Math.max(0.05, (prevClip.trimEnd - prevClip.trimStart) / (prevClip.speed || 1));
-          const curDur = Math.max(0.05, (sliced.videoClips[0].trimEnd - sliced.videoClips[0].trimStart) / (sliced.videoClips[0].speed || 1));
-          overlapIn = Math.min(spec.duration, prevDur / 3, curDur / 3);
+        const spec = getTransitionSpec(transObj, si);
+        if (spec.type && spec.type !== 'none') {
+          sliced.videoClips[0].transitionIn = {
+            type: spec.type,
+            duration: spec.duration,
+            direction: spec.direction,
+            sfx: spec.sfx,
+            sfxVolume: spec.sfxVolume
+          };
+          if (spec.group === 'A' && spec.duration > 0.02 && allVideoClips.length > 0) {
+            const prevClip = allVideoClips[allVideoClips.length - 1];
+            const prevDur = Math.max(0.05, (prevClip.trimEnd - prevClip.trimStart) / (prevClip.speed || 1));
+            const curDur = Math.max(0.05, (sliced.videoClips[0].trimEnd - sliced.videoClips[0].trimStart) / (sliced.videoClips[0].speed || 1));
+            overlapIn = Math.min(spec.duration, prevDur / 3, curDur / 3);
+          }
+        } else {
+          sliced.videoClips[0].transitionIn = { type: 'none', duration: 0 };
         }
       } else {
         sliced.videoClips[0].transitionIn = { type: 'none', duration: 0 };
@@ -803,6 +876,7 @@ function slicePartSegmentsFromBase(base, segments, partSpd = 1, partMeta = null,
     }
 
     const segTimelineStart = Math.max(0, cursor - overlapIn);
+    segTimelineStarts.push(segTimelineStart);
     allVideoClips.push(...sliced.videoClips);
     for (const tc of sliced.textClips) {
       tc.start = Number((segTimelineStart + tc.start).toFixed(3));
@@ -825,11 +899,13 @@ function slicePartSegmentsFromBase(base, segments, partSpd = 1, partMeta = null,
     cursor = segTimelineStart + sliced.outDuration;
   }
 
-  // Also inject any explicit millisecond censor ranges provided in JSON part.censor: [{ start, end, word }]
+  // Inject explicit millisecond censor ranges from JSON part.censor for BOTH single-segment & multi-segment Parts
+  // using exact segTimelineStarts (aligned with Group A overlapIn!).
   if (Array.isArray(partMeta?.censor) && partMeta.censor.length > 0) {
-    let segCursor = 0;
     const spd = Math.max(0.25, Math.min(4, Number(partSpd) || 1));
-    for (const seg of validSegs) {
+    for (let si = 0; si < validSegs.length; si++) {
+      const seg = validSegs[si];
+      const segStartOut = segTimelineStarts[si] ?? 0;
       for (const cItem of partMeta.censor) {
         if (!cItem || typeof cItem !== 'object') continue;
         const cs = parseTimeToken(cItem.start, { allowPlainNumber: true });
@@ -838,17 +914,19 @@ function slicePartSegmentsFromBase(base, segments, partSpd = 1, partMeta = null,
         const ovS = Math.max(seg.start, cs);
         const ovE = Math.min(seg.end, ce);
         if (ovE - ovS < 0.02) continue;
+        const bStart = Math.max(0, segStartOut + (ovS - seg.start) / spd - 0.04);
+        const bEnd = Math.max(bStart + 0.20, segStartOut + (ovE - seg.start) / spd + 0.04);
         allBeeps.push({
           id: nextId('beep'),
-          start: Number((segCursor + (ovS - seg.start) / spd).toFixed(3)),
-          end: Number((segCursor + (ovE - seg.start) / spd).toFixed(3)),
+          start: Number(bStart.toFixed(3)),
+          end: Number(bEnd.toFixed(3)),
           word: String(cItem.word || 'censor'),
           masked: '***',
           clipId: '',
-          enabled: true
+          enabled: true,
+          source: 'json'
         });
       }
-      segCursor += (seg.end - seg.start) / spd;
     }
   }
 
@@ -1104,6 +1182,7 @@ function getRowEffectiveMeta(row, idx) {
     speed,
     censor: Array.isArray(row?.censor) ? row.censor : [],
     visualCensor: Array.isArray(row?.visualCensor) ? row.visualCensor : [],
+    visualRemix: Array.isArray(row?.visualRemix) ? row.visualRemix : [],
     defaultTransition: row?.defaultTransition || null,
     caption: String(row?.caption || ''),
     hashtags: String(row?.hashtags || '')
@@ -1339,7 +1418,7 @@ function previewMultiPartRow(rowId, { autoPlay = false, forceReslice = false } =
     base,
     clampedSegs,
     meta.speed,
-    { rowId: row.id, partIdx: meta.partNum, rawStart: clampedS, rawEnd: clampedE, partSpeed: meta.speed, titleTop: meta.titleTop, titleBottom: meta.titleBottom, censor: meta.censor, visualCensor: meta.visualCensor, defaultTransition: meta.defaultTransition || null },
+    { rowId: row.id, partIdx: meta.partNum, rawStart: clampedS, rawEnd: clampedE, partSpeed: meta.speed, titleTop: meta.titleTop, titleBottom: meta.titleBottom, censor: meta.censor, visualCensor: meta.visualCensor, visualRemix: meta.visualRemix, defaultTransition: meta.defaultTransition || null },
     `PART ${meta.partNum}`
   );
   if (sliced.videoClips.length === 0) {
@@ -1437,6 +1516,7 @@ function cutAllMultiPartsToTimeline({ openPreview = true } = {}) {
         titleBottom: meta.titleBottom || '',
         censor: meta.censor || [],
         visualCensor: meta.visualCensor || [],
+        visualRemix: meta.visualRemix || [],
         defaultTransition: meta.defaultTransition || null
       });
     }
@@ -1469,6 +1549,7 @@ function cutAllMultiPartsToTimeline({ openPreview = true } = {}) {
         titleBottom: part.titleBottom || '',
         censor: part.censor || [],
         visualCensor: part.visualCensor || [],
+        visualRemix: part.visualRemix || [],
         defaultTransition: part.defaultTransition || null
       },
       `PART ${part.partNum}`
@@ -1543,6 +1624,7 @@ function applyParsedMultiPartsAndPreview(parsedItems, { autoCut = true, autoPrev
     titleBottom: spec.titleBottom || '',
     censor: Array.isArray(spec.censor) ? spec.censor : [],
     visualCensor: Array.isArray(spec.visualCensor) ? spec.visualCensor : [],
+    visualRemix: Array.isArray(spec.visualRemix) ? spec.visualRemix : [],
     defaultTransition: spec.defaultTransition || null,
     caption: spec.caption || '',
     hashtags: spec.hashtags || ''
@@ -1590,19 +1672,49 @@ function applyJsonPartsPlanAndPreview(jsonPlan, { autoCut = true, autoPreviewFir
     if (rs.background_color && /^#[0-9a-fA-F]{3,6}$/.test(String(rs.background_color).trim()) && store.project.template) {
       store.project.template.bgColor = String(rs.background_color).trim();
     }
-    if (rs.auto_captions_position && store.project.textClips.length > 0) {
+    if (rs.auto_captions_position) {
       const posKey = String(rs.auto_captions_position).toLowerCase();
-      const targetY = posKey.includes('bottom') ? 0.85 : posKey.includes('top') ? 0.14 : 0.5;
-      for (const tc of getSubtitleTargets()) {
-        tc.posX = 0.5;
-        tc.posY = targetY;
+      // Lowered ~70px cleanly into the bottom dark bar below the 16:9/4:3 frame!
+      const vpRef = engine.getTemplateViewport(1080, 1920);
+      const bottomBarY = vpRef.enabled
+        ? Math.min(0.88, Math.max(0.73, (vpRef.y + vpRef.h + 70) / 1920))
+        : 0.88;
+      const targetY = posKey.includes('bottom') ? bottomBarY : posKey.includes('top') ? 0.14 : 0.5;
+      if ($('subPosX')) $('subPosX').value = '50';
+      if ($('subPosY')) $('subPosY').value = String(Math.round(targetY * 100));
+      if ($('subPosValue')) $('subPosValue').textContent = `X 50% • Y ${Math.round(targetY * 100)}%`;
+      if (store.project.textClips.length > 0) {
+        for (const tc of getSubtitleTargets()) {
+          tc.posX = 0.5;
+          tc.posY = Number(targetY.toFixed(4));
+        }
+        syncSubtitlePosSliders();
       }
-      syncSubtitlePosSliders();
+    }
+  }
+  if (meta.antiUnoriginal && typeof meta.antiUnoriginal === 'object') {
+    store.project.antiUnoriginal = {
+      ...(store.project.antiUnoriginal || {}),
+      ...meta.antiUnoriginal
+    };
+    if ($('exportAntiHash')) $('exportAntiHash').checked = meta.antiUnoriginal.enabled !== false;
+    if ($('exportAutoSilenceTrim')) $('exportAutoSilenceTrim').checked = Boolean(meta.antiUnoriginal.autoSilenceTrim);
+    if (meta.antiUnoriginal.autoSmartFlip !== undefined && $('exportAutoSmartFlip')) {
+      $('exportAutoSmartFlip').checked = Boolean(meta.antiUnoriginal.autoSmartFlip);
     }
   }
   renderTemplateControls();
 
-  // 3. Collect any string censor keywords from JSON parts into permanent custom censor words
+  // 3. Honor render_settings.strict_beep & collect any string censor keywords from JSON parts into permanent custom censor words
+  if (rs && (rs.strict_beep === true || rs.strictBeep === true || rs.auto_beep === true)) {
+    store.project.censorConfig.autoBeep = true;
+    store.project.censorConfig.maskSubtitle = true;
+    store.project.censorConfig.useDefaultList = true;
+    if ($('censorAutoBeep')) $('censorAutoBeep').checked = true;
+    if ($('censorMaskSub')) $('censorMaskSub').checked = true;
+    if ($('censorUseDefault')) $('censorUseDefault').checked = true;
+    persistCensorConfigPermanent(true);
+  }
   const jsonCensorWords = [];
   for (const { spec } of items) {
     for (const c of (spec.censor || [])) {
@@ -1623,6 +1735,7 @@ function applyJsonPartsPlanAndPreview(jsonPlan, { autoCut = true, autoPreviewFir
   if (ok) {
     const multiSegCount = items.filter((x) => x.spec.segments.length > 1).length;
     const totalVcCount = items.reduce((sum, x) => sum + (x.spec.visualCensor?.length || 0), 0);
+    const totalVrCount = items.reduce((sum, x) => sum + (x.spec.visualRemix?.length || 0), 0);
     const totalTransCount = items.reduce((sum, x) => {
       const segs = x.spec.segments || [];
       let cnt = 0;
@@ -1633,10 +1746,10 @@ function applyJsonPartsPlanAndPreview(jsonPlan, { autoCut = true, autoPreviewFir
       return sum + cnt;
     }, 0);
     if ($('mpCutSourceBadge')) {
-      $('mpCutSourceBadge').textContent = `🎯 JSON ${items.length} Part${multiSegCount ? ` (${multiSegCount} ghép đoạn)` : ''}${totalTransCount ? ` • ✨ ${totalTransCount} chuyển cảnh` : ''}${totalVcCount ? ` • 🛡️ ${totalVcCount} che hình` : ''} • Note ✓`;
+      $('mpCutSourceBadge').textContent = `🎯 JSON ${items.length} Part${multiSegCount ? ` (${multiSegCount} ghép đoạn)` : ''}${totalTransCount ? ` • ✨ ${totalTransCount} chuyển cảnh` : ''}${totalVrCount ? ` • 🪞 ${totalVrCount} remix` : ''}${totalVcCount ? ` • 🛡️ ${totalVcCount} che hình` : ''} • Note ✓`;
     }
     showToast(
-      `🎯 Đã nạp JSON ${items.length} Part${totalTransCount ? ` + ${totalTransCount} chuyển cảnh` : ''}${totalVcCount ? ` + ${totalVcCount} lớp che hình` : ''}${noteText ? ' & đẩy Caption + Hashtag vào ô Note!' : '!'}`,
+      `🎯 Đã nạp JSON ${items.length} Part${totalTransCount ? ` + ${totalTransCount} chuyển cảnh` : ''}${totalVrCount ? ` + ${totalVrCount} visual_remix` : ''}${totalVcCount ? ` + ${totalVcCount} lớp che hình` : ''}${noteText ? ' & đẩy Caption + Hashtag vào ô Note!' : '!'}`,
       'success'
     );
     // Auto-snap segment cut points to word/sentence boundaries via local Whisper (non-blocking) so words are NEVER chopped at start/splice/end!
@@ -1803,12 +1916,14 @@ function renderMultiPartAiList() {
     const trTag = trCount > 0 ? `<span class="mp-vc-tag" title="Chuyển cảnh đã nạp: ${escapeHtml(trNames.join(', '))}">✨ ${trCount}</span>` : '';
     const vcCount = (meta.visualCensor || []).filter((v) => v && v.enabled !== false).length;
     const vcTag = vcCount > 0 ? `<span class="mp-vc-tag" title="Có ${vcCount} lớp che hình (visual_censor)">🛡️ ${vcCount}</span>` : '';
+    const vrCount = (meta.visualRemix || []).filter((v) => v && v.enabled !== false).length;
+    const vrTag = vrCount > 0 ? `<span class="mp-vc-tag" title="Có ${vrCount} lớp visual_remix (hflip/pan/micro_zoom)">🪞 ${vrCount}</span>` : '';
     const card = document.createElement('div');
     card.className = `mp-card${row.id === activePreviewPartId ? ' active-preview' : ''}`;
     card.dataset.rowId = row.id;
     card.innerHTML = `
       <div class="mp-card-top">
-        <div><span class="mp-badge">PART ${meta.partNum}${starTag}</span>${segTag}${trTag}${vcTag}${durLabel ? `<span class="mp-dur-tag">⏱ ${durLabel}</span>` : ''}</div>
+        <div><span class="mp-badge">PART ${meta.partNum}${starTag}</span>${segTag}${trTag}${vrTag}${vcTag}${durLabel ? `<span class="mp-dur-tag">⏱ ${durLabel}</span>` : ''}</div>
         <div>
           <button type="button" class="bgm-icon-btn mp-preview-one" title="Xem trước & sửa trực tiếp Part ${meta.partNum} ở khung Preview trên">👁</button>
           <button type="button" class="bgm-icon-btn mp-run-one" title="Cắt riêng Part ${meta.partNum}">▶</button>
@@ -1926,6 +2041,7 @@ function renderMultiPartAiList() {
         titleBottom: spec.titleBottom || '',
         censor: Array.isArray(spec.censor) ? spec.censor : [],
         visualCensor: Array.isArray(spec.visualCensor) ? spec.visualCensor : [],
+        visualRemix: Array.isArray(spec.visualRemix) ? spec.visualRemix : [],
         defaultTransition: spec.defaultTransition || null
       }));
       multiPartRows.splice(idx, multiPartRows.length - idx, ...newRows);
@@ -3064,6 +3180,7 @@ function bindSubtitleControls() {
     const style = e.target.value;
     syncStylePills(style);
     const n = applyStyleToAllSubtitles({ style });
+    syncSubtitleAppearanceToBase();
     schedulePersistActiveForm();
     if (n > 0) showToast(`Đã đổi kiểu phụ đề cho ${n} dòng (không cần tạo sub lại)!`, 'success');
   });
@@ -3080,6 +3197,7 @@ function bindSubtitleControls() {
       tc.posX = Number(x.toFixed(4));
       tc.posY = Number(y.toFixed(4));
     }
+    syncSubtitleAppearanceToBase();
     if ($('subPosX')) $('subPosX').value = String(Math.round(xPct));
     if ($('subPosY')) $('subPosY').value = String(Math.round(yPct));
     if ($('subPosValue')) $('subPosValue').textContent = `X ${Math.round(xPct)}% • Y ${Math.round(yPct)}%`;
@@ -3104,6 +3222,7 @@ function bindSubtitleControls() {
     if (targets.length === 0) return;
     if (!subScaleUndo) { store.pushUndo(); subScaleUndo = true; }
     for (const tc of targets) tc.fontScale = scale;
+    syncSubtitleAppearanceToBase();
     engine.renderCurrentFrame();
   });
   $('subFontScale')?.addEventListener('change', () => {
@@ -3112,6 +3231,7 @@ function bindSubtitleControls() {
   });
   const setSubAnchorPreset = (position) => {
     const n = applyStyleToAllSubtitles({ position });
+    syncSubtitleAppearanceToBase();
     if (n > 0) {
       syncSubtitlePosSliders();
       showToast(`Đã chuyển vị trí ${n} dòng sub!`, 'success');
@@ -3125,6 +3245,7 @@ function bindSubtitleControls() {
     if (targets.length === 0) return showToast('Chưa có phụ đề nào.', 'error');
     store.pushUndo();
     for (const tc of targets) { tc.position = 'bottom'; tc.posX = null; tc.posY = null; tc.fontScale = 1; }
+    syncSubtitleAppearanceToBase();
     store.emit('subtitles');
     syncSubtitlePosSliders();
     showToast('Đã đưa phụ đề về vị trí & cỡ mặc định!', 'success');
@@ -4176,8 +4297,17 @@ $('btnStartExport').addEventListener('click', async () => {
   const gpuWorkers = Number($('exportGpuWorkers')?.value) || 5;
   const scope = $('exportScope')?.value || 'all';
   const autoPartText = $('exportAutoPartText')?.checked !== false;
+  const antiHash = $('exportAntiHash')?.checked !== false;
+  const autoSmartFlip = Boolean($('exportAutoSmartFlip')?.checked);
+  const autoSilenceTrim = Boolean($('exportAutoSilenceTrim')?.checked);
+  const antiUnoriginal = {
+    ...(store.project.antiUnoriginal || {}),
+    enabled: antiHash,
+    autoSmartFlip,
+    autoSilenceTrim
+  };
 
-  const globalSpeed = Math.max(0.25, Math.min(4, Number($('exportGlobalSpeed')?.value) || 1));
+  const globalSpeed = Math.max(0.25, Math.min(4, Number($('exportGlobalSpeed')?.value) || 1.08));
   const selectedOutputDir = $('exportOutputDirGroup')?.classList.contains('hidden')
     ? ''
     : await saveManualExportOutputDir(false);
@@ -4206,6 +4336,7 @@ $('btnStartExport').addEventListener('click', async () => {
         segments: srcMeta?.segments || [{ start: Number(cb.dataset.rawStart), end: Number(cb.dataset.rawEnd) }],
         censor: srcMeta?.censor || [],
         visualCensor: srcMeta?.visualCensor || [],
+        visualRemix: srcMeta?.visualRemix || [],
         defaultTransition: srcMeta?.defaultTransition || null,
         exportSource,
         speed: Math.max(0.25, Math.min(4, cardSpd)),
@@ -4279,6 +4410,13 @@ $('btnStartExport').addEventListener('click', async () => {
   $('exportProgressFill').style.width = '0%';
   $('exportProgressPct').textContent = '0%';
 
+  // Run strict_beep detection ONCE cleanly on current timeline before batch export if autoBeep is enabled!
+  if (store.project.censorConfig?.autoBeep !== false && store.project.textClips.length > 0) {
+    detectAndApplySensitiveBeeps(store.project.censorConfig);
+  } else {
+    syncBeepMuteRangesToVideoClips();
+  }
+
   try {
     let lastResult = null;
     let bgVideoAccumulatedSec = 0;
@@ -4304,7 +4442,7 @@ $('btnStartExport').addEventListener('click', async () => {
         const segsToSlice = Array.isArray(tk.segments) && tk.segments.length > 0
           ? tk.segments
           : [{ start: tk.start, end: tk.end }];
-        const sliced = slicePartSegmentsFromBase(base, segsToSlice, 1, { censor: tk.censor || [], visualCensor: tk.visualCensor || [], defaultTransition: tk.defaultTransition || null }, tk.partLabel || '');
+        const sliced = slicePartSegmentsFromBase(base, segsToSlice, 1, { censor: tk.censor || [], visualCensor: tk.visualCensor || [], visualRemix: tk.visualRemix || [], defaultTransition: tk.defaultTransition || null }, tk.partLabel || '');
         if (sliced.videoClips.length === 0) {
           throw new Error(`Không tìm thấy đoạn video nguồn cho ${tk.partLabel || `Video ${i + 1}`}.`);
         }
@@ -4315,6 +4453,11 @@ $('btnStartExport').addEventListener('click', async () => {
         store.project.videoClips = sliced.videoClips;
         store.project.textClips = sliced.textClips.sort((a, b) => a.start - b.start);
         store.project.beepRanges = sliced.beepRanges || [];
+        if (store.project.censorConfig?.autoBeep !== false && store.project.textClips.length > 0) {
+          detectAndApplySensitiveBeeps(store.project.censorConfig);
+        } else {
+          syncBeepMuteRangesToVideoClips();
+        }
         store.syncOverlayDurations();
         runStart = 0;
         runEnd = sliced.outDuration;
@@ -4329,6 +4472,8 @@ $('btnStartExport').addEventListener('click', async () => {
           exportStart: runStart,
           exportEnd: runEnd,
           exportSpeed: tk.speed,
+          antiHash,
+          antiUnoriginal,
           bgVideoOffsetSec,
           partLabel: tk.partLabel,
           outputDir: selectedOutputDir,
@@ -4540,25 +4685,28 @@ function renderTemplateControls() {
   if ($('valTplPart')) $('valTplPart').textContent = `X ${pXPct}% • Y ${pYPct}%`;
   if ($('valTplPartScale')) $('valTplPartScale').textContent = `${Math.round(pScale * 100)}%`;
 
-  // Sync Watermark position, scale & bouncing motion controls (moving enabled by default!)
+  // Sync Watermark position, scale, opacity & bouncing motion controls (moving enabled by default!)
   const defWm = anchors.watermark || { x: 0.5, y: 0.86 };
   const wX = tpl.watermarkX !== null && tpl.watermarkX !== undefined && Number.isFinite(Number(tpl.watermarkX)) ? Number(tpl.watermarkX) : defWm.x;
   const wY = tpl.watermarkY !== null && tpl.watermarkY !== undefined && Number.isFinite(Number(tpl.watermarkY)) ? Number(tpl.watermarkY) : defWm.y;
   const wScale = Number.isFinite(Number(tpl.watermarkScale)) ? Number(tpl.watermarkScale) : 1;
+  const wOpacity = Number.isFinite(Number(tpl.watermarkOpacity)) ? Math.max(0.05, Math.min(1, Number(tpl.watermarkOpacity))) : 0.45;
   const wMove = tpl.watermarkMove !== false;
-  const wMoveSpd = Number.isFinite(Number(tpl.watermarkMoveSpeed)) ? Math.max(0.3, Math.min(2.5, Number(tpl.watermarkMoveSpeed))) : 1;
+  const wMoveSpd = Number.isFinite(Number(tpl.watermarkMoveSpeed)) ? Math.max(0.1, Math.min(2.5, Number(tpl.watermarkMoveSpeed))) : 0.6;
   const wXPct = Number((wX * 100).toFixed(1));
   const wYPct = Number((wY * 100).toFixed(1));
   if ($('tplWatermarkMove')) $('tplWatermarkMove').checked = wMove;
   if ($('tplWatermarkMoveSpeed')) $('tplWatermarkMoveSpeed').value = String(wMoveSpd);
-  if ($('valTplWatermarkMoveSpeed')) $('valTplWatermarkMoveSpeed').textContent = `${wMoveSpd.toFixed(1)}x`;
+  if ($('valTplWatermarkMoveSpeed')) $('valTplWatermarkMoveSpeed').textContent = `${wMoveSpd.toFixed(2)}x`;
   if ($('tplWatermarkMoveControls')) $('tplWatermarkMoveControls').style.display = wMove ? '' : 'none';
   if ($('tplWatermarkStaticPos')) $('tplWatermarkStaticPos').style.display = wMove ? 'none' : '';
   if ($('tplWatermarkX')) $('tplWatermarkX').value = String(wXPct);
   if ($('tplWatermarkY')) $('tplWatermarkY').value = String(wYPct);
   if ($('tplWatermarkScale')) $('tplWatermarkScale').value = String(wScale);
+  if ($('tplWatermarkOpacity')) $('tplWatermarkOpacity').value = String(wOpacity);
   if ($('valTplWatermark')) $('valTplWatermark').textContent = `X ${wXPct}% • Y ${wYPct}%`;
   if ($('valTplWatermarkScale')) $('valTplWatermarkScale').textContent = `${Math.round(wScale * 100)}%`;
+  if ($('valTplWatermarkOpacity')) $('valTplWatermarkOpacity').textContent = `${Math.round(wOpacity * 100)}%`;
 }
 
 const CUSTOM_TPL_KEY = 'promptcut_custom_templates_v1';
@@ -4833,16 +4981,18 @@ function bindTemplateControls() {
 
   $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => { t.watermark = e.target.value; }));
   $('tplWatermarkMove')?.addEventListener('change', (e) => updateTpl((t) => { t.watermarkMove = Boolean(e.target.checked); }, true));
-  $('tplWatermarkMoveSpeed')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkMoveSpeed = Math.max(0.3, Math.min(2.5, Number(e.target.value) || 1)); }));
+  $('tplWatermarkMoveSpeed')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkMoveSpeed = Math.max(0.1, Math.min(2.5, Number(e.target.value) || 0.6)); }));
   $('tplWatermarkX')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkX = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
   $('tplWatermarkY')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkY = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
   $('tplWatermarkScale')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkScale = Math.max(0.5, Math.min(1.8, Number(e.target.value) || 1)); }));
+  $('tplWatermarkOpacity')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkOpacity = Math.max(0.05, Math.min(1, Number(e.target.value) || 0.45)); }));
   $('btnWatermarkPosReset')?.addEventListener('click', () => updateTpl((t) => {
     t.watermarkX = null;
     t.watermarkY = null;
     t.watermarkScale = 1.0;
+    t.watermarkOpacity = 0.45;
     t.watermarkMove = true;
-    t.watermarkMoveSpeed = 1.0;
+    t.watermarkMoveSpeed = 0.6;
   }, true));
 
   $('tplAccentColor').addEventListener('input', (e) => updateTpl((t) => { t.accentColor = e.target.value; }));
@@ -6807,6 +6957,7 @@ function bindPreviewTextDrag() {
         tc.posX = rx;
         tc.posY = ry;
       }
+      syncSubtitleAppearanceToBase();
     } else {
       drag.tc.posX = rx;
       drag.tc.posY = ry;

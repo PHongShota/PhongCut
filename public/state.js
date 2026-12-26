@@ -58,23 +58,24 @@ export const TRANSITION_META_MAP = new Map(TRANSITIONS.map((t) => [t.id, t]));
 const VALID_WHIP_DIRS = new Set(['left', 'right', 'up', 'down']);
 
 export function getTransitionSpec(trans, seedIndex = 0) {
-  let type = String(trans?.type || 'none').trim().toLowerCase();
-  if (type === 'random') {
+  const normObj = typeof trans === 'string' ? { type: trans } : (trans && typeof trans === 'object' ? trans : {});
+  let type = String(normObj.type || normObj.name || normObj.effect || 'none').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (type === 'random' || type === 'auto') {
     type = CLEAN_RANDOM_TRANSITIONS[Math.abs(Number(seedIndex) || 0) % CLEAN_RANDOM_TRANSITIONS.length];
   }
   const meta = TRANSITION_META_MAP.get(type);
   if (!meta || meta.id === 'none') {
     return { type: 'none', group: 'none', duration: 0, sfx: '', overlay: '', blend: 'screen', direction: 'left', sfxVolume: 0.25 };
   }
-  const rawDur = Number(trans?.duration);
+  const rawDur = Number(normObj.duration ?? normObj.dur);
   const duration = Number.isFinite(rawDur) && rawDur > 0.04
     ? clamp(rawDur, 0.12, 0.35)
     : (meta.defaultDur || 0.20);
-  const rawSfx = trans?.sfx !== undefined ? String(trans.sfx ?? '').trim() : (meta.sfx || '');
+  const rawSfx = normObj.sfx !== undefined ? String(normObj.sfx ?? '').trim() : (meta.sfx || '');
   const sfx = (!rawSfx || rawSfx.toLowerCase() === 'none') ? '' : rawSfx.replace(/\.wav$/i, '');
-  const rawDir = String(trans?.direction || 'left').trim().toLowerCase();
+  const rawDir = String(normObj.direction ?? normObj.dir ?? 'left').trim().toLowerCase();
   const direction = VALID_WHIP_DIRS.has(rawDir) ? rawDir : 'left';
-  const rawVol = trans?.sfxVolume ?? trans?.sfx_volume;
+  const rawVol = normObj.sfxVolume ?? normObj.sfx_volume;
   const sfxVolume = rawVol !== undefined && Number.isFinite(Number(rawVol))
     ? clamp(Number(rawVol), 0, 1)
     : 0.25;
@@ -216,7 +217,8 @@ export function createVideoClipFromMedia(media, fitMode = 'cover') {
     volume: 1,
     muted: false,
     muteRanges: [],
-    visualCensors: []
+    visualCensors: [],
+    visualRemixes: []
   };
 }
 
@@ -706,8 +708,9 @@ export function createDefaultTemplate() {
     watermarkX: null, // normalized 0..1 horizontal center for Watermark
     watermarkY: null, // normalized 0..1 vertical center for Watermark
     watermarkScale: 1.0, // 0.5 .. 1.8
+    watermarkOpacity: 0.45, // 0.05 .. 1.0 (độ mờ / trong suốt của watermark)
     watermarkMove: true, // mặc định bật watermark di chuyển qua lại khắp màn hình (có thể bật/tắt)
-    watermarkMoveSpeed: 1.0, // 0.3 .. 2.5x tốc độ di chuyển
+    watermarkMoveSpeed: 0.6, // 0.1 .. 2.5x tốc độ di chuyển (mặc định chậm dịu mắt)
     outerBlur: false,
     titleScale: 1.0,
     titleTopScale: 1.0,
@@ -940,6 +943,13 @@ class StudioStore {
         includeViolence: false,
         beepVolume: 0.4,
         customWords: []
+      },
+      antiUnoriginal: {
+        enabled: true,
+        autoSilenceTrim: false,
+        autoSmartFlip: false,
+        ambientLayerVolume: 0.025,
+        audioPitchShift: 1.02
       }
     };
     this.selected = null; // { track: 'video'|'text'|'audio', id }

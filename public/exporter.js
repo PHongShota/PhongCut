@@ -388,6 +388,8 @@ export class VideoExporter {
     exportStart = 0,
     exportEnd = null,
     exportSpeed = 1,
+    antiHash = true,
+    antiUnoriginal = null,
     bgVideoOffsetSec = 0,
     partLabel = '',
     outputDir = '',
@@ -448,7 +450,7 @@ export class VideoExporter {
         if (caps.ffmpeg && !shouldPreferBrowserWebCodecs) {
           try {
             return await this.exportWithFfmpegGpu({
-              width, height, quality, fps: safeFps, gpuWorkers, winStart, winEnd, exportSpeed: spd, bgVideoOffsetSec, totalDuration, partLabel, outputDir, onProgress
+              width, height, quality, fps: safeFps, gpuWorkers, winStart, winEnd, exportSpeed: spd, antiHash, antiUnoriginal, bgVideoOffsetSec, totalDuration, partLabel, outputDir, onProgress
             });
           } catch (gpuErr) {
             if (this.aborted) throw gpuErr;
@@ -491,7 +493,7 @@ export class VideoExporter {
     }
   }
 
-  async exportWithFfmpegGpu({ width, height, quality, fps, gpuWorkers, winStart, winEnd, exportSpeed = 1, bgVideoOffsetSec = 0, totalDuration, partLabel, outputDir = '', onProgress }) {
+  async exportWithFfmpegGpu({ width, height, quality, fps, gpuWorkers, winStart, winEnd, exportSpeed = 1, antiHash = true, antiUnoriginal = null, bgVideoOffsetSec = 0, totalDuration, partLabel, outputDir = '', onProgress }) {
     // 1. Verify which timeline media files are ACTUALLY present on server (never trust stale client set!)
     const neededMediaIds = new Set();
     for (const v of store.project.videoClips) neededMediaIds.add(v.mediaId);
@@ -560,6 +562,8 @@ export class VideoExporter {
         exportStart: winStart,
         exportEnd: winEnd,
         exportSpeed,
+        antiHash,
+        antiUnoriginal,
         bgVideoOffsetSec,
         partLabel,
         outputDir,
@@ -685,7 +689,7 @@ export class VideoExporter {
         ? cur.clip.visualCensors.find((vc) => vc && vc.enabled !== false && vc.action === 'freeze_zoom' && curSrcTime >= vc.start && curSrcTime < vc.end)
         : null;
       if (activeFreeze) {
-        curSrcTime = clamp(activeFreeze.freeze_at ?? (activeFreeze.start - 0.08), 0, Math.max(0, cur.clip.trimEnd));
+        curSrcTime = clamp(activeFreeze.freeze_at ?? (activeFreeze.start - 0.15), 0, Math.max(0, cur.clip.trimEnd));
       }
 
       const addReq = (clipObj, srcTime) => {

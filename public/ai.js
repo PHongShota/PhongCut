@@ -415,6 +415,73 @@ export function normalizeVisualCensorList(list) {
   return out;
 }
 
+// Normalize `visual_remix` actions (source-video timestamps, applied AFTER visual_censor & BEFORE 9:16 canvas/titles/subs):
+// - hflip: horizontal flip + subtle zoom (default 1.06)
+// - hflip_pan: horizontal flip + zoom (default 1.07) + smooth crop pan ("left_to_right" | "right_to_left")
+// - micro_zoom_in: NO hflip (safe for text scenes), smooth zoom from `from` (1.0) to `to` (1.07)
+// - micro_zoom_out: NO hflip (safe for text scenes), smooth zoom from `from` (1.07) to `to` (1.0)
+export function normalizeVisualRemixItem(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawAction = String(raw.action || raw.type || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const actionMap = {
+    hflip: 'hflip',
+    flip: 'hflip',
+    mirror: 'hflip',
+    hflip_zoom: 'hflip',
+    hflip_pan: 'hflip_pan',
+    flip_pan: 'hflip_pan',
+    mirror_pan: 'hflip_pan',
+    micro_zoom_in: 'micro_zoom_in',
+    zoom_in: 'micro_zoom_in',
+    micro_zoom_out: 'micro_zoom_out',
+    zoom_out: 'micro_zoom_out'
+  };
+  const action = actionMap[rawAction];
+  if (!action) return null;
+
+  const s = parseTimeToken(raw.start, { allowPlainNumber: true });
+  const e = parseTimeToken(raw.end, { allowPlainNumber: true });
+  if (s === null || e === null || e <= s + 0.05) return null;
+
+  const base = {
+    id: String(raw.id || `vr_${idx + 1}_${Math.round(s * 1000)}`),
+    action,
+    start: Number(Math.max(0, s).toFixed(3)),
+    end: Number(e.toFixed(3)),
+    enabled: raw.enabled !== false
+  };
+
+  if (action === 'hflip') {
+    const zoom = clamp(Number(raw.zoom ?? raw.scale) || 1.06, 1.0, 1.35);
+    return { ...base, zoom: Number(zoom.toFixed(3)) };
+  }
+  if (action === 'hflip_pan') {
+    const zoom = clamp(Number(raw.zoom ?? raw.scale) || 1.07, 1.03, 1.35);
+    const rawPan = String(raw.pan || raw.direction || 'left_to_right').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const pan = rawPan === 'right_to_left' || rawPan === 'rtl' || rawPan === 'left' ? 'right_to_left' : 'left_to_right';
+    return { ...base, zoom: Number(zoom.toFixed(3)), pan };
+  }
+  if (action === 'micro_zoom_in') {
+    const from = clamp(Number(raw.from ?? raw.zoom_from ?? raw.zoomFrom) || 1.0, 1.0, 1.35);
+    const to = clamp(Number(raw.to ?? raw.zoom_to ?? raw.zoomTo ?? raw.zoom) || 1.07, 1.0, 1.40);
+    return { ...base, from: Number(from.toFixed(3)), to: Number(Math.max(from + 0.01, to).toFixed(3)) };
+  }
+  // micro_zoom_out
+  const from = clamp(Number(raw.from ?? raw.zoom_from ?? raw.zoomFrom ?? raw.zoom) || 1.07, 1.0, 1.40);
+  const to = clamp(Number(raw.to ?? raw.zoom_to ?? raw.zoomTo) || 1.0, 1.0, 1.35);
+  return { ...base, from: Number(Math.max(to + 0.01, from).toFixed(3)), to: Number(to.toFixed(3)) };
+}
+
+export function normalizeVisualRemixList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = normalizeVisualRemixItem(list[i], i);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
 // Normalize JSON transition specs according to strict schema:
 // type: "whip_pan" | "zoom_punch" | "flash_white" | "tv_static" | "glitch_rgb" | "film_burn" | "none" | "random"
 // duration: 0.12..0.35s (clamped to <= 1/3 of shorter segment at stitch time)
@@ -557,8 +624,10 @@ export function parseJsonPartsPlan(rawText) {
     ? normalizeTransitionSpec(
         parsed?.default_transition ??
         parsed?.transition ??
+        parsed?.transitions ??
         parsed?.render_settings?.default_transition ??
-        parsed?.render_settings?.transition
+        parsed?.render_settings?.transition ??
+        parsed?.render_settings?.transitions
       )
     : null;
 
@@ -568,7 +637,7 @@ export function parseJsonPartsPlan(rawText) {
     if (!p || typeof p !== 'object') continue;
 
     const partDefaultTransition =
-      normalizeTransitionSpec(p.default_transition ?? p.transition ?? p.segment_transition) ||
+      normalizeTransitionSpec(p.default_transition ?? p.transition ?? p.segment_transition ?? p.transition_out ?? p.transitionOut) ||
       globalDefaultTransition;
 
     const rawSegs = Array.isArray(p.segments) && p.segments.length > 0
@@ -628,6 +697,13 @@ export function parseJsonPartsPlan(rawText) {
     const visualCensor = normalizeVisualCensorList([...globalVisuals, ...partVisuals]).filter((vc) =>
       segments.some((seg) => vc.end > seg.start + 0.02 && vc.start < seg.end - 0.02)
     );
+    const globalRemixes = !Array.isArray(parsed) && Array.isArray(parsed?.visual_remix) ? parsed.visual_remix : [];
+    const partRemixes = Array.isArray(p.visual_remix)
+      ? p.visual_remix
+      : (Array.isArray(p.visualRemix) ? p.visualRemix : []);
+    const visualRemix = normalizeVisualRemixList([...globalRemixes, ...partRemixes]).filter((vr) =>
+      segments.some((seg) => vr.end > seg.start + 0.02 && vr.start < seg.end - 0.02)
+    );
     const totalRawDur = segments.reduce((sum, seg) => sum + (seg.end - seg.start), 0);
     const segSummary = segments.map((seg) => `${seg.startText} -> ${seg.endText}`).join(' + ');
     const titleSummary = titleTop && titleBottom
@@ -651,6 +727,7 @@ export function parseJsonPartsPlan(rawText) {
         hasTopTitle: Boolean(titleTop),
         censor,
         visualCensor,
+        visualRemix,
         defaultTransition: partDefaultTransition,
         caption,
         hashtags
@@ -660,13 +737,30 @@ export function parseJsonPartsPlan(rawText) {
 
   if (items.length === 0) return null;
 
+  const rsObj = !Array.isArray(parsed) && parsed.render_settings && typeof parsed.render_settings === 'object'
+    ? parsed.render_settings
+    : null;
+  const rawAnti = rsObj?.anti_unoriginal ?? rsObj?.antiUnoriginal ?? (!Array.isArray(parsed) ? (parsed.anti_unoriginal ?? parsed.antiUnoriginal) : null);
+  const antiUnoriginal = rawAnti && typeof rawAnti === 'object' ? {
+    enabled: rawAnti.enabled !== false,
+    autoSilenceTrim: Boolean(rawAnti.auto_silence_trim ?? rawAnti.autoSilenceTrim ?? false),
+    autoSmartFlip: rawAnti.auto_smart_flip !== undefined ? Boolean(rawAnti.auto_smart_flip) : (rawAnti.autoSmartFlip !== undefined ? Boolean(rawAnti.autoSmartFlip) : undefined),
+    ambientLayerVolume: Number.isFinite(Number(rawAnti.ambient_layer_volume ?? rawAnti.ambientLayerVolume))
+      ? clamp(Number(rawAnti.ambient_layer_volume ?? rawAnti.ambientLayerVolume), 0, 0.12)
+      : 0.025,
+    audioPitchShift: Number.isFinite(Number(rawAnti.audio_pitch_shift ?? rawAnti.audioPitchShift))
+      ? clamp(Number(rawAnti.audio_pitch_shift ?? rawAnti.audioPitchShift), 0.90, 1.10)
+      : 1.02
+  } : null;
+
   const meta = Array.isArray(parsed)
     ? {}
     : {
         videoUrl: String(parsed.video_url || parsed.videoUrl || '').trim(),
         sourceTitle: String(parsed.source_title || parsed.sourceTitle || '').trim(),
         targetChannel: String(parsed.target_channel || parsed.targetChannel || '').trim(),
-        renderSettings: parsed.render_settings && typeof parsed.render_settings === 'object' ? parsed.render_settings : null
+        renderSettings: rsObj,
+        antiUnoriginal
       };
 
   // Build formatted Caption & Hashtag Note text for the Note (.txt) box

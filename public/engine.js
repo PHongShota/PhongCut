@@ -557,18 +557,19 @@ export class VideoEngine {
   }
 
   composeVisualCensoredFrame(clip, localTime, srcW, srcH, rawDrawFn, sampleOverride, el) {
-    const list = clip?.visualCensors;
-    if (!Array.isArray(list) || list.length === 0) return null;
+    const list = Array.isArray(clip?.visualCensors) ? clip.visualCensors : [];
+    const remixList = Array.isArray(clip?.visualRemixes) ? clip.visualRemixes : [];
+    if (list.length === 0 && remixList.length === 0) return null;
     const speed = clamp(clip.speed || 1, 0.25, 4);
     const srcTime = (Number(clip.trimStart) || 0) + localTime * speed;
 
-    // Opportunistically snapshot clean frame right before entering any freeze_zoom window during playback
-    if (!sampleOverride && el && el.videoWidth > 0) {
+    // Opportunistically snapshot clean frame strictly BEFORE entering any freeze_zoom window (start - 0.15s) during playback
+    if (!sampleOverride && el && el.videoWidth > 0 && list.length > 0) {
       for (const vc of list) {
         if (!vc || vc.enabled === false || vc.action !== 'freeze_zoom') continue;
-        const freezeSec = Math.max(0, vc.freeze_at ?? (vc.start - 0.08));
+        const freezeSec = Math.max(0, vc.freeze_at ?? (vc.start - 0.15));
         const cacheKey = `${clip.mediaId}_${freezeSec.toFixed(2)}`;
-        if (!this._freezeFrameCache.has(cacheKey) && Math.abs(srcTime - freezeSec) <= 0.28) {
+        if (!this._freezeFrameCache.has(cacheKey) && srcTime <= vc.start - 0.08 && Math.abs(srcTime - freezeSec) <= 0.14) {
           const scale = Math.min(1, 1280 / Math.max(srcW, srcH));
           const c = document.createElement('canvas');
           c.width = Math.max(2, Math.round(srcW * scale));
@@ -582,7 +583,8 @@ export class VideoEngine {
     }
 
     const activeVcs = list.filter((vc) => vc && vc.enabled !== false && srcTime >= vc.start && srcTime < vc.end);
-    if (activeVcs.length === 0) return null;
+    const activeRemix = remixList.find((vr) => vr && vr.enabled !== false && srcTime >= vr.start && srcTime < vr.end) || null;
+    if (activeVcs.length === 0 && !activeRemix) return null;
 
     const workScale = Math.min(1, 1280 / Math.max(srcW, srcH));
     const workW = Math.max(2, Math.round(srcW * workScale));
@@ -629,7 +631,7 @@ export class VideoEngine {
         return this._vcZoomCanvas;
       }
 
-      const freezeSec = Math.max(0, activeFreeze.freeze_at ?? (activeFreeze.start - 0.08));
+      const freezeSec = Math.max(0, activeFreeze.freeze_at ?? (activeFreeze.start - 0.15));
       const cacheKey = `${clip.mediaId}_${freezeSec.toFixed(2)}`;
       const cachedFrame = this._freezeFrameCache.get(cacheKey);
       if (cachedFrame) {
@@ -746,7 +748,8 @@ export class VideoEngine {
       }
     }
 
-    // 4. Apply zoom_crop last (crops zoomed safe focus window out of source space, pushing banned edge off-screen!)
+    // 4. Apply zoom_crop (crops zoomed safe focus window out of source space, pushing banned edge off-screen!)
+    let resultCanvas = this._vcCanvas;
     const activeZoom = activeVcs.find((vc) => vc.action === 'zoom_crop');
     if (activeZoom) {
       const z = clamp(Number(activeZoom.zoom) || 1.32, 1.05, 3.0);
@@ -762,12 +765,52 @@ export class VideoEngine {
       const zCtx = this._vcZoomCanvas.getContext('2d');
       zCtx.clearRect(0, 0, workW, workH);
       zCtx.drawImage(this._vcCanvas, cx, cy, cw, ch, 0, 0, workW, workH);
-      vcCtx.restore();
-      return this._vcZoomCanvas;
+      resultCanvas = this._vcZoomCanvas;
+    }
+
+    // 5. Apply visual_remix (v5.3) AFTER visual_censor & BEFORE 9:16 canvas / Title / Sub / Watermark!
+    if (activeRemix) {
+      if (!this._vcRemixCanvas) this._vcRemixCanvas = document.createElement('canvas');
+      if (this._vcRemixCanvas.width !== workW || this._vcRemixCanvas.height !== workH) {
+        this._vcRemixCanvas.width = workW;
+        this._vcRemixCanvas.height = workH;
+      }
+      const rCtx = this._vcRemixCanvas.getContext('2d');
+      rCtx.save();
+      rCtx.setTransform(1, 0, 0, 1, 0, 0);
+      rCtx.clearRect(0, 0, workW, workH);
+
+      const prog = clamp((srcTime - activeRemix.start) / Math.max(0.05, activeRemix.end - activeRemix.start), 0, 1);
+      const doFlip = activeRemix.action === 'hflip' || activeRemix.action === 'hflip_pan';
+      let z = 1.06;
+      let panFrac = 0.5;
+      if (activeRemix.action === 'hflip') {
+        z = clamp(Number(activeRemix.zoom) || 1.06, 1.0, 1.35);
+      } else if (activeRemix.action === 'hflip_pan') {
+        z = clamp(Number(activeRemix.zoom) || 1.07, 1.03, 1.35);
+        panFrac = activeRemix.pan === 'right_to_left' ? (1 - prog) : prog;
+      } else {
+        const isOut = activeRemix.action === 'micro_zoom_out';
+        const zFrom = clamp(Number(activeRemix.from) || (isOut ? 1.07 : 1.0), 1.0, 1.40);
+        const zTo = clamp(Number(activeRemix.to) || (isOut ? 1.0 : 1.07), 1.0, 1.40);
+        z = zFrom + (zTo - zFrom) * prog;
+      }
+
+      const drawW = workW * z;
+      const drawH = workH * z;
+      const dx = -(drawW - workW) * panFrac;
+      const dy = -(drawH - workH) * 0.5;
+      if (doFlip) {
+        rCtx.translate(workW, 0);
+        rCtx.scale(-1, 1);
+      }
+      rCtx.drawImage(resultCanvas, dx, dy, drawW, drawH);
+      rCtx.restore();
+      resultCanvas = this._vcRemixCanvas;
     }
 
     vcCtx.restore();
-    return this._vcCanvas;
+    return resultCanvas;
   }
 
   syncBeepAudio(t, playing) {
@@ -2236,13 +2279,14 @@ export class VideoEngine {
             wmY = hasWmY ? Math.round(clamp(Number(tpl.watermarkY), 0.03, 0.98) * height) : defaultWmY;
           }
 
+          const wmOpacity = clamp(Number.isFinite(Number(tpl.watermarkOpacity)) ? Number(tpl.watermarkOpacity) : 0.45, 0.05, 1);
           if (partStyle === 'white_box' || wmMove) {
             ctx.lineWidth = Math.max(3, Math.round(wmSize * 0.12));
-            ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+            ctx.strokeStyle = `rgba(0,0,0,${(wmOpacity * 0.85).toFixed(3)})`;
             ctx.strokeText(watermark, wmX, wmY);
-            ctx.fillStyle = wmMove ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.55)';
+            ctx.fillStyle = `rgba(255, 255, 255, ${wmOpacity.toFixed(3)})`;
           } else {
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+            ctx.fillStyle = `rgba(255, 255, 255, ${wmOpacity.toFixed(3)})`;
           }
           ctx.fillText(watermark, wmX, wmY);
           if (!isExportOverlay && !wmMove) {
@@ -2503,16 +2547,16 @@ export class VideoEngine {
   }
 
   // Deterministic full-screen DVD-style bouncing watermark position (matches FFmpeg GPU overlay expression 100%!)
-  computeMovingWatermarkPos(width, height, wmW, wmH, tSec = 0, moveSpeed = 1.0) {
-    const spd = clamp(Number(moveSpeed) || 1.0, 0.3, 2.5);
+  computeMovingWatermarkPos(width, height, wmW, wmH, tSec = 0, moveSpeed = 0.6) {
+    const spd = clamp(Number.isFinite(Number(moveSpeed)) ? Number(moveSpeed) : 0.6, 0.1, 2.5);
     const marginX = Math.max(12, Math.round(width * 0.035));
     const marginY = Math.max(16, Math.round(height * 0.04));
     const xMin = marginX;
     const yMin = marginY;
     const spanX = Math.max(2, width - wmW - marginX * 2);
     const spanY = Math.max(2, height - wmH - marginY * 2);
-    const vx = 0.22 * spd * width;
-    const vy = 0.137 * spd * height;
+    const vx = 0.11 * spd * width;
+    const vy = 0.068 * spd * height;
     const phaseX = spanX * 0.25;
     const phaseY = spanY * 0.35;
     const t = Math.max(0, Number(tSec) || 0);
@@ -2564,10 +2608,11 @@ export class VideoEngine {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
+    const wmOpacity = clamp(Number.isFinite(Number(tpl.watermarkOpacity)) ? Number(tpl.watermarkOpacity) : 0.45, 0.05, 1);
     ctx.lineWidth = Math.max(3, Math.round(wmSize * 0.12));
-    ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+    ctx.strokeStyle = `rgba(0,0,0,${(wmOpacity * 0.85).toFixed(3)})`;
     ctx.strokeText(watermark, spriteW / 2, spriteH / 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.fillStyle = `rgba(255, 255, 255, ${wmOpacity.toFixed(3)})`;
     ctx.fillText(watermark, spriteW / 2, spriteH / 2);
     return c.toDataURL('image/png');
   }
@@ -2763,7 +2808,8 @@ export class VideoEngine {
 
       const cleanLettersOnly = (raw) => String(raw || '')
         .replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, '')
-        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/[^\p{L}\p{N}\s*]+/gu, ' ')
+        .replace(/(?<![\p{L}\p{N}\*])\*+/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 
@@ -2778,6 +2824,7 @@ export class VideoEngine {
         style === 'cc_setting_upper' ||
         isVtStyle;
 
+      const baseSubText = isSub ? cleanLettersOnly(tc.text) : String(tc.text || '');
       let renderText;
       if (style === 'cc_setting_cap') {
         const cleaned = cleanLettersOnly(tc.text);
@@ -2785,7 +2832,7 @@ export class VideoEngine {
       } else if (style === 'cc_setting_upper') {
         renderText = cleanLettersOnly(tc.text).toUpperCase();
       } else {
-        renderText = wantsUpper ? String(tc.text || '').toUpperCase() : String(tc.text || '');
+        renderText = wantsUpper ? baseSubText.toUpperCase() : baseSubText;
       }
       if (!renderText.trim()) continue;
       // Always keep horizontal subtitle width cleanly inside the video width (90% max) for aesthetics
@@ -2877,7 +2924,9 @@ export class VideoEngine {
         } else if (tc.position === 'center') {
           yPos = boxY + boxH * 0.5;
         } else {
-          yPos = boxY + boxH - edgeMargin - halfBlockH;
+          // Lowered ~70px (scaled to 1920p) cleanly inside the bottom bar below the 16:9/4:3 video frame!
+          const subDropPx = Math.round(70 * (height / 1920));
+          yPos = Math.min(height - halfBlockH - 20, boxY + boxH + subDropPx);
         }
       } else {
         if (tc.position === 'top') yPos = height * 0.14 + halfBlockH;
@@ -3483,10 +3532,11 @@ export class VideoEngine {
         const wmW = Math.max(24, ctx.measureText(wm).width);
         const wmH = Math.max(16, Math.round(wmSize * 1.25));
         const pos = this.computeMovingWatermarkPos(width, height, wmW, wmH, t, tpl.watermarkMoveSpeed);
+        const wmOpacity = clamp(Number.isFinite(Number(tpl.watermarkOpacity)) ? Number(tpl.watermarkOpacity) : 0.45, 0.05, 1);
         ctx.lineWidth = Math.max(3, Math.round(wmSize * 0.12));
-        ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+        ctx.strokeStyle = `rgba(0,0,0,${(wmOpacity * 0.85).toFixed(3)})`;
         ctx.strokeText(wm, Math.round(pos.cx), Math.round(pos.cy));
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+        ctx.fillStyle = `rgba(255, 255, 255, ${wmOpacity.toFixed(3)})`;
         ctx.fillText(wm, Math.round(pos.cx), Math.round(pos.cy));
         ctx.restore();
       }
