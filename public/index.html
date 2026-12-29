@@ -389,6 +389,20 @@
                 <div id="tplTitleStylePills" class="cc-style-grid"></div>
               </div>
 
+              <div class="field-group screen-del-box" id="tplScreenDeleteBox">
+                <div class="field-row" style="margin-bottom:5px">
+                  <label style="color:#fca5a5;font-weight:700">🧹 Xóa / Ẩn nhanh chữ trên màn hình</label>
+                  <button type="button" id="btnClearAllScreenElements" class="btn-mini-ghost" style="color:#fca5a5" title="Ẩn sạch cả Title trên, Title dưới, Chữ Part và Watermark trên màn hình &amp; bản xuất">Xóa hết</button>
+                </div>
+                <div class="screen-del-grid">
+                  <button type="button" class="screen-del-btn" data-screendel="titleTop" title="Bấm để xóa/ẩn Title trên (bấm lần nữa để hiện lại)">✕ Title trên</button>
+                  <button type="button" class="screen-del-btn" data-screendel="titleBottom" title="Bấm để xóa/ẩn Title dưới (bấm lần nữa để hiện lại)">✕ Title dưới</button>
+                  <button type="button" class="screen-del-btn" data-screendel="part" title="Bấm để xóa/ẩn chữ PART X trên cả Preview lẫn bản xuất hàng loạt (bấm lần nữa để hiện lại)">✕ Chữ Part</button>
+                  <button type="button" class="screen-del-btn" data-screendel="watermark" title="Bấm để xóa/ẩn Watermark (bấm lần nữa để hiện lại)">✕ Watermark</button>
+                </div>
+                <span class="tpl-hint" style="margin-top:4px;color:#94a3b8">💡 Hoặc <b>bấm thẳng vào chữ trên màn hình Preview</b> → bấm nút đỏ <b>✕</b> ở góc hoặc nhấn phím <b>Delete</b> để xóa ngay!</span>
+              </div>
+
               <div class="field-group">
                 <div class="field-row"><label>Title Top (Dòng trên)</label><input id="tplTitleTopColor" class="color-mini" type="color" value="#ffffff" title="Màu chữ Title Top"></div>
                 <input id="tplTitleTop" class="dark-input" placeholder="VD: HOW *DRAGON BALL*">
@@ -587,9 +601,22 @@
                   <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="4:3">4:3 Mặc định</button>
                   <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="16:9">16:9 Ngang</button>
                   <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="1:1">1:1 Vuông</button>
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="tall" title="Khung hình dài chuẩn kiểu TikTok mẫu (cao 62%, full chiều ngang, chừa khoảng đen trên/dưới cho Title &amp; Sub)">📱 Khung dài</button>
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="4:5">4:5 Dọc dài</button>
+                  <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="3:4">3:4 Dọc cao</button>
                   <button type="button" class="ov-op-pill tpl-box-shape" data-boxshape="9:16">9:16 Full</button>
                 </div>
-                <label class="checkbox-row" style="margin-top:4px"><input id="tplVideoStretchToggle" type="checkbox"> Kéo giãn video đầy khung (Stretch khi kéo viền)</label>
+                <div class="tall-mode-box" id="tplTallModeBox">
+                  <div class="field-row" style="margin-bottom:4px">
+                    <label style="color:#7dd3fc;font-weight:700;font-size:11.5px">📱 Chế độ khung dài (1 bấm)</label>
+                    <span id="valTallFrameMode" style="font-size:10.5px;color:#94a3b8">Zoom to</span>
+                  </div>
+                  <div class="tall-mode-grid">
+                    <button type="button" class="tall-mode-btn" data-tallmode="cover" title="Chế độ 1: Phóng to video (Zoom Cover) lấp đầy khung dài — hình to rõ, không méo tỉ lệ">🔍 1. Zoom cho to ra</button>
+                    <button type="button" class="tall-mode-btn" data-tallmode="stretch" title="Chế độ 2: Bóp dọc / Kéo giãn khít khung dài — xem trọn 100% khung hình video gốc không mất 2 bên">↕️ 2. Bóp dọc xem đủ</button>
+                  </div>
+                </div>
+                <label class="checkbox-row" style="margin-top:4px"><input id="tplVideoStretchToggle" type="checkbox"> Kéo giãn / Bóp dọc video đầy khung (Stretch)</label>
                 <span class="tpl-hint" style="color:#6ee7b7">💡 Bấm vào khung video trên màn hình để hiện <b>8 nút góc/cạnh</b> kéo phóng to, thu nhỏ hoặc kéo giãn trực tiếp!</span>
                 <div class="field-row" style="margin-top:4px"><label>Bo góc khung</label><span id="valTplBoxRadius">0%</span></div>
                 <input id="tplBoxRadius" type="range" min="0" max="12" step="0.2" value="0">
@@ -917,13 +944,19 @@
             <div id="inspectorVideo" class="hidden">
               <div class="field-group" style="border:1px solid rgba(56,189,248,0.22);background:rgba(15,23,42,0.45);border-radius:8px;padding:8px;margin-bottom:8px">
                 <div class="field-row" style="margin-bottom:5px"><label style="color:#7dd3fc;font-weight:700">📐 Tỉ lệ khung video</label><span id="valInsBoxRatio">4:3</span></div>
-                <div class="tpl-box-presets" id="insBoxRatioPresets" style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">
+                <div class="tpl-box-presets" id="insBoxRatioPresets" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">
                   <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="4:3">4:3</button>
                   <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="16:9">16:9</button>
-                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="9:16">9:16</button>
                   <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="1:1">1:1</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="tall" title="Khung dài kiểu mẫu (62% chiều cao)">Dài</button>
                   <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="4:5">4:5</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="3:4">3:4</button>
+                  <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="9:16">9:16</button>
                   <button type="button" class="ov-op-pill ins-box-ratio" data-boxshape="21:9">21:9</button>
+                </div>
+                <div class="tall-mode-grid" style="margin-top:6px">
+                  <button type="button" class="tall-mode-btn" data-tallmode="cover" title="Chế độ 1: Zoom vào cho to ra đầy khung">🔍 1. Zoom to</button>
+                  <button type="button" class="tall-mode-btn" data-tallmode="stretch" title="Chế độ 2: Bóp dọc vào để xem đầy đủ 100% khung hình gốc">↕️ 2. Bóp dọc đủ</button>
                 </div>
                 <div class="sub-pos-grid" style="margin-top:6px">
                   <label>Khung W: <b id="valInsBoxW">100%</b><input id="insBoxW" type="range" min="20" max="100" step="0.5" value="100"></label>

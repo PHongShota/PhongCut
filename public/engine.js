@@ -2082,8 +2082,8 @@ export class VideoEngine {
     const topSpace = viewport.y;
     const tStyle = tpl.titleStyle || 'viral_red_outline';
     const isTikTokClassic = tStyle === 'tiktok_classic_white';
-    const rawL1 = String(tpl.titleTop || '').trim();
-    const rawL2 = String(tpl.titleBottom || '').trim();
+    const rawL1 = tpl.hideTitleTop ? '' : String(tpl.titleTop || '').trim();
+    const rawL2 = tpl.hideTitleBottom ? '' : String(tpl.titleBottom || '').trim();
     const preserveTitleCase = isTikTokClassic || (Array.isArray(tpl.titleHighlights) && tpl.titleHighlights.length > 0);
     const line1 = preserveTitleCase ? rawL1 : rawL1.toUpperCase();
     const line2 = preserveTitleCase ? rawL2 : rawL2.toUpperCase();
@@ -2473,10 +2473,10 @@ export class VideoEngine {
     // BOTTOM FOOTER (below the 4:3 box: PART X [underline | black_box | white_box | pill_outline] + @Watermark)
     const boxBottom = viewport.y + viewport.h;
     const bottomSpace = height - boxBottom;
-    const rawPart = String(tpl.partText || '').trim();
+    const rawPart = tpl.hidePartText ? '' : String(tpl.partText || '').trim();
     const partStyle = tpl.partStyle || 'underline';
     const partText = (partStyle === 'white_box' || partStyle === 'black_box') ? rawPart : rawPart.toUpperCase();
-    const watermark = String(tpl.watermark || '').trim();
+    const watermark = tpl.hideWatermark ? '' : String(tpl.watermark || '').trim();
 
     if (partText || watermark) {
       ctx.save();
@@ -2647,7 +2647,7 @@ export class VideoEngine {
             ctx.fillStyle = `rgba(255, 255, 255, ${wmOpacity.toFixed(3)})`;
           }
           ctx.fillText(watermark, wmX, wmY);
-          if (!isExportOverlay && !wmMove) {
+          if (!isExportOverlay) {
             this.textHitBoxes.push({
               id: 'tpl:watermark',
               cx: wmX,
@@ -2669,6 +2669,67 @@ export class VideoEngine {
       if (Math.abs(canvasX - b.cx) <= b.halfW && Math.abs(canvasY - b.cy) <= b.halfH) return b;
     }
     return null;
+  }
+
+  hitTestSelectedDeleteBtnAt(canvasX, canvasY) {
+    const btn = this.selectedTextDeleteBtn;
+    if (!btn || !this.selectedTextElementId) return null;
+    if (Math.hypot(canvasX - btn.x, canvasY - btn.y) <= Math.max(18, btn.r * 1.45)) {
+      return btn;
+    }
+    return null;
+  }
+
+  drawSelectedTextDeleteGizmo(ctx, width, height) {
+    if (!this.selectedTextElementId || this.isExporting) {
+      this.selectedTextDeleteBtn = null;
+      return;
+    }
+    const box = (this.textHitBoxes || []).find((b) => b.id === this.selectedTextElementId);
+    if (!box) {
+      this.selectedTextDeleteBtn = null;
+      return;
+    }
+    const left = clamp(box.cx - box.halfW, 6, width - 12);
+    const top = clamp(box.cy - box.halfH, 6, height - 12);
+    const bw = Math.max(24, Math.min(width - left - 6, box.halfW * 2));
+    const bh = Math.max(20, Math.min(height - top - 6, box.halfH * 2));
+    const r = Math.max(13, Math.round(width * 0.02));
+    const bx = clamp(left + bw, r + 6, width - r - 6);
+    const by = clamp(top, r + 6, height - r - 6);
+
+    this.selectedTextDeleteBtn = { id: box.id, x: bx, y: by, r };
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+    ctx.lineWidth = Math.max(2, Math.round(width * 0.0028));
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(left, top, bw, bh);
+    ctx.setLineDash([]);
+
+    // Floating red circular ✕ delete button on top-right corner
+    ctx.fillStyle = '#ef4444';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(2, Math.round(width * 0.003));
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(bx, by, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(2.4, Math.round(r * 0.2));
+    ctx.lineCap = 'round';
+    const d = r * 0.42;
+    ctx.beginPath();
+    ctx.moveTo(bx - d, by - d);
+    ctx.lineTo(bx + d, by + d);
+    ctx.moveTo(bx + d, by - d);
+    ctx.lineTo(bx - d, by + d);
+    ctx.stroke();
+    ctx.restore();
   }
 
   hitTestVideoBoxHandleAt(canvasX, canvasY) {
@@ -2943,7 +3004,7 @@ export class VideoEngine {
   // Export tightly-cropped transparent PNG sprite of the watermark text so FFmpeg GPU can animate it bouncing across the full screen with zero font mismatch!
   renderWatermarkSpritePng(width, height) {
     const tpl = store.project.template;
-    if (!tpl || tpl.watermarkMove === false) return '';
+    if (!tpl || tpl.watermarkMove === false || tpl.hideWatermark) return '';
     const watermark = String(tpl.watermark || '').trim();
     if (!watermark) return '';
     const wmScale = clamp(Number(tpl.watermarkScale) || 1, 0.5, 1.8);
@@ -4060,7 +4121,7 @@ export class VideoEngine {
     } else {
       // Even when 4:3 template frame is disabled, still draw moving watermark if text is set & moving is enabled!
       const tpl = store.project.template;
-      const wm = String(tpl?.watermark || '').trim();
+      const wm = tpl?.hideWatermark ? '' : String(tpl?.watermark || '').trim();
       if (wm && tpl?.watermarkMove !== false) {
         const wmScale = clamp(Number(tpl.watermarkScale) || 1, 0.5, 1.8);
         const wmSize = Math.round(width * 0.044 * wmScale);
@@ -4088,6 +4149,7 @@ export class VideoEngine {
 
     if (!frameOverrides) {
       this.drawVideoBoxTransformHandles(ctx, width, viewport);
+      this.drawSelectedTextDeleteGizmo(ctx, width, height);
     }
 
     // Live drag alignment guides (center snap line + dashed box + X/Y badge; preview only, never exported!)

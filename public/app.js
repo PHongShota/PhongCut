@@ -3942,9 +3942,14 @@ function bindVideoInspector() {
     showToast(`⚡ Đã áp chuyển cảnh "${meta?.name || type}" (${dur.toFixed(2)}s • SFX -12dB) cho toàn bộ điểm cắt!`, 'success');
   });
 
-  // Inspector Video Box Ratio presets (4:3, 16:9, 9:16, 1:1, 4:5, 21:9 + W/H sliders)
+  // Inspector Video Box Ratio presets (4:3, 16:9, 1:1, Khung dài, 4:5, 3:4, 9:16, 21:9 + 2 Tall Modes + W/H sliders)
   document.querySelectorAll('.ins-box-ratio').forEach((btn) => {
     btn.addEventListener('click', () => applyVideoBoxShape(btn.dataset.boxshape));
+  });
+  document.querySelectorAll('.tall-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyTallFrameFitMode(btn.dataset.tallmode, { ensureTallShape: true });
+    });
   });
   $('insBoxW')?.addEventListener('input', (e) => {
     const val = Number(e.target.value);
@@ -5275,6 +5280,7 @@ function renderTemplateControls() {
   if ($('tplTitleTop') && document.activeElement !== $('tplTitleTop')) $('tplTitleTop').value = tpl.titleTop || '';
   if ($('tplTitleBottom') && document.activeElement !== $('tplTitleBottom')) $('tplTitleBottom').value = tpl.titleBottom || '';
   if ($('tplSubHighlightSync')) $('tplSubHighlightSync').checked = tpl.subtitleHighlightSync !== false;
+  syncScreenElementsDeleteUi();
   renderWordHighlightStudio();
   if ($('tplTitleTopColor')) $('tplTitleTopColor').value = tpl.titleTopColor || '#ffffff';
   if ($('tplPartText') && document.activeElement !== $('tplPartText')) $('tplPartText').value = tpl.partText || '';
@@ -5619,7 +5625,10 @@ function bindTemplateControls() {
   }, true));
   $('tplTitleTop').addEventListener('input', (e) => {
     const val = e.target.value;
-    updateTpl((t) => { t.titleTop = val; });
+    updateTpl((t) => {
+      t.titleTop = val;
+      if (val.trim()) t.hideTitleTop = false;
+    });
     const row = activePreviewPartId ? multiPartRows.find((r) => r.id === activePreviewPartId) : null;
     if (row) {
       row.titleTop = val;
@@ -5629,7 +5638,10 @@ function bindTemplateControls() {
   });
   $('tplTitleBottom').addEventListener('input', (e) => {
     const val = e.target.value;
-    updateTpl((t) => { t.titleBottom = val; });
+    updateTpl((t) => {
+      t.titleBottom = val;
+      if (val.trim()) t.hideTitleBottom = false;
+    });
     const row = activePreviewPartId ? multiPartRows.find((r) => r.id === activePreviewPartId) : null;
     if (row) {
       row.titleBottom = val;
@@ -5637,6 +5649,12 @@ function bindTemplateControls() {
     }
     renderWordHighlightStudio();
   });
+  document.querySelectorAll('.screen-del-btn[data-screendel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      toggleOrDeleteScreenElement(btn.dataset.screendel);
+    });
+  });
+  $('btnClearAllScreenElements')?.addEventListener('click', clearAllScreenElements);
   bindWordHighlightStudio();
   for (const key of ['Top', 'Bottom']) {
     for (const axis of ['X', 'Y']) {
@@ -5655,7 +5673,10 @@ function bindTemplateControls() {
     }, true));
   }
   $('tplTitleTopColor')?.addEventListener('input', (e) => updateTpl((t) => { t.titleTopColor = e.target.value; }));
-  $('tplPartText').addEventListener('input', (e) => updateTpl((t) => { t.partText = e.target.value; }));
+  $('tplPartText').addEventListener('input', (e) => updateTpl((t) => {
+    t.partText = e.target.value;
+    if (e.target.value.trim()) t.hidePartText = false;
+  }));
   $('tplPartX')?.addEventListener('input', (e) => updateTpl((t) => { t.partX = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
   $('tplPartY')?.addEventListener('input', (e) => updateTpl((t) => { t.partY = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
   $('tplPartScale')?.addEventListener('input', (e) => updateTpl((t) => { t.partScale = Math.max(0.5, Math.min(1.8, Number(e.target.value) || 1)); }));
@@ -5665,7 +5686,10 @@ function bindTemplateControls() {
     if (!t.partDrawnInFrame) t.partY = null;
   }, true));
 
-  $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => { t.watermark = e.target.value; }));
+  $('tplWatermark').addEventListener('input', (e) => updateTpl((t) => {
+    t.watermark = e.target.value;
+    if (e.target.value.trim()) t.hideWatermark = false;
+  }));
   $('tplWatermarkMove')?.addEventListener('change', (e) => updateTpl((t) => { t.watermarkMove = Boolean(e.target.checked); }, true));
   $('tplWatermarkMoveSpeed')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkMoveSpeed = Math.max(0.1, Math.min(2.5, Number(e.target.value) || 0.6)); }));
   $('tplWatermarkX')?.addEventListener('input', (e) => updateTpl((t) => { t.watermarkX = Math.max(0, Math.min(1, Number(e.target.value) / 100)); }));
@@ -7249,6 +7273,11 @@ function bindPreviewTextDrag() {
       cvs.style.cursor = ovHit.mode === 'rotate' ? 'crosshair' : ovHit.mode === 'scale' ? 'nwse-resize' : 'grab';
       return;
     }
+    const delHit = engine.hitTestSelectedDeleteBtnAt?.(pt.x, pt.y);
+    if (delHit) {
+      cvs.style.cursor = 'pointer';
+      return;
+    }
     const vbHandle = engine.hitTestVideoBoxHandleAt?.(pt.x, pt.y);
     if (vbHandle) {
       cvs.style.cursor = vbCursorMap[vbHandle.handle] || 'nwse-resize';
@@ -7264,6 +7293,15 @@ function bindPreviewTextDrag() {
   cvs.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.altKey) return;
     const pt = canvasPoint(e);
+
+    // 0. Click on floating red ✕ delete button of the selected on-screen text/Part/Watermark!
+    const delBtnHit = engine.hitTestSelectedDeleteBtnAt?.(pt.x, pt.y);
+    if (delBtnHit) {
+      e.preventDefault();
+      e.stopPropagation();
+      deleteSelectedCanvasElement(delBtnHit.id);
+      return;
+    }
 
     // 1. Interactive CapCut-style Overlay Keyframe drag / scale / rotate
     const ovHit = engine.hitTestOverlayAt?.(pt.x, pt.y);
@@ -7333,15 +7371,24 @@ function bindPreviewTextDrag() {
 
     const hit = engine.hitTestTextAt?.(pt.x, pt.y);
     if (!hit) {
+      let needRedraw = false;
       if (engine.videoBoxSelected) {
         engine.videoBoxSelected = false;
-        engine.renderCurrentFrame();
+        needRedraw = true;
       }
+      if (engine.selectedTextElementId) {
+        engine.selectedTextElementId = null;
+        needRedraw = true;
+      }
+      if (needRedraw) engine.renderCurrentFrame();
       return;
     }
 
     if (hit.id !== 'tpl:videoBox' && engine.videoBoxSelected) {
       engine.videoBoxSelected = false;
+    }
+    if (hit.id === 'tpl:videoBox' && engine.selectedTextElementId) {
+      engine.selectedTextElementId = null;
     }
 
     if (hit.id === 'tpl:titleTop' || hit.id === 'tpl:titleBottom' || hit.id === 'tpl:part' || hit.id === 'tpl:watermark') {
@@ -7350,6 +7397,12 @@ function bindPreviewTextDrag() {
       e.preventDefault();
       e.stopPropagation();
       if (store.isPlaying) engine.pause();
+      engine.selectedTextElementId = hit.id;
+      engine.renderCurrentFrame();
+      // For moving watermark, selecting shows the red ✕ delete button without dragging fixed coords
+      if (hit.id === 'tpl:watermark' && tpl.watermarkMove !== false) {
+        return;
+      }
       store.pushUndo();
       const kindMap = {
         'tpl:titleTop': 'titleTop',
@@ -7408,6 +7461,7 @@ function bindPreviewTextDrag() {
     if (store.isPlaying) engine.pause();
     store.pushUndo();
     store.selected = { track: 'text', id: tc.id };
+    engine.selectedTextElementId = tc.id;
     drag = { tc, offX: hit.cx - pt.x, offY: hit.cy - pt.y, halfW: hit.halfW, halfH: hit.halfH };
     cvs.style.cursor = 'grabbing';
     try { cvs.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -7694,6 +7748,115 @@ function bindPreviewTextDrag() {
   };
   window.addEventListener('pointerup', finish);
   window.addEventListener('pointercancel', finish);
+
+  // Keyboard Delete / Backspace removes the currently selected on-screen element (Title Top/Bottom, Part, Watermark, Text)
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+    const tag = (document.activeElement?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable) return;
+    if (!engine.selectedTextElementId) return;
+    e.preventDefault();
+    deleteSelectedCanvasElement(engine.selectedTextElementId);
+  });
+}
+
+function syncScreenElementsDeleteUi() {
+  const tpl = store.project.template || {};
+  const labelMap = {
+    titleTop: { prop: 'hideTitleTop', on: '✕ Title trên', off: '👁 Hiện Title trên' },
+    titleBottom: { prop: 'hideTitleBottom', on: '✕ Title dưới', off: '👁 Hiện Title dưới' },
+    part: { prop: 'hidePartText', on: '✕ Chữ Part', off: '👁 Hiện Chữ Part' },
+    watermark: { prop: 'hideWatermark', on: '✕ Watermark', off: '👁 Hiện Watermark' }
+  };
+  document.querySelectorAll('.screen-del-btn[data-screendel]').forEach((btn) => {
+    const info = labelMap[btn.dataset.screendel];
+    if (!info) return;
+    const isHidden = Boolean(tpl[info.prop]);
+    btn.classList.toggle('is-hidden', isHidden);
+    btn.textContent = isHidden ? info.off : info.on;
+  });
+  const allHidden = Boolean(tpl.hideTitleTop && tpl.hideTitleBottom && tpl.hidePartText && tpl.hideWatermark);
+  if ($('btnClearAllScreenElements')) {
+    $('btnClearAllScreenElements').textContent = allHidden ? '👁 Hiện lại hết' : 'Xóa hết';
+  }
+}
+
+function toggleOrDeleteScreenElement(kind, forceHide = null) {
+  const tpl = store.project.template;
+  if (!tpl) return;
+  const map = {
+    titleTop: { prop: 'hideTitleTop', name: 'Title trên' },
+    titleBottom: { prop: 'hideTitleBottom', name: 'Title dưới' },
+    part: { prop: 'hidePartText', name: 'Chữ Part' },
+    watermark: { prop: 'hideWatermark', name: 'Watermark' }
+  };
+  const info = map[kind];
+  if (!info) return;
+  const nextHide = forceHide !== null ? Boolean(forceHide) : !Boolean(tpl[info.prop]);
+  store.pushUndo();
+  tpl[info.prop] = nextHide;
+  if (nextHide && engine.selectedTextElementId === `tpl:${kind}`) {
+    engine.selectedTextElementId = null;
+  }
+  store.emit('template');
+  renderTemplateControls();
+  schedulePersistActiveForm();
+  if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+  }
+  engine.renderCurrentFrame();
+  showToast(
+    nextHide
+      ? `🗑 Đã xóa/ẩn ${info.name} khỏi màn hình & bản xuất (Ctrl+Z hoặc bấm lại để hiện)!`
+      : `👁 Đã hiện lại ${info.name}!`,
+    'success'
+  );
+}
+
+function clearAllScreenElements() {
+  const tpl = store.project.template;
+  if (!tpl) return;
+  const allHidden = Boolean(tpl.hideTitleTop && tpl.hideTitleBottom && tpl.hidePartText && tpl.hideWatermark);
+  const nextHide = !allHidden;
+  store.pushUndo();
+  tpl.hideTitleTop = nextHide;
+  tpl.hideTitleBottom = nextHide;
+  tpl.hidePartText = nextHide;
+  tpl.hideWatermark = nextHide;
+  engine.selectedTextElementId = null;
+  store.emit('template');
+  renderTemplateControls();
+  schedulePersistActiveForm();
+  if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+  }
+  engine.renderCurrentFrame();
+  showToast(
+    nextHide
+      ? '🧹 Đã xóa sạch toàn bộ Title trên, Title dưới, Chữ Part & Watermark trên màn hình!'
+      : '👁 Đã hiện lại toàn bộ chữ trên màn hình!',
+    'success'
+  );
+}
+
+function deleteSelectedCanvasElement(elemId = engine.selectedTextElementId) {
+  if (!elemId) return;
+  if (elemId === 'tpl:titleTop') return toggleOrDeleteScreenElement('titleTop', true);
+  if (elemId === 'tpl:titleBottom') return toggleOrDeleteScreenElement('titleBottom', true);
+  if (elemId === 'tpl:part') return toggleOrDeleteScreenElement('part', true);
+  if (elemId === 'tpl:watermark') return toggleOrDeleteScreenElement('watermark', true);
+
+  // Regular text/subtitle clip selected directly on canvas
+  const idx = (store.project.textClips || []).findIndex((t) => t.id === elemId);
+  if (idx >= 0) {
+    store.pushUndo();
+    const removed = store.project.textClips.splice(idx, 1)[0];
+    engine.selectedTextElementId = null;
+    if (store.selected?.id === elemId) store.selected = null;
+    store.emit('timeline');
+    engine.renderCurrentFrame();
+    showToast(`🗑 Đã xóa dòng chữ "${String(removed?.text || '').slice(0, 28)}" khỏi màn hình!`, 'success');
+  }
 }
 
 function bindPreviewControls() {
@@ -8692,15 +8855,77 @@ function syncInspectorBoxRatioUi() {
   if ($('insBoxH')) $('insBoxH').value = String(boxHPct);
   if ($('valInsBoxH')) $('valInsBoxH').textContent = `${boxHPct}%`;
   const activeRatio = !tpl.enabled ? '9:16' : (tpl.videoBoxRatio || (tpl.customBox ? `${boxWPct}%×${boxHPct}%` : '4:3'));
-  if ($('valInsBoxRatio')) $('valInsBoxRatio').textContent = activeRatio;
+  const ratioLabelMap = { tall: 'Khung dài (62%)' };
+  if ($('valInsBoxRatio')) $('valInsBoxRatio').textContent = ratioLabelMap[activeRatio] || activeRatio;
   document.querySelectorAll('.ins-box-ratio, .tpl-box-shape').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.boxshape === activeRatio);
   });
+  syncTallFrameModeUi();
 }
 
-function applyVideoBoxShape(shape) {
-  if (!shape) return;
+function syncTallFrameModeUi() {
+  const curFit = store.project.videoClips?.[0]?.fitMode || store.project.globalFitMode || 'cover';
+  const modeLabel = curFit === 'stretch'
+    ? '↕️ Bóp dọc xem đủ 100%'
+    : (curFit === 'cover' ? '🔍 Zoom to đầy khung' : curFit);
+  if ($('valTallFrameMode')) $('valTallFrameMode').textContent = modeLabel;
+  document.querySelectorAll('.tall-mode-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tallmode === curFit);
+  });
+}
+
+function applyTallFrameFitMode(mode, { ensureTallShape = true } = {}) {
+  const nextMode = mode === 'stretch' ? 'stretch' : 'cover';
   store.pushUndo();
+
+  // If user is still on a short landscape box (4:3 / 16:9 / 21:9), automatically switch to Tall Frame ('tall')!
+  // If user already chose a tall shape (1:1 / tall / 4:5 / 3:4 / 9:16), keep their exact chosen height!
+  const tpl = store.project.template;
+  const tallShapes = new Set(['tall', '1:1', '4:5', '3:4', '9:16']);
+  const curShape = tpl?.videoBoxRatio || (tpl?.customBox ? '' : '4:3');
+  const curH = Number(tpl?.customBox?.h) || 0;
+  if (ensureTallShape && tpl && !tallShapes.has(curShape) && curH < 0.54) {
+    applyVideoBoxShape('tall', { silent: true, skipUndo: true });
+  }
+
+  store.project.globalFitMode = nextMode;
+  for (const c of store.project.videoClips) {
+    c.fitMode = nextMode;
+    // Reset residual manual non-uniform stretch so switching Mode 1 <-> Mode 2 is always crisp & predictable
+    c.scaleX = 1;
+    c.scaleY = 1;
+  }
+  if (partEditSyncMode && isSnapshotValidForCurrentProject()) {
+    for (const sc of multiPartSourceSnapshot.videoClips) {
+      sc.fitMode = nextMode;
+      sc.scaleX = 1;
+      sc.scaleY = 1;
+    }
+  }
+  if ($('globalFitSelect')) $('globalFitSelect').value = nextMode;
+  if ($('insFitMode')) $('insFitMode').value = nextMode;
+  if ($('tplVideoStretchToggle')) $('tplVideoStretchToggle').checked = nextMode === 'stretch';
+
+  store.emit('template');
+  renderTemplateControls();
+  renderInspector();
+  syncTallFrameModeUi();
+  schedulePersistActiveForm();
+  if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+  }
+  engine.renderCurrentFrame();
+  showToast(
+    nextMode === 'stretch'
+      ? '↕️ Chế độ 2: Bóp dọc vào khung dài — hiển thị đầy đủ 100% khung hình video gốc!'
+      : '🔍 Chế độ 1: Zoom to đầy khung dài — hình ảnh phóng to rõ nét, không méo!',
+    'success'
+  );
+}
+
+function applyVideoBoxShape(shape, { silent = false, skipUndo = false } = {}) {
+  if (!shape) return;
+  if (!skipUndo) store.pushUndo();
   const t = store.project.template;
   t.enabled = true;
   t.boxOffsetX = 0;
@@ -8708,12 +8933,22 @@ function applyVideoBoxShape(shape) {
   t.videoBoxRatio = shape;
   if (shape === '4:3') {
     t.customBox = null;
+  } else if (shape === 'tall') {
+    // Tall TikTok reference frame: full 100% width x 62% height, centered (leaving ~19% top for Title & ~19% bottom for Sub/Part)
+    t.customBox = {
+      x: 0,
+      y: 0.19,
+      w: 1,
+      h: 0.62,
+      radius: Number(t.customBox?.radius || 0)
+    };
   } else {
     // Target box aspect ratio (w/h) inside 9:16 (720x1280) canvas: h_norm = (9/16) / (rw/rh)
     const ratioMap = {
       '16:9': 16 / 9,
       '1:1': 1,
       '4:5': 4 / 5,
+      '3:4': 3 / 4,
       '9:16': 9 / 16,
       '21:9': 21 / 9
     };
@@ -8729,10 +8964,17 @@ function applyVideoBoxShape(shape) {
     };
   }
   store.emit('template');
-  syncTemplateUi();
+  renderTemplateControls();
   syncInspectorBoxRatioUi();
+  schedulePersistActiveForm();
+  if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+  }
   engine.renderCurrentFrame();
-  showToast(`📐 Đã đổi khung video sang tỉ lệ ${shape}!`, 'success');
+  if (!silent) {
+    const label = shape === 'tall' ? 'Khung dài (62%)' : shape;
+    showToast(`📐 Đã đổi khung video sang ${label}!`, 'success');
+  }
 }
 
 function setBackgroundVideoFromMedia(media, { silent = false } = {}) {

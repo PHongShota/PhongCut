@@ -725,6 +725,10 @@ export function createDefaultTemplate() {
     titleScale: 1.0,
     titleTopScale: 1.0,
     titleBottomScale: 1.0,
+    hideTitleTop: false,
+    hideTitleBottom: false,
+    hidePartText: false,
+    hideWatermark: false,
     boxOffsetX: 0,
     boxOffsetY: 0,
     showPartUnderline: true

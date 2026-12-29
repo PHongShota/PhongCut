@@ -3897,6 +3897,79 @@ input[type="range"] {
   gap: 4px;
   margin-top: 6px;
 }
+.tall-mode-box {
+  margin-top: 7px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(15, 23, 42, 0.55);
+}
+.tall-mode-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.tall-mode-btn {
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+  border-radius: 6px;
+  padding: 5px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: 0.14s;
+  white-space: nowrap;
+}
+.tall-mode-btn:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+.tall-mode-btn.active {
+  background: rgba(0, 229, 255, 0.20);
+  border-color: #22d3ee;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35);
+}
+.screen-del-box {
+  border: 1px solid rgba(248, 113, 113, 0.28);
+  background: rgba(127, 29, 29, 0.14);
+  border-radius: 8px;
+  padding: 7px 8px;
+}
+.screen-del-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.screen-del-btn {
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  color: #fecaca;
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: 0.14s;
+  white-space: nowrap;
+}
+.screen-del-btn:hover {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: #f87171;
+  color: #ffffff;
+}
+.screen-del-btn.is-hidden {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(148, 163, 184, 0.32);
+  color: #94a3b8;
+  text-decoration: line-through;
+}
+.screen-del-btn.is-hidden:hover {
+  border-color: #38bdf8;
+  color: #7dd3fc;
+  text-decoration: none;
+}
 .ov-stealth-bar {
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.25);
