@@ -232,6 +232,9 @@ function renderAll(reason = 'change') {
     syncSubtitlePosSliders();
     if (reason === 'subtitles') saveSubtitleCache();
     highlightActivePresets();
+    if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId && reason !== 'init') {
+      saveActivePartEditsIfNeeded(activePreviewPartId);
+    }
   }
 
   renderApiBadge();
@@ -510,6 +513,260 @@ let activePreviewPartId = null;
 let partPreviewBaseTemplate = null;
 let lastAutoSyncedPartRowId = null;
 
+// Toggle: true = Đồng bộ chỉnh sửa (Khung, Title, Sub, Video) sang tất cả các Part; false = Chỉnh riêng từng Part
+const PART_EDIT_SYNC_KEY = 'promptcut_part_edit_sync_v1';
+let partEditSyncMode = localStorage.getItem(PART_EDIT_SYNC_KEY) !== '0';
+let sharedPartBaseEdits = null;
+let isApplyingPartEdits = false;
+
+const PER_PART_TEXT_TEMPLATE_KEYS = new Set([
+  'partText',
+  'titleTop',
+  'titleBottom',
+  'titleHighlights',
+  'subtitleHighlights'
+]);
+
+function extractPartTemplateSettings(tpl) {
+  if (!tpl || typeof tpl !== 'object') return null;
+  const out = {};
+  for (const [k, v] of Object.entries(tpl)) {
+    if (PER_PART_TEXT_TEMPLATE_KEYS.has(k)) continue;
+    out[k] = structuredClone(v);
+  }
+  return out;
+}
+
+function captureCurrentPartVisualEdits() {
+  const tpl = extractPartTemplateSettings(store.project.template);
+  const liveSub = (store.project.textClips || []).find((t) => t && t.isSubtitle);
+  const subAppearance = liveSub
+    ? {
+        posX: liveSub.posX ?? null,
+        posY: liveSub.posY ?? null,
+        position: liveSub.position || 'bottom',
+        fontScale: liveSub.fontScale ?? 1,
+        style: liveSub.style || 'viral_red',
+        color: liveSub.color || '#ffffff',
+        animation: liveSub.animation || 'pop'
+      }
+    : null;
+  const refClip = store.project.videoClips?.[0] || null;
+  const videoAppearance = refClip
+    ? {
+        globalFitMode: store.project.globalFitMode || 'cover',
+        fitMode: refClip.fitMode || store.project.globalFitMode || 'cover',
+        scale: refClip.scale ?? 1,
+        scaleX: refClip.scaleX ?? 1,
+        scaleY: refClip.scaleY ?? 1,
+        x: refClip.x ?? 0,
+        y: refClip.y ?? 0,
+        rotation: refClip.rotation ?? 0,
+        flipH: Boolean(refClip.flipH),
+        flipV: Boolean(refClip.flipV),
+        filter: refClip.filter || 'none',
+        brightness: refClip.brightness ?? 1,
+        contrast: refClip.contrast ?? 1,
+        saturation: refClip.saturation ?? 1
+      }
+    : { globalFitMode: store.project.globalFitMode || 'cover' };
+  return { template: tpl, subAppearance, videoAppearance };
+}
+
+function applyPartVisualEditsToWorkspace(edits, { render = true } = {}) {
+  if (!edits || typeof edits !== 'object') return;
+  isApplyingPartEdits = true;
+  try {
+    if (edits.template && store.project.template) {
+      for (const [k, v] of Object.entries(edits.template)) {
+        if (PER_PART_TEXT_TEMPLATE_KEYS.has(k)) continue;
+        store.project.template[k] = structuredClone(v);
+      }
+    }
+    if (edits.subAppearance) {
+      for (const s of (store.project.textClips || [])) {
+        if (!s || !s.isSubtitle) continue;
+        s.posX = edits.subAppearance.posX ?? null;
+        s.posY = edits.subAppearance.posY ?? null;
+        s.position = edits.subAppearance.position || 'bottom';
+        s.fontScale = edits.subAppearance.fontScale ?? 1;
+        s.style = edits.subAppearance.style || 'viral_red';
+        s.color = edits.subAppearance.color || '#ffffff';
+        s.animation = edits.subAppearance.animation || 'pop';
+      }
+    }
+    if (edits.videoAppearance) {
+      const va = edits.videoAppearance;
+      if (va.globalFitMode) store.project.globalFitMode = va.globalFitMode;
+      for (const c of (store.project.videoClips || [])) {
+        if (!c) continue;
+        if (va.fitMode !== undefined) c.fitMode = va.fitMode;
+        if (va.scale !== undefined) c.scale = va.scale;
+        if (va.scaleX !== undefined) c.scaleX = va.scaleX;
+        if (va.scaleY !== undefined) c.scaleY = va.scaleY;
+        if (va.x !== undefined) c.x = va.x;
+        if (va.y !== undefined) c.y = va.y;
+        if (va.rotation !== undefined) c.rotation = va.rotation;
+        if (va.flipH !== undefined) c.flipH = va.flipH;
+        if (va.flipV !== undefined) c.flipV = va.flipV;
+        if (va.filter !== undefined) c.filter = va.filter;
+        if (va.brightness !== undefined) c.brightness = va.brightness;
+        if (va.contrast !== undefined) c.contrast = va.contrast;
+        if (va.saturation !== undefined) c.saturation = va.saturation;
+      }
+    }
+    if (render) {
+      if ($('globalFitSelect') && store.project.globalFitMode) {
+        $('globalFitSelect').value = store.project.globalFitMode;
+      }
+      renderTemplateControls();
+      renderInspector();
+      syncSubtitlePosSliders();
+      engine.renderCurrentFrame();
+    }
+  } finally {
+    isApplyingPartEdits = false;
+  }
+}
+
+function arePartEditsEqual(a, b) {
+  try {
+    return JSON.stringify(a || null) === JSON.stringify(b || null);
+  } catch {
+    return false;
+  }
+}
+
+function saveActivePartEditsIfNeeded(rowId = activePreviewPartId) {
+  if (isApplyingPartEdits) return;
+  const cur = captureCurrentPartVisualEdits();
+  if (partEditSyncMode) {
+    sharedPartBaseEdits = cur;
+    return;
+  }
+  if (!sharedPartBaseEdits) sharedPartBaseEdits = structuredClone(cur);
+  if (!rowId) return;
+  const row = multiPartRows.find((r) => r.id === rowId);
+  if (!row) return;
+  const prevHas = Boolean(row.partEdits);
+  if (!arePartEditsEqual(cur, sharedPartBaseEdits)) {
+    row.partEdits = cur;
+  } else if (prevHas) {
+    row.partEdits = null;
+  }
+  if (Boolean(row.partEdits) !== prevHas) {
+    updatePartEditSyncUi();
+    document.querySelectorAll('#partPreviewPills .pp-pill').forEach((btn) => {
+      if (btn.dataset.rowId === row.id) {
+        btn.classList.toggle('has-custom-edits', Boolean(row.partEdits));
+      }
+    });
+  }
+}
+
+function getEffectiveEditsForPartRow(row) {
+  if (partEditSyncMode) return null;
+  return row?.partEdits ? structuredClone(row.partEdits) : (sharedPartBaseEdits ? structuredClone(sharedPartBaseEdits) : null);
+}
+
+function updatePartEditSyncUi() {
+  const activeIdx = multiPartRows.findIndex((r) => r.id === activePreviewPartId);
+  const activeRow = activeIdx >= 0 ? multiPartRows[activeIdx] : null;
+  const activeMeta = activeRow ? getRowEffectiveMeta(activeRow, activeIdx) : null;
+  const customCount = multiPartRows.filter((r) => Boolean(r?.partEdits)).length;
+
+  const topBtn = $('btnTogglePartEditSync');
+  if (topBtn) {
+    topBtn.classList.toggle('sync-on', partEditSyncMode);
+    topBtn.classList.toggle('sync-off', !partEditSyncMode);
+    topBtn.textContent = partEditSyncMode
+      ? '🔗 Đồng bộ tất cả'
+      : `✂ Chỉnh riêng P${activeMeta?.partNum || 1}`;
+    topBtn.title = partEditSyncMode
+      ? 'Đang bật ĐỒNG BỘ TẤT CẢ PART: mọi chỉnh sửa khung, Title, Sub, Video áp chung cho mọi Part. Bấm để chuyển sang Chỉnh riêng từng Part.'
+      : `Đang bật CHỈNH RIÊNG TỪNG PART${customCount > 0 ? ` (${customCount} Part đã tùy chỉnh riêng)` : ''}: mọi chỉnh sửa chỉ áp cho Part đang chọn. Bấm để bật lại Đồng bộ tất cả Part.`;
+  }
+
+  const showApplyAll = !partEditSyncMode || customCount > 0;
+  $('btnSyncThisPartToAll')?.classList.toggle('hidden', !showApplyAll);
+  $('btnMpSyncCurrentToAll')?.classList.toggle('hidden', !showApplyAll);
+
+  const chk = $('mpPartEditSyncToggle');
+  if (chk) chk.checked = partEditSyncMode;
+  const lbl = $('mpPartEditSyncLabel');
+  if (lbl) {
+    lbl.textContent = partEditSyncMode
+      ? '🔗 Đồng bộ tất cả Part'
+      : `✂ Chỉnh riêng từng Part${customCount > 0 ? ` (${customCount} riêng)` : ''}`;
+  }
+  $('mpSyncModeBar')?.classList.toggle('per-part-mode', !partEditSyncMode);
+}
+
+function setPartEditSyncMode(enabled, { silent = false } = {}) {
+  const next = Boolean(enabled);
+  if (next === partEditSyncMode) {
+    updatePartEditSyncUi();
+    return;
+  }
+  const cur = captureCurrentPartVisualEdits();
+  if (!next) {
+    // Switching ON -> OFF (entering Per-Part Edit mode): freeze current look as shared baseline for untouched Parts
+    sharedPartBaseEdits = cur;
+    partEditSyncMode = false;
+    try { localStorage.setItem(PART_EDIT_SYNC_KEY, '0'); } catch { /* ignore */ }
+    updatePartEditSyncUi();
+    renderPartPreviewBar();
+    renderMultiPartAiList();
+    if (!silent) {
+      showToast('✂ Đã bật CHỈNH RIÊNG từng Part — chỉnh khung/Title/Sub/Video chỉ áp cho Part đang chọn!', 'success');
+    }
+  } else {
+    // Switching OFF -> ON (returning to Sync All Parts mode): current edits become global shared look
+    sharedPartBaseEdits = cur;
+    partEditSyncMode = true;
+    try { localStorage.setItem(PART_EDIT_SYNC_KEY, '1'); } catch { /* ignore */ }
+    syncSubtitleAppearanceToBase(null, { force: true });
+    updatePartEditSyncUi();
+    renderPartPreviewBar();
+    renderMultiPartAiList();
+    if (!silent) {
+      showToast('🔗 Đã bật ĐỒNG BỘ tất cả Part — mọi chỉnh sửa áp chung cho toàn bộ các Part!', 'success');
+    }
+  }
+}
+
+function applyCurrentPartEditsToAllParts() {
+  const cur = captureCurrentPartVisualEdits();
+  sharedPartBaseEdits = cur;
+  for (const r of multiPartRows) {
+    if (r) r.partEdits = null;
+  }
+  syncSubtitleAppearanceToBase(null, { force: true });
+  if (isSnapshotValidForCurrentProject() && cur.videoAppearance) {
+    const va = cur.videoAppearance;
+    multiPartSourceSnapshot.videoClips = multiPartSourceSnapshot.videoClips.map((sc) => ({
+      ...sc,
+      fitMode: va.fitMode ?? sc.fitMode,
+      scale: va.scale ?? sc.scale,
+      scaleX: va.scaleX ?? sc.scaleX,
+      scaleY: va.scaleY ?? sc.scaleY,
+      x: va.x ?? sc.x,
+      y: va.y ?? sc.y,
+      rotation: va.rotation ?? sc.rotation,
+      flipH: va.flipH ?? sc.flipH,
+      flipV: va.flipV ?? sc.flipV,
+      filter: va.filter ?? sc.filter,
+      brightness: va.brightness ?? sc.brightness,
+      contrast: va.contrast ?? sc.contrast,
+      saturation: va.saturation ?? sc.saturation
+    }));
+  }
+  updatePartEditSyncUi();
+  renderPartPreviewBar();
+  renderMultiPartAiList();
+  showToast(`📋 Đã đồng bộ chỉnh sửa (Khung, Title, Sub, Video) của Part hiện tại sang tất cả ${multiPartRows.length} Part!`, 'success');
+}
+
 function computeVideoClipLayout(videoClips) {
   let cursor = 0;
   return (videoClips || []).map((clip) => {
@@ -606,12 +863,16 @@ function buildFullSourceClipFromMedia(media, styleRefClip = null) {
   };
 }
 
-function getBaseSourceForParts() {
+function getBaseSourceForParts({ forceGlobalSync = false } = {}) {
   if (isSnapshotValidForCurrentProject()) {
-    // Always sync latest visual framing (fitMode, scale, scaleX/Y, x/y, rotation, flip, color) from current timeline clip so Part 2/3/4 exports NEVER revert to old un-stretched snapshot!
-    const refClip = store.project.videoClips[0] || null;
+    // In Sync All mode: sync latest visual framing from current timeline clip so Parts 2..N stay in sync.
+    // In Per-Part mode: use sharedPartBaseEdits.videoAppearance so one Part's custom crop/zoom never leaks into untouched Parts!
+    const refClip = (partEditSyncMode || forceGlobalSync)
+      ? (store.project.videoClips[0] || null)
+      : (sharedPartBaseEdits?.videoAppearance || null);
     const syncedClips = multiPartSourceSnapshot.videoClips.map((sc) => {
-      if (!refClip || sc.mediaId !== refClip.mediaId) return sc;
+      if (!refClip) return sc;
+      if (refClip.mediaId && sc.mediaId !== refClip.mediaId) return sc;
       return {
         ...sc,
         fitMode: refClip.fitMode || store.project.globalFitMode || sc.fitMode || 'cover',
@@ -630,7 +891,9 @@ function getBaseSourceForParts() {
       };
     });
     const computed = computeVideoClipLayout(syncedClips);
-    syncSubtitleAppearanceToBase();
+    if (partEditSyncMode || forceGlobalSync) {
+      syncSubtitleAppearanceToBase();
+    }
     return {
       computed,
       origSubs: structuredClone(multiPartSourceSnapshot.textClips),
@@ -672,8 +935,9 @@ function getMaxAvailableVideoDuration() {
 }
 
 // Sync the user's latest subtitle layout/style (posX, posY, position, fontScale, style, color, animation)
-// from the active Part back into multiPartSourceSnapshot.textClips so ALL Parts 2..N inherit it in Preview & Batch Export!
-function syncSubtitleAppearanceToBase(explicitBase = null) {
+// from the active Part back into multiPartSourceSnapshot.textClips when Sync All Parts mode is ON.
+// When Per-Part Edit mode is active, keep edits isolated to the active Part (unless force=true).
+function syncSubtitleAppearanceToBase(explicitBase = null, { force = false } = {}) {
   const liveSub = (store.project.textClips || []).find((t) => t && t.isSubtitle);
   if (!liveSub) return null;
   const tpl = {
@@ -685,6 +949,10 @@ function syncSubtitleAppearanceToBase(explicitBase = null) {
     color: liveSub.color || '#ffffff',
     animation: liveSub.animation || 'pop'
   };
+  if (!partEditSyncMode && !force) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+    return sharedPartBaseEdits?.subAppearance || null;
+  }
   const targets = [];
   if (explicitBase && Array.isArray(explicitBase.origSubs)) targets.push(explicitBase.origSubs);
   if (multiPartSourceSnapshot && Array.isArray(multiPartSourceSnapshot.textClips)) {
@@ -1183,6 +1451,8 @@ function getRowEffectiveMeta(row, idx) {
     censor: Array.isArray(row?.censor) ? row.censor : [],
     visualCensor: Array.isArray(row?.visualCensor) ? row.visualCensor : [],
     visualRemix: Array.isArray(row?.visualRemix) ? row.visualRemix : [],
+    titleHighlights: Array.isArray(row?.titleHighlights) ? row.titleHighlights : [],
+    subtitleHighlights: Array.isArray(row?.subtitleHighlights) ? row.subtitleHighlights : [],
     defaultTransition: row?.defaultTransition || null,
     caption: String(row?.caption || ''),
     hashtags: String(row?.hashtags || '')
@@ -1199,12 +1469,18 @@ function captureBaseTemplateIfNeeded() {
   }
 }
 
-function applyPartTitleToCanvas(partNum, titleTop, titleBottom) {
+function applyPartTitleToCanvas(partNum, titleTop, titleBottom, titleHighlights = null, subtitleHighlights = null) {
   if (!store.project.template) return;
   captureBaseTemplateIfNeeded();
   store.project.template.partText = `PART ${partNum}`;
   store.project.template.titleTop = titleTop || partPreviewBaseTemplate?.titleTop || store.project.template.titleTop;
   store.project.template.titleBottom = titleBottom || partPreviewBaseTemplate?.titleBottom || store.project.template.titleBottom;
+  if (Array.isArray(titleHighlights)) {
+    store.project.template.titleHighlights = structuredClone(titleHighlights);
+  }
+  if (Array.isArray(subtitleHighlights)) {
+    store.project.template.subtitleHighlights = structuredClone(subtitleHighlights);
+  }
   renderTemplateControls();
   engine.renderCurrentFrame();
 }
@@ -1216,6 +1492,9 @@ function syncTemplatePreviewForPlayhead(t) {
   const pm = hit?.clip?.partMeta;
   if (!pm || !pm.rowId) return;
   if (pm.rowId === lastAutoSyncedPartRowId) return;
+  if (activePreviewPartId && activePreviewPartId !== pm.rowId) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+  }
   lastAutoSyncedPartRowId = pm.rowId;
   const rowIdx = multiPartRows.findIndex((r) => r.id === pm.rowId);
   const row = rowIdx >= 0 ? multiPartRows[rowIdx] : null;
@@ -1225,7 +1504,11 @@ function syncTemplatePreviewForPlayhead(t) {
     titleBottom: pm.titleBottom || ''
   };
   activePreviewPartId = pm.rowId;
-  applyPartTitleToCanvas(meta.partNum, meta.titleTop, meta.titleBottom);
+  if (!partEditSyncMode) {
+    const targetEdits = row?.partEdits || sharedPartBaseEdits;
+    if (targetEdits) applyPartVisualEditsToWorkspace(targetEdits, { render: false });
+  }
+  applyPartTitleToCanvas(meta.partNum, meta.titleTop, meta.titleBottom, meta.titleHighlights, meta.subtitleHighlights);
   renderPartPreviewBar();
 }
 
@@ -1259,12 +1542,15 @@ function renderPartPreviewBar() {
     const segTag = meta.segments.length > 1 ? ` • ${meta.segments.length}đ` : '';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `pp-pill${row.id === activePreviewPartId ? ' active' : ''}`;
-    btn.title = `Xem trước PART ${meta.partNum}${star}: ${meta.segments.map((sg) => `${fmtShortMmSs(sg.start)}→${fmtShortMmSs(sg.end)}`).join(' + ')} (${durSec.toFixed(1)}s • ${meta.speed}x)${meta.titleBottom ? ` • ${meta.titleBottom}` : ''}`;
-    btn.innerHTML = `PART ${meta.partNum}${star}<small>${fmtShortMmSs(meta.start)}→${fmtShortMmSs(meta.end)}${segTag} (${Math.round(durSec)}s)</small>`;
+    const hasCustom = Boolean(row.partEdits);
+    btn.dataset.rowId = row.id;
+    btn.className = `pp-pill${row.id === activePreviewPartId ? ' active' : ''}${hasCustom ? ' has-custom-edits' : ''}`;
+    btn.title = `Xem trước PART ${meta.partNum}${star}${hasCustom ? ' [🎨 Có chỉnh riêng]' : ''}: ${meta.segments.map((sg) => `${fmtShortMmSs(sg.start)}→${fmtShortMmSs(sg.end)}`).join(' + ')} (${durSec.toFixed(1)}s • ${meta.speed}x)${meta.titleBottom ? ` • ${meta.titleBottom}` : ''}`;
+    btn.innerHTML = `PART ${meta.partNum}${star}${hasCustom ? ' 🎨' : ''}<small>${fmtShortMmSs(meta.start)}→${fmtShortMmSs(meta.end)}${segTag} (${Math.round(durSec)}s)</small>`;
     btn.addEventListener('click', () => previewMultiPartRow(row.id, { autoPlay: false }));
     pillsEl.appendChild(btn);
   }
+  updatePartEditSyncUi();
 
   // Sync quick-edit inputs for active Part
   const active = validList.find((x) => x.row.id === activePreviewPartId) || validList[0];
@@ -1372,6 +1658,13 @@ function previewMultiPartRow(rowId, { autoPlay = false, forceReslice = false } =
     return false;
   }
 
+  // Save previous Part's edits before switching to another Part (crucial for Per-Part Edit mode!)
+  if (activePreviewPartId && activePreviewPartId !== row.id) {
+    saveActivePartEditsIfNeeded(activePreviewPartId);
+  } else if (!partEditSyncMode && !sharedPartBaseEdits) {
+    sharedPartBaseEdits = captureCurrentPartVisualEdits();
+  }
+
   activePreviewPartId = row.id;
   lastAutoSyncedPartRowId = row.id;
 
@@ -1384,7 +1677,11 @@ function previewMultiPartRow(rowId, { autoPlay = false, forceReslice = false } =
     });
     if (matched) {
       store.selected = { track: 'video', id: matched.clip.id };
-      applyPartTitleToCanvas(meta.partNum, meta.titleTop, meta.titleBottom);
+      if (!partEditSyncMode) {
+        const targetEdits = row.partEdits || sharedPartBaseEdits;
+        if (targetEdits) applyPartVisualEditsToWorkspace(targetEdits, { render: false });
+      }
+      applyPartTitleToCanvas(meta.partNum, meta.titleTop, meta.titleBottom, meta.titleHighlights, meta.subtitleHighlights);
       engine.seek(matched.start);
       renderPartPreviewBar();
       if (autoPlay) engine.play();
@@ -1418,7 +1715,7 @@ function previewMultiPartRow(rowId, { autoPlay = false, forceReslice = false } =
     base,
     clampedSegs,
     meta.speed,
-    { rowId: row.id, partIdx: meta.partNum, rawStart: clampedS, rawEnd: clampedE, partSpeed: meta.speed, titleTop: meta.titleTop, titleBottom: meta.titleBottom, censor: meta.censor, visualCensor: meta.visualCensor, visualRemix: meta.visualRemix, defaultTransition: meta.defaultTransition || null },
+    { rowId: row.id, partIdx: meta.partNum, rawStart: clampedS, rawEnd: clampedE, partSpeed: meta.speed, titleTop: meta.titleTop, titleBottom: meta.titleBottom, titleHighlights: meta.titleHighlights, subtitleHighlights: meta.subtitleHighlights, censor: meta.censor, visualCensor: meta.visualCensor, visualRemix: meta.visualRemix, defaultTransition: meta.defaultTransition || null },
     `PART ${meta.partNum}`
   );
   if (sliced.videoClips.length === 0) {
@@ -1431,19 +1728,28 @@ function previewMultiPartRow(rowId, { autoPlay = false, forceReslice = false } =
   store.project.beepRanges = sliced.beepRanges || [];
   syncBeepMuteRangesToVideoClips();
   store.selected = { track: 'video', id: sliced.videoClips[0].id };
-  applyPartTitleToCanvas(meta.partNum, meta.titleTop, meta.titleBottom);
-  multiPartCutRanges = [{
-    rowId: row.id,
-    idx: idx + 1,
-    start: 0,
-    end: Number(sliced.outDuration.toFixed(3)),
-    rawStart: clampedS,
-    rawEnd: clampedE,
-    titleTop: meta.titleTop,
-    titleBottom: meta.titleBottom
-  }];
-  store.emit('timeline');
-  store.emit('template');
+  isApplyingPartEdits = true;
+  try {
+    if (!partEditSyncMode) {
+      const targetEdits = row.partEdits || sharedPartBaseEdits;
+      if (targetEdits) applyPartVisualEditsToWorkspace(targetEdits, { render: false });
+    }
+    applyPartTitleToCanvas(meta.partNum, meta.titleTop, meta.titleBottom, meta.titleHighlights, meta.subtitleHighlights);
+    multiPartCutRanges = [{
+      rowId: row.id,
+      idx: idx + 1,
+      start: 0,
+      end: Number(sliced.outDuration.toFixed(3)),
+      rawStart: clampedS,
+      rawEnd: clampedE,
+      titleTop: meta.titleTop,
+      titleBottom: meta.titleBottom
+    }];
+    store.emit('timeline');
+    store.emit('template');
+  } finally {
+    isApplyingPartEdits = false;
+  }
   engine.seek(0);
   renderPartPreviewBar();
   if (autoPlay) engine.play();
@@ -1517,6 +1823,8 @@ function cutAllMultiPartsToTimeline({ openPreview = true } = {}) {
         censor: meta.censor || [],
         visualCensor: meta.visualCensor || [],
         visualRemix: meta.visualRemix || [],
+        titleHighlights: meta.titleHighlights || [],
+        subtitleHighlights: meta.subtitleHighlights || [],
         defaultTransition: meta.defaultTransition || null
       });
     }
@@ -1550,6 +1858,8 @@ function cutAllMultiPartsToTimeline({ openPreview = true } = {}) {
         censor: part.censor || [],
         visualCensor: part.visualCensor || [],
         visualRemix: part.visualRemix || [],
+        titleHighlights: part.titleHighlights || [],
+        subtitleHighlights: part.subtitleHighlights || [],
         defaultTransition: part.defaultTransition || null
       },
       `PART ${part.partNum}`
@@ -1601,7 +1911,7 @@ function cutAllMultiPartsToTimeline({ openPreview = true } = {}) {
   multiPartCutRanges = newCutRanges;
   activePreviewPartId = validParts[0].rowId;
   lastAutoSyncedPartRowId = validParts[0].rowId;
-  applyPartTitleToCanvas(validParts[0].partNum, validParts[0].titleTop, validParts[0].titleBottom);
+  applyPartTitleToCanvas(validParts[0].partNum, validParts[0].titleTop, validParts[0].titleBottom, validParts[0].titleHighlights, validParts[0].subtitleHighlights);
   store.emit('timeline');
   engine.seek(0);
   if (openPreview) renderPartPreviewBar();
@@ -1625,12 +1935,15 @@ function applyParsedMultiPartsAndPreview(parsedItems, { autoCut = true, autoPrev
     censor: Array.isArray(spec.censor) ? spec.censor : [],
     visualCensor: Array.isArray(spec.visualCensor) ? spec.visualCensor : [],
     visualRemix: Array.isArray(spec.visualRemix) ? spec.visualRemix : [],
+    titleHighlights: Array.isArray(spec.titleHighlights) ? spec.titleHighlights : [],
+    subtitleHighlights: Array.isArray(spec.subtitleHighlights) ? spec.subtitleHighlights : [],
     defaultTransition: spec.defaultTransition || null,
     caption: spec.caption || '',
     hashtags: spec.hashtags || ''
   }));
   multiPartRows = newRows;
   activePreviewPartId = newRows[0].id;
+  sharedPartBaseEdits = captureCurrentPartVisualEdits();
   if ($('mpCutSourceBadge')) {
     $('mpCutSourceBadge').textContent = `🎯 Đã nhận ${newRows.length} Part chuẩn mili giây`;
   }
@@ -1691,6 +2004,12 @@ function applyJsonPartsPlanAndPreview(jsonPlan, { autoCut = true, autoPreviewFir
         syncSubtitlePosSliders();
       }
     }
+  }
+  if (meta.titleHighlightSettings && typeof meta.titleHighlightSettings === 'object' && store.project.template) {
+    store.project.template.titleHighlightSettings = {
+      ...(store.project.template.titleHighlightSettings || {}),
+      ...meta.titleHighlightSettings
+    };
   }
   if (meta.antiUnoriginal && typeof meta.antiUnoriginal === 'object') {
     store.project.antiUnoriginal = {
@@ -1918,12 +2237,15 @@ function renderMultiPartAiList() {
     const vcTag = vcCount > 0 ? `<span class="mp-vc-tag" title="Có ${vcCount} lớp che hình (visual_censor)">🛡️ ${vcCount}</span>` : '';
     const vrCount = (meta.visualRemix || []).filter((v) => v && v.enabled !== false).length;
     const vrTag = vrCount > 0 ? `<span class="mp-vc-tag" title="Có ${vrCount} lớp visual_remix (hflip/pan/micro_zoom)">🪞 ${vrCount}</span>` : '';
+    const thCount = (meta.titleHighlights || []).length;
+    const thTag = thCount > 0 ? `<span class="mp-vc-tag" style="color:#fde68a" title="Có ${thCount} từ khóa Highlight trên Tiêu đề">✨ ${thCount}</span>` : '';
+    const customTag = row.partEdits ? `<span class="mp-vc-tag" style="color:#fcd34d;border-color:rgba(245,158,11,0.5)" title="Part này đang có bố cục/chỉnh sửa riêng">🎨 Riêng</span>` : '';
     const card = document.createElement('div');
     card.className = `mp-card${row.id === activePreviewPartId ? ' active-preview' : ''}`;
     card.dataset.rowId = row.id;
     card.innerHTML = `
       <div class="mp-card-top">
-        <div><span class="mp-badge">PART ${meta.partNum}${starTag}</span>${segTag}${trTag}${vrTag}${vcTag}${durLabel ? `<span class="mp-dur-tag">⏱ ${durLabel}</span>` : ''}</div>
+        <div><span class="mp-badge">PART ${meta.partNum}${starTag}</span>${segTag}${trTag}${vrTag}${vcTag}${thTag}${customTag}${durLabel ? `<span class="mp-dur-tag">⏱ ${durLabel}</span>` : ''}</div>
         <div>
           <button type="button" class="bgm-icon-btn mp-preview-one" title="Xem trước & sửa trực tiếp Part ${meta.partNum} ở khung Preview trên">👁</button>
           <button type="button" class="bgm-icon-btn mp-run-one" title="Cắt riêng Part ${meta.partNum}">▶</button>
@@ -2042,6 +2364,8 @@ function renderMultiPartAiList() {
         censor: Array.isArray(spec.censor) ? spec.censor : [],
         visualCensor: Array.isArray(spec.visualCensor) ? spec.visualCensor : [],
         visualRemix: Array.isArray(spec.visualRemix) ? spec.visualRemix : [],
+        titleHighlights: Array.isArray(spec.titleHighlights) ? spec.titleHighlights : [],
+        subtitleHighlights: Array.isArray(spec.subtitleHighlights) ? spec.subtitleHighlights : [],
         defaultTransition: spec.defaultTransition || null
       }));
       multiPartRows.splice(idx, multiPartRows.length - idx, ...newRows);
@@ -2120,6 +2444,16 @@ function bindMultiPartAiCutter() {
   });
 
   // Top Part Preview Bar live editing controls
+  $('btnTogglePartEditSync')?.addEventListener('click', () => {
+    setPartEditSyncMode(!partEditSyncMode);
+  });
+  $('mpPartEditSyncToggle')?.addEventListener('change', (e) => {
+    setPartEditSyncMode(Boolean(e.target.checked));
+  });
+  $('btnSyncThisPartToAll')?.addEventListener('click', applyCurrentPartEditsToAllParts);
+  $('btnMpSyncCurrentToAll')?.addEventListener('click', applyCurrentPartEditsToAllParts);
+  updatePartEditSyncUi();
+
   $('btnPpPlayPart')?.addEventListener('click', () => {
     if (!activePreviewPartId) return;
     if (store.isPlaying) {
@@ -4312,6 +4646,9 @@ $('btnStartExport').addEventListener('click', async () => {
     ? ''
     : await saveManualExportOutputDir(false);
 
+  // Always capture latest edits of active Part before batch export so Per-Part edits are never lost!
+  saveActivePartEditsIfNeeded(activePreviewPartId);
+
   // Build list of export tasks based on chosen Part/Clip/Range scope + each Part's custom speed!
   const tasks = [];
   if (scope === 'multiparts') {
@@ -4337,6 +4674,9 @@ $('btnStartExport').addEventListener('click', async () => {
         censor: srcMeta?.censor || [],
         visualCensor: srcMeta?.visualCensor || [],
         visualRemix: srcMeta?.visualRemix || [],
+        titleHighlights: srcMeta?.titleHighlights || [],
+        subtitleHighlights: srcMeta?.subtitleHighlights || [],
+        partEdits: getEffectiveEditsForPartRow(srcRow),
         defaultTransition: srcMeta?.defaultTransition || null,
         exportSource,
         speed: Math.max(0.25, Math.min(4, cardSpd)),
@@ -4433,6 +4773,7 @@ $('btnStartExport').addEventListener('click', async () => {
       let savedTextClips = null;
       let savedBeepRanges = null;
       let savedOverlayClips = null;
+      let savedGlobalFitMode = null;
       let runStart = tk.start;
       let runEnd = tk.end;
       const bgVideoOffsetSec = tk.exportSource === 'source_slice' ? bgVideoAccumulatedSec : 0;
@@ -4450,6 +4791,7 @@ $('btnStartExport').addEventListener('click', async () => {
         savedTextClips = store.project.textClips;
         savedBeepRanges = store.project.beepRanges;
         savedOverlayClips = structuredClone(store.project.overlayClips || []);
+        savedGlobalFitMode = store.project.globalFitMode;
         store.project.videoClips = sliced.videoClips;
         store.project.textClips = sliced.textClips.sort((a, b) => a.start - b.start);
         store.project.beepRanges = sliced.beepRanges || [];
@@ -4461,6 +4803,47 @@ $('btnStartExport').addEventListener('click', async () => {
         store.syncOverlayDurations();
         runStart = 0;
         runEnd = sliced.outDuration;
+      } else if (tk.partEdits) {
+        savedVideoClips = structuredClone(store.project.videoClips);
+        savedTextClips = structuredClone(store.project.textClips);
+        savedGlobalFitMode = store.project.globalFitMode;
+      }
+
+      // Apply per-Part video framing & subtitle appearance overrides cleanly for this Part
+      if (tk.partEdits) {
+        const va = tk.partEdits.videoAppearance;
+        if (va) {
+          if (va.globalFitMode) store.project.globalFitMode = va.globalFitMode;
+          for (const c of (store.project.videoClips || [])) {
+            if (!c) continue;
+            if (va.fitMode !== undefined) c.fitMode = va.fitMode;
+            if (va.scale !== undefined) c.scale = va.scale;
+            if (va.scaleX !== undefined) c.scaleX = va.scaleX;
+            if (va.scaleY !== undefined) c.scaleY = va.scaleY;
+            if (va.x !== undefined) c.x = va.x;
+            if (va.y !== undefined) c.y = va.y;
+            if (va.rotation !== undefined) c.rotation = va.rotation;
+            if (va.flipH !== undefined) c.flipH = va.flipH;
+            if (va.flipV !== undefined) c.flipV = va.flipV;
+            if (va.filter !== undefined) c.filter = va.filter;
+            if (va.brightness !== undefined) c.brightness = va.brightness;
+            if (va.contrast !== undefined) c.contrast = va.contrast;
+            if (va.saturation !== undefined) c.saturation = va.saturation;
+          }
+        }
+        const sa = tk.partEdits.subAppearance;
+        if (sa) {
+          for (const s of (store.project.textClips || [])) {
+            if (!s || !s.isSubtitle) continue;
+            s.posX = sa.posX ?? null;
+            s.posY = sa.posY ?? null;
+            s.position = sa.position || 'bottom';
+            s.fontScale = sa.fontScale ?? 1;
+            s.style = sa.style || 'viral_red';
+            s.color = sa.color || '#ffffff';
+            s.animation = sa.animation || 'pop';
+          }
+        }
       }
 
       try {
@@ -4480,6 +4863,9 @@ $('btnStartExport').addEventListener('click', async () => {
           overridePartText: tk.overridePartText,
           overrideTitleTop: tk.overrideTitleTop || '',
           overrideTitleBottom: tk.overrideTitleBottom || '',
+          overrideTitleHighlights: Array.isArray(tk.titleHighlights) ? tk.titleHighlights : null,
+          overrideSubtitleHighlights: Array.isArray(tk.subtitleHighlights) ? tk.subtitleHighlights : null,
+          overrideTemplate: tk.partEdits?.template || null,
           onProgress: (pct, elapsed, total, statusText) => {
             const overallPct = (i + pct) / tasks.length;
             const p = Math.round(overallPct * 100);
@@ -4492,8 +4878,9 @@ $('btnStartExport').addEventListener('click', async () => {
         if (savedVideoClips !== null) {
           store.project.videoClips = savedVideoClips;
           store.project.textClips = savedTextClips;
-          store.project.beepRanges = savedBeepRanges;
+          if (savedBeepRanges !== null) store.project.beepRanges = savedBeepRanges;
           if (savedOverlayClips !== null) store.project.overlayClips = savedOverlayClips;
+          if (savedGlobalFitMode !== null) store.project.globalFitMode = savedGlobalFitMode;
         }
       }
 
@@ -4598,6 +4985,274 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// ---------------- PER-WORD TITLE HIGHLIGHT STUDIO (COLOR + SCALE) ----------------
+const wordHiSelected = new Set(); // keys: "top:0", "bottom:2", ...
+let wordHiBound = false;
+
+function tokenizeTitleHighlightWords(rawText) {
+  const tpl = store.project.template || {};
+  // Always inspect saved word highlights (even while master toggle is temporarily OFF) so toggling OFF never hides/loses saved chips
+  const inspectSettings = { ...(tpl.titleHighlightSettings || {}), enabled: true };
+  const segs = engine.parseHighlightedSegments(rawText || '', tpl.titleHighlights || [], inspectSettings);
+  const tokens = [];
+  for (const seg of segs) {
+    const words = String(seg.text || '').split(/\s+/).filter(Boolean);
+    for (const w of words) {
+      tokens.push({
+        word: w,
+        color: seg.color || (seg.hi ? (tpl.titleHighlightSettings?.default_color || tpl.highlightColor || '#FFE600') : null),
+        scale: Number.isFinite(Number(seg.scale)) ? Number(seg.scale) : 1
+      });
+    }
+  }
+  return tokens;
+}
+
+function serializeTitleHighlightWords(tokens) {
+  return tokens.map((tk) => {
+    const hasColor = Boolean(tk.color);
+    const sc = Math.max(0.7, Math.min(2.0, Number(tk.scale) || 1));
+    const hasScale = Math.abs(sc - 1) > 0.01;
+    if (!hasColor && !hasScale) return tk.word;
+    const cPart = hasColor ? tk.color : '';
+    const sPart = hasScale ? `@${sc.toFixed(2).replace(/\.?0+$/, '')}` : '';
+    return `[${cPart}${sPart}:${tk.word}]`;
+  }).join(' ');
+}
+
+function syncActiveMultiPartRowTitle(field, value) {
+  // Keep currently previewed Part row in sync so batch export uses the newly highlighted title!
+  const activeClipMeta = store.project.videoClips?.[0]?.partMeta;
+  if (activeClipMeta && typeof activeClipMeta === 'object') {
+    activeClipMeta[field] = value;
+  }
+  const activePartNum = Number(activeClipMeta?.partNumber || String(store.project.template?.partText || '').match(/\d+/)?.[0] || 0);
+  if (activePartNum > 0 && Array.isArray(multiPartRows)) {
+    const row = multiPartRows.find((r) => Number(r.partNumber) === activePartNum) || multiPartRows[activePartNum - 1];
+    if (row) {
+      if (field === 'titleTop') row.titleTop = value;
+      if (field === 'titleBottom') row.titleBottom = value;
+    }
+  }
+}
+
+function renderWordHighlightStudio() {
+  const topBox = $('wordHiTopChips');
+  const botBox = $('wordHiBottomChips');
+  if (!topBox || !botBox) return;
+  const tpl = store.project.template || {};
+  const isHiEnabled = tpl.titleHighlightSettings?.enabled !== false;
+  if ($('tplWordHiEnabled')) $('tplWordHiEnabled').checked = isHiEnabled;
+  const pill = $('wordHiStatePill');
+  if (pill) {
+    pill.textContent = isHiEnabled ? 'BẬT' : 'TẮT';
+    pill.classList.toggle('on', isHiEnabled);
+    pill.classList.toggle('off', !isHiEnabled);
+  }
+  $('wordHiBody')?.classList.toggle('is-disabled', !isHiEnabled);
+  const topTokens = tokenizeTitleHighlightWords(tpl.titleTop || '');
+  const botTokens = tokenizeTitleHighlightWords(tpl.titleBottom || '');
+
+  // Prune out-of-range selections
+  for (const key of [...wordHiSelected]) {
+    const [row, idxStr] = key.split(':');
+    const idx = Number(idxStr);
+    const arr = row === 'top' ? topTokens : botTokens;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= arr.length) wordHiSelected.delete(key);
+  }
+
+  const renderRow = (boxEl, rowKey, tokens) => {
+    if (tokens.length === 0) {
+      boxEl.innerHTML = '<span style="font-size:10.5px;color:#64748b">(Trống — nhập chữ vào ô Title ở trên)</span>';
+      return;
+    }
+    boxEl.innerHTML = tokens.map((tk, idx) => {
+      const key = `${rowKey}:${idx}`;
+      const isSel = wordHiSelected.has(key);
+      const hasColor = Boolean(tk.color);
+      const hasScale = Math.abs((tk.scale || 1) - 1) > 0.01;
+      const cls = `word-hi-chip${isSel ? ' selected' : ''}${(hasColor || hasScale) ? ' styled' : ''}`;
+      const dot = hasColor ? `<span class="word-hi-chip-dot" style="background:${escapeHtml(tk.color)}"></span>` : '';
+      const scTag = hasScale ? `<span class="word-hi-chip-sc">${Math.round(tk.scale * 100)}%</span>` : '';
+      const txtStyle = hasColor ? ` style="color:${escapeHtml(tk.color)}"` : '';
+      return `<button type="button" class="${cls}" data-whkey="${key}">${dot}<span${txtStyle}>${escapeHtml(tk.word)}</span>${scTag}</button>`;
+    }).join('');
+  };
+
+  renderRow(topBox, 'top', topTokens);
+  renderRow(botBox, 'bottom', botTokens);
+
+  const lbl = $('wordHiSelectedLabel');
+  const picker = $('wordHiColorPicker');
+  const range = $('wordHiScaleRange');
+  const valSc = $('valWordHiScale');
+  if (!isHiEnabled) {
+    if (lbl) lbl.textContent = 'Đang TẮT highlight từng chữ (bật lại ở trên để hiện màu & phóng to)';
+    if (range) range.value = '1';
+    if (valSc) valSc.textContent = '100%';
+  } else if (wordHiSelected.size === 0) {
+    if (lbl) lbl.textContent = 'Bấm chọn 1 hoặc nhiều từ ở trên để tô màu / phóng to';
+    if (range) range.value = '1';
+    if (valSc) valSc.textContent = '100%';
+  } else {
+    const firstKey = [...wordHiSelected][0];
+    const [r, i] = firstKey.split(':');
+    const firstTok = (r === 'top' ? topTokens : botTokens)[Number(i)];
+    if (lbl) lbl.textContent = `Đang chọn ${wordHiSelected.size} từ${firstTok ? ` ("${firstTok.word}"${wordHiSelected.size > 1 ? '…' : ''})` : ''}`;
+    if (picker && firstTok?.color) picker.value = firstTok.color;
+    const sc = firstTok?.scale || 1;
+    if (range) range.value = String(sc);
+    if (valSc) valSc.textContent = `${Math.round(sc * 100)}%`;
+  }
+}
+
+function applyMutationToSelectedTitleWords(mutator) {
+  if (wordHiSelected.size === 0) {
+    showToast('Hãy bấm chọn ít nhất 1 từ trong Dòng trên hoặc Dòng dưới trước!', 'error');
+    return;
+  }
+  const tpl = store.project.template;
+  if (!tpl) return;
+  const topTokens = tokenizeTitleHighlightWords(tpl.titleTop || '');
+  const botTokens = tokenizeTitleHighlightWords(tpl.titleBottom || '');
+  let topDirty = false;
+  let botDirty = false;
+
+  for (const key of wordHiSelected) {
+    const [row, idxStr] = key.split(':');
+    const idx = Number(idxStr);
+    if (row === 'top' && topTokens[idx]) {
+      mutator(topTokens[idx]);
+      topDirty = true;
+    } else if (row === 'bottom' && botTokens[idx]) {
+      mutator(botTokens[idx]);
+      botDirty = true;
+    }
+  }
+
+  store.pushUndo();
+  if (topDirty) {
+    const nextTop = serializeTitleHighlightWords(topTokens);
+    tpl.titleTop = nextTop;
+    if ($('tplTitleTop')) $('tplTitleTop').value = nextTop;
+    syncActiveMultiPartRowTitle('titleTop', nextTop);
+  }
+  if (botDirty) {
+    const nextBot = serializeTitleHighlightWords(botTokens);
+    tpl.titleBottom = nextBot;
+    if ($('tplTitleBottom')) $('tplTitleBottom').value = nextBot;
+    syncActiveMultiPartRowTitle('titleBottom', nextBot);
+  }
+  store.emit('template');
+  engine.renderCurrentFrame();
+  renderWordHighlightStudio();
+  schedulePersistActiveForm();
+}
+
+function bindWordHighlightStudio() {
+  if (wordHiBound) return;
+  wordHiBound = true;
+
+  const onChipClick = (e) => {
+    const btn = e.target.closest('[data-whkey]');
+    if (!btn) return;
+    const key = btn.dataset.whkey;
+    if (wordHiSelected.has(key)) wordHiSelected.delete(key);
+    else wordHiSelected.add(key);
+    renderWordHighlightStudio();
+  };
+  $('wordHiTopChips')?.addEventListener('click', onChipClick);
+  $('wordHiBottomChips')?.addEventListener('click', onChipClick);
+
+  $('wordHiColorSwatches')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-wcolor]');
+    if (!btn) return;
+    const col = btn.dataset.wcolor;
+    if ($('wordHiColorPicker')) $('wordHiColorPicker').value = col;
+    applyMutationToSelectedTitleWords((tk) => { tk.color = col; });
+  });
+
+  $('wordHiColorPicker')?.addEventListener('input', (e) => {
+    const col = e.target.value;
+    applyMutationToSelectedTitleWords((tk) => { tk.color = col; });
+  });
+
+  $('wordHiScaleRange')?.addEventListener('input', (e) => {
+    const sc = Math.max(0.7, Math.min(2.0, Number(e.target.value) || 1));
+    if ($('valWordHiScale')) $('valWordHiScale').textContent = `${Math.round(sc * 100)}%`;
+    applyMutationToSelectedTitleWords((tk) => { tk.scale = sc; });
+  });
+
+  document.querySelectorAll('.word-hi-scale-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sc = Math.max(0.7, Math.min(2.0, Number(btn.dataset.wscale) || 1));
+      applyMutationToSelectedTitleWords((tk) => { tk.scale = sc; });
+    });
+  });
+
+  $('btnResetSelectedWordHi')?.addEventListener('click', () => {
+    applyMutationToSelectedTitleWords((tk) => {
+      tk.color = null;
+      tk.scale = 1;
+    });
+  });
+
+  $('btnClearAllWordHi')?.addEventListener('click', () => {
+    const tpl = store.project.template;
+    if (!tpl) return;
+    store.pushUndo();
+    const cleanTop = engine.stripHighlightMarkup(tpl.titleTop || '');
+    const cleanBot = engine.stripHighlightMarkup(tpl.titleBottom || '');
+    tpl.titleTop = cleanTop;
+    tpl.titleBottom = cleanBot;
+    tpl.titleHighlights = [];
+    if ($('tplTitleTop')) $('tplTitleTop').value = cleanTop;
+    if ($('tplTitleBottom')) $('tplTitleBottom').value = cleanBot;
+    syncActiveMultiPartRowTitle('titleTop', cleanTop);
+    syncActiveMultiPartRowTitle('titleBottom', cleanBot);
+    wordHiSelected.clear();
+    store.emit('template');
+    engine.renderCurrentFrame();
+    renderWordHighlightStudio();
+    schedulePersistActiveForm();
+    showToast('Đã xóa toàn bộ highlight màu & phóng to từng chữ!', 'success');
+  });
+
+  $('tplWordHiEnabled')?.addEventListener('change', (e) => {
+    const tpl = store.project.template;
+    if (!tpl) return;
+    store.pushUndo();
+    const enabled = Boolean(e.target.checked);
+    tpl.titleHighlightSettings = {
+      enabled,
+      default_scale: tpl.titleHighlightSettings?.default_scale ?? 1.22,
+      default_color: tpl.titleHighlightSettings?.default_color ?? '#FFE600',
+      stroke_width: tpl.titleHighlightSettings?.stroke_width ?? 3,
+      stroke_color: tpl.titleHighlightSettings?.stroke_color ?? '#000000'
+    };
+    store.emit('template');
+    engine.renderCurrentFrame();
+    renderWordHighlightStudio();
+    schedulePersistActiveForm();
+    if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+      saveActivePartEditsIfNeeded(activePreviewPartId);
+    }
+    showToast(enabled ? '✨ Đã BẬT Highlight từng chữ!' : 'Đã TẮT Highlight từng chữ (vẫn giữ danh sách từ để bật lại sau)', 'success');
+  });
+
+  $('tplSubHighlightSync')?.addEventListener('change', (e) => {
+    const tpl = store.project.template;
+    if (!tpl) return;
+    tpl.subtitleHighlightSync = Boolean(e.target.checked);
+    store.emit('template');
+    engine.renderCurrentFrame();
+    schedulePersistActiveForm();
+    if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+      saveActivePartEditsIfNeeded(activePreviewPartId);
+    }
+  });
+}
+
 // ---------------- FORM 4:3 VIRAL TEMPLATE CONTROLS ----------------
 function renderTemplateControls() {
   const tpl = store.project.template;
@@ -4619,6 +5274,8 @@ function renderTemplateControls() {
   });
   if ($('tplTitleTop') && document.activeElement !== $('tplTitleTop')) $('tplTitleTop').value = tpl.titleTop || '';
   if ($('tplTitleBottom') && document.activeElement !== $('tplTitleBottom')) $('tplTitleBottom').value = tpl.titleBottom || '';
+  if ($('tplSubHighlightSync')) $('tplSubHighlightSync').checked = tpl.subtitleHighlightSync !== false;
+  renderWordHighlightStudio();
   if ($('tplTitleTopColor')) $('tplTitleTopColor').value = tpl.titleTopColor || '#ffffff';
   if ($('tplPartText') && document.activeElement !== $('tplPartText')) $('tplPartText').value = tpl.partText || '';
   if ($('tplWatermark') && document.activeElement !== $('tplWatermark')) $('tplWatermark').value = tpl.watermark || '';
@@ -4855,6 +5512,9 @@ function bindTemplateControls() {
     engine.renderCurrentFrame();
     renderTemplateControls();
     schedulePersistActiveForm();
+    if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+      saveActivePartEditsIfNeeded(activePreviewPartId);
+    }
   };
 
   // Render visual CapCut-style Title preset tiles (matching Image 2!)
@@ -4868,7 +5528,14 @@ function bindTemplateControls() {
   const applyTitleStyleChoice = (val) => {
     updateTpl((t) => {
       t.titleStyle = val;
-      if (val === 'black_box_white') {
+      if (val === 'tiktok_classic_white') {
+        t.titleFont = 'Inter';
+        t.titleTopColor = '#000000';
+        t.accentColor = '#000000';
+        t.titleBoxColor = '#ffffff';
+        if ($('tplTitleFont')) $('tplTitleFont').value = 'Inter';
+        document.fonts?.load('600 48px "Inter"').then(() => engine.renderCurrentFrame()).catch(() => {});
+      } else if (val === 'black_box_white') {
         t.titleTopColor = '#ffffff';
         t.accentColor = '#ffffff';
         t.titleBoxColor = '#000000';
@@ -4950,8 +5617,27 @@ function bindTemplateControls() {
     t.partStyle = e.target.value;
     t.showPartUnderline = e.target.value === 'underline';
   }, true));
-  $('tplTitleTop').addEventListener('input', (e) => updateTpl((t) => { t.titleTop = e.target.value; }));
-  $('tplTitleBottom').addEventListener('input', (e) => updateTpl((t) => { t.titleBottom = e.target.value; }));
+  $('tplTitleTop').addEventListener('input', (e) => {
+    const val = e.target.value;
+    updateTpl((t) => { t.titleTop = val; });
+    const row = activePreviewPartId ? multiPartRows.find((r) => r.id === activePreviewPartId) : null;
+    if (row) {
+      row.titleTop = val;
+      if ($('ppTitleTopInput') && document.activeElement !== $('ppTitleTopInput')) $('ppTitleTopInput').value = val;
+    }
+    renderWordHighlightStudio();
+  });
+  $('tplTitleBottom').addEventListener('input', (e) => {
+    const val = e.target.value;
+    updateTpl((t) => { t.titleBottom = val; });
+    const row = activePreviewPartId ? multiPartRows.find((r) => r.id === activePreviewPartId) : null;
+    if (row) {
+      row.titleBottom = val;
+      if ($('ppTitleBottomInput') && document.activeElement !== $('ppTitleBottomInput')) $('ppTitleBottomInput').value = val;
+    }
+    renderWordHighlightStudio();
+  });
+  bindWordHighlightStudio();
   for (const key of ['Top', 'Bottom']) {
     for (const axis of ['X', 'Y']) {
       const el = $(`tplTitle${key}${axis}`);
@@ -6998,6 +7684,9 @@ function bindPreviewTextDrag() {
       renderTemplateControls();
       schedulePersistActiveForm();
       engine.renderCurrentFrame();
+      if (!partEditSyncMode && !isApplyingPartEdits && activePreviewPartId) {
+        saveActivePartEditsIfNeeded(activePreviewPartId);
+      }
       return;
     }
     engine.renderCurrentFrame();

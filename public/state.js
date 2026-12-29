@@ -696,6 +696,16 @@ export function createDefaultTemplate() {
     watermark: '@FonggMONKEY',
     accentColor: '#f02229',
     highlightColor: '#f02229',
+    titleHighlightSettings: {
+      enabled: true,
+      default_scale: 1.22,
+      default_color: '#FFE600',
+      stroke_width: 3,
+      stroke_color: '#000000'
+    },
+    titleHighlights: [],
+    subtitleHighlights: [],
+    subtitleHighlightSync: true,
     bgColor: '#09090b',
     bgImageDataUrl: '',
     customBox: null, // { x, y, w, h, radius } normalized 0..1 when cloning custom graphic frames
@@ -722,6 +732,7 @@ export function createDefaultTemplate() {
 }
 
 export const TITLE_STYLE_PRESETS = [
+  { id: 'tiktok_classic_white', name: '💬 TikTok Classic', sample: 'Why is he', cls: 'cc-pv-tiktok-classic', desc: 'Chuẩn TikTok Classic: chữ Inter đen thanh nét, nền trắng bo góc ôm sát từng dòng, giữ nguyên hoa/thường & emoji' },
   { id: 'viral_red_outline', name: 'Đỏ viền trắng', sample: 'VIRAL', cls: 'cc-pv-viral-red', desc: 'Đỏ viền trắng (4:3)' },
   { id: 'black_box_white', name: '⬛ Hộp đen chữ trắng', sample: 'TITLE', cls: 'cc-pv-black-box', desc: 'Khung hộp đen bo góc chữ trắng đậm (Mẫu TikTok Card)' },
   { id: 'white_box_black', name: '⬜ Hộp trắng chữ đen', sample: 'TITLE', cls: 'cc-pv-white-box', desc: 'Khung hộp trắng bo góc chữ đen đậm' },
@@ -747,6 +758,7 @@ export const TITLE_STYLE_PRESETS = [
 ];
 
 export const SUBTITLE_STYLE_PRESETS = [
+  { id: 'tiktok_classic_white', name: '💬 TikTok Classic', sample: 'Why is he', cls: 'cc-pv-tiktok-classic', desc: 'Chuẩn TikTok Classic: chữ Inter đen thanh nét, nền trắng bo góc ôm sát từng dòng' },
   { id: 'cc_setting_cap', name: '⭐ Form A • Setting (Hoa đầu)', sample: 'Setting', cls: 'cc-pv-setting-cap', desc: 'Vàng đậm viền đen • Chữ đầu viết in hoa • Bỏ sạch dấu , . @ ! ?' },
   { id: 'cc_setting_upper', name: '⭐ Form B • SETTING (Hoa hết)', sample: 'SETTING', cls: 'cc-pv-setting-upper', desc: 'Vàng đậm viền đen • VIẾT IN HOA HẾT • Bỏ sạch dấu , . @ ! ?' },
   { id: 'viral_red', name: '🔥 Viral Trắng Đỏ', sample: 'VIRAL <em>RED</em>', cls: 'cc-pv-viral-red', desc: 'Chữ trắng viền đen, từ đang nói đỏ' },
@@ -776,6 +788,7 @@ export const SUBTITLE_STYLE_PRESETS = [
 ];
 
 export const TITLE_FONTS = [
+  { id: 'Inter', label: 'Inter • TikTok Classic (Thanh nét • Nền trắng chữ đen)', css: '"Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
   { id: 'Anton', label: 'Anton (Cao hẹp • Mẫu Boruto/STEALING)', css: '"Anton", Impact, "Arial Black", sans-serif' },
   { id: 'Bebas Neue', label: 'Bebas Neue (Cao gọn siêu nét)', css: '"Bebas Neue", "Anton", Impact, sans-serif' },
   { id: 'Impact', label: 'Impact (Đậm cổ điển)', css: 'Impact, "Arial Black", "Segoe UI", sans-serif' },

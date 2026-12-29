@@ -396,6 +396,9 @@ export class VideoExporter {
     overridePartText = '',
     overrideTitleTop = '',
     overrideTitleBottom = '',
+    overrideTitleHighlights = null,
+    overrideSubtitleHighlights = null,
+    overrideTemplate = null,
     onProgress
   }) {
     store.syncBgmDurations();
@@ -423,10 +426,22 @@ export class VideoExporter {
     const height = (hd ? spec.hdHeight : spec.height) & ~1;
     const safeFps = clamp(Number(fps) || 30, 15, 60);
 
-    // Temporarily override PART X / bottom title while exporting a specific Part, always restoring cleanly in finally
+    // Temporarily override per-Part template/title settings while exporting a specific Part, always restoring cleanly in finally
+    const prevTemplateSnapshot = overrideTemplate && store.project.template
+      ? structuredClone(store.project.template)
+      : null;
     const prevPartText = store.project.template?.partText;
     const prevTitleTop = store.project.template?.titleTop;
     const prevTitleBottom = store.project.template?.titleBottom;
+    const prevTitleHighlights = store.project.template?.titleHighlights;
+    const prevSubtitleHighlights = store.project.template?.subtitleHighlights;
+    if (overrideTemplate && store.project.template) {
+      const skipKeys = new Set(['partText', 'titleTop', 'titleBottom', 'titleHighlights', 'subtitleHighlights']);
+      for (const [k, v] of Object.entries(overrideTemplate)) {
+        if (skipKeys.has(k)) continue;
+        store.project.template[k] = structuredClone(v);
+      }
+    }
     if (overridePartText && store.project.template) {
       store.project.template.partText = overridePartText;
     }
@@ -435,6 +450,12 @@ export class VideoExporter {
     }
     if (overrideTitleBottom && store.project.template) {
       store.project.template.titleBottom = overrideTitleBottom;
+    }
+    if (Array.isArray(overrideTitleHighlights) && store.project.template) {
+      store.project.template.titleHighlights = overrideTitleHighlights;
+    }
+    if (Array.isArray(overrideSubtitleHighlights) && store.project.template) {
+      store.project.template.subtitleHighlights = overrideSubtitleHighlights;
     }
 
     try {
@@ -475,6 +496,12 @@ export class VideoExporter {
       }
       return await this.exportMediaRecorderFallback({ width, height, hd, fps: safeFps, totalDuration, partLabel, outputDir, onProgress });
     } finally {
+      if (prevTemplateSnapshot && store.project.template) {
+        for (const k of Object.keys(store.project.template)) {
+          if (!(k in prevTemplateSnapshot)) delete store.project.template[k];
+        }
+        Object.assign(store.project.template, prevTemplateSnapshot);
+      }
       if (overridePartText && store.project.template) {
         store.project.template.partText = prevPartText;
       }
@@ -483,6 +510,12 @@ export class VideoExporter {
       }
       if (overrideTitleBottom && store.project.template) {
         store.project.template.titleBottom = prevTitleBottom;
+      }
+      if (Array.isArray(overrideTitleHighlights) && store.project.template) {
+        store.project.template.titleHighlights = prevTitleHighlights;
+      }
+      if (Array.isArray(overrideSubtitleHighlights) && store.project.template) {
+        store.project.template.subtitleHighlights = prevSubtitleHighlights;
       }
       this.activeServerJobId = null;
       this.activeUploadXhr = null;

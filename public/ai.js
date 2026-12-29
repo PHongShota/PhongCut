@@ -472,6 +472,52 @@ export function normalizeVisualRemixItem(raw, idx = 0) {
   return { ...base, from: Number(Math.max(to + 0.01, from).toFixed(3)), to: Number(to.toFixed(3)) };
 }
 
+export function normalizeTitleHighlightSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const hexOk = (v, fb) => (/^#[0-9a-fA-F]{3,8}$/.test(String(v || '').trim()) ? String(v).trim() : fb);
+  return {
+    enabled: src.enabled !== false,
+    default_scale: Number.isFinite(Number(src.default_scale ?? src.defaultScale))
+      ? clamp(Number(src.default_scale ?? src.defaultScale), 0.7, 2.0)
+      : 1.22,
+    default_color: hexOk(src.default_color ?? src.defaultColor, '#FFE600'),
+    stroke_width: Number.isFinite(Number(src.stroke_width ?? src.strokeWidth))
+      ? clamp(Number(src.stroke_width ?? src.strokeWidth), 0, 12)
+      : 3,
+    stroke_color: hexOk(src.stroke_color ?? src.strokeColor, '#000000')
+  };
+}
+
+export function normalizeKeywordHighlightList(list, settings = null) {
+  if (!Array.isArray(list)) return [];
+  const cfg = normalizeTitleHighlightSettings(settings);
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    if (!raw) continue;
+    let text = '';
+    let color = cfg.default_color;
+    let scale = cfg.default_scale;
+    if (typeof raw === 'string') {
+      text = raw.trim();
+    } else if (typeof raw === 'object') {
+      text = String(raw.text ?? raw.word ?? raw.keyword ?? '').trim();
+      if (/^#[0-9a-fA-F]{3,8}$/.test(String(raw.color || '').trim())) {
+        color = String(raw.color).trim();
+      }
+      if (Number.isFinite(Number(raw.scale))) {
+        scale = clamp(Number(raw.scale), 0.7, 2.0);
+      }
+    }
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ text, color, scale: Number(scale.toFixed(2)) });
+  }
+  return out;
+}
+
 export function normalizeVisualRemixList(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
@@ -632,6 +678,18 @@ export function parseJsonPartsPlan(rawText) {
     : null;
 
   const items = [];
+  const rsObjEarly = !Array.isArray(parsed) && parsed.render_settings && typeof parsed.render_settings === 'object'
+    ? parsed.render_settings
+    : null;
+  const rawThSettings = rsObjEarly?.title_highlight_settings ?? rsObjEarly?.titleHighlightSettings ?? (!Array.isArray(parsed) ? (parsed.title_highlight_settings ?? parsed.titleHighlightSettings) : null);
+  const titleHighlightSettings = normalizeTitleHighlightSettings(rawThSettings);
+  const globalTitleHighlights = !Array.isArray(parsed) && Array.isArray(parsed?.title_highlights ?? parsed?.titleHighlights)
+    ? (parsed.title_highlights ?? parsed.titleHighlights)
+    : [];
+  const globalSubHighlights = !Array.isArray(parsed) && Array.isArray(parsed?.subtitle_highlights ?? parsed?.subtitleHighlights)
+    ? (parsed.subtitle_highlights ?? parsed.subtitleHighlights)
+    : [];
+
   for (let idx = 0; idx < rawParts.length; idx++) {
     const p = rawParts[idx];
     if (!p || typeof p !== 'object') continue;
@@ -704,6 +762,20 @@ export function parseJsonPartsPlan(rawText) {
     const visualRemix = normalizeVisualRemixList([...globalRemixes, ...partRemixes]).filter((vr) =>
       segments.some((seg) => vr.end > seg.start + 0.02 && vr.start < seg.end - 0.02)
     );
+    const partTitleHis = Array.isArray(p.title_highlights)
+      ? p.title_highlights
+      : (Array.isArray(p.titleHighlights) ? p.titleHighlights : []);
+    const titleHighlights = normalizeKeywordHighlightList(
+      partTitleHis.length > 0 ? partTitleHis : globalTitleHighlights,
+      titleHighlightSettings
+    );
+    const partSubHis = Array.isArray(p.subtitle_highlights)
+      ? p.subtitle_highlights
+      : (Array.isArray(p.subtitleHighlights) ? p.subtitleHighlights : []);
+    const subtitleHighlights = normalizeKeywordHighlightList(
+      partSubHis.length > 0 ? partSubHis : globalSubHighlights,
+      titleHighlightSettings
+    );
     const totalRawDur = segments.reduce((sum, seg) => sum + (seg.end - seg.start), 0);
     const segSummary = segments.map((seg) => `${seg.startText} -> ${seg.endText}`).join(' + ');
     const titleSummary = titleTop && titleBottom
@@ -725,6 +797,8 @@ export function parseJsonPartsPlan(rawText) {
         titleTop,
         titleBottom,
         hasTopTitle: Boolean(titleTop),
+        titleHighlights,
+        subtitleHighlights,
         censor,
         visualCensor,
         visualRemix,
@@ -760,7 +834,8 @@ export function parseJsonPartsPlan(rawText) {
         sourceTitle: String(parsed.source_title || parsed.sourceTitle || '').trim(),
         targetChannel: String(parsed.target_channel || parsed.targetChannel || '').trim(),
         renderSettings: rsObj,
-        antiUnoriginal
+        antiUnoriginal,
+        titleHighlightSettings
       };
 
   // Build formatted Caption & Hashtag Note text for the Note (.txt) box

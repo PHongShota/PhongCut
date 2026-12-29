@@ -6,7 +6,7 @@
   <title>PromptCut Studio - AI Video Editor</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Montserrat:wght@900&family=Oswald:wght@700&family=Poppins:wght@900&family=Russo+One&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Inter:wght@600;700&family=Montserrat:wght@900&family=Oswald:wght@700&family=Poppins:wght@900&family=Russo+One&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body class="kf-ui-hidden">
@@ -335,6 +335,7 @@
               <div class="field-group">
                 <label>Phông chữ Title Top & Bottom</label>
                 <select id="tplTitleFont" class="dark-select">
+                  <option value="Inter">Inter • TikTok Classic (Thanh nét • Nền trắng chữ đen)</option>
                   <option value="Anton" selected>Anton (Cao hẹp • Mẫu Boruto / STEALING)</option>
                   <option value="Bebas Neue">Bebas Neue (Cao gọn siêu nét)</option>
                   <option value="Impact">Impact (Đậm cổ điển)</option>
@@ -349,6 +350,7 @@
               <div class="trim-inputs">
                 <label>Kiểu chữ Tiêu đề
                   <select id="tplTitleStyle" class="dark-select">
+                    <option value="tiktok_classic_white">💬 TikTok Classic (Nền trắng bo ôm từng dòng chữ đen)</option>
                     <option value="viral_red_outline">Đỏ viền trắng (4:3)</option>
                     <option value="black_box_white">⬛ Hộp đen chữ trắng bo góc (Viral Card)</option>
                     <option value="white_box_black">⬜ Hộp trắng chữ đen bo góc</option>
@@ -411,6 +413,60 @@
                 <div class="field-row" style="margin-top:6px"><label>Cỡ chữ Title dưới</label><span id="valTplTitleBottomScale">100%</span></div>
                 <input id="tplTitleBottomScale" type="range" min="0.4" max="2.2" step="0.05" value="1">
                 <div class="row-buttons" style="margin-top:4px"><button id="btnTitleBottomReset" class="btn-secondary" type="button">Title dưới về mặc định</button></div>
+              </div>
+
+              <div class="field-group word-hi-studio" id="wordHiStudioBox">
+                <div class="field-row">
+                  <label class="checkbox-row word-hi-master-toggle" title="Bật/Tắt nhanh toàn bộ highlight phóng to &amp; tô màu từng chữ (giữ nguyên danh sách từ đã chọn/JSON để bật lại bất cứ lúc nào)">
+                    <input id="tplWordHiEnabled" type="checkbox" checked>
+                    <span>✨ Highlight từng chữ</span>
+                    <span id="wordHiStatePill" class="word-hi-state-pill on">BẬT</span>
+                  </label>
+                  <button type="button" id="btnClearAllWordHi" class="btn-mini-ghost" title="Xóa toàn bộ màu &amp; phóng to từng chữ ở cả 2 dòng">Xóa hết</button>
+                </div>
+                <div id="wordHiBody" class="word-hi-body">
+                <span class="tpl-hint" style="margin-bottom:4px">Bấm chọn 1 hoặc nhiều từ bên dưới để tô màu &amp; phóng to riêng từng chữ (hiển thị ngay trên Preview &amp; bản xuất MP4):</span>
+                <div class="word-hi-section">
+                  <span class="word-hi-row-lbl">Dòng trên:</span>
+                  <div id="wordHiTopChips" class="word-hi-chips"></div>
+                </div>
+                <div class="word-hi-section">
+                  <span class="word-hi-row-lbl">Dòng dưới:</span>
+                  <div id="wordHiBottomChips" class="word-hi-chips"></div>
+                </div>
+                <div id="wordHiControls" class="word-hi-controls">
+                  <div class="field-row">
+                    <label id="wordHiSelectedLabel" style="color:#7dd3fc">Chọn từ ở trên để chỉnh</label>
+                    <input id="wordHiColorPicker" class="color-mini" type="color" value="#f02229" title="Chọn màu bất kỳ cho các từ đang chọn">
+                  </div>
+                  <div id="wordHiColorSwatches" class="color-swatches" style="margin-top:4px">
+                    <button type="button" class="swatch-btn" data-wcolor="#FFE600" style="background:#FFE600" title="Vàng tươi — Chủ đề chính / Nhân vật / Tựa game"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#FF3B30" style="background:#FF3B30" title="Đỏ rực — Cảnh báo / Bóc phốt / Sốc / Bị cấm"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#34C759" style="background:#34C759" title="Xanh lá neon — Tiền bạc / Con số khủng / Chiến thắng"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#00E5FF" style="background:#00E5FF" title="Xanh dương sáng — AI / Công nghệ / Siêu năng lực"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#ff6b00" style="background:#ff6b00" title="Cam Nổi"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#c084fc" style="background:#c084fc" title="Tím Neon"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#ec4899" style="background:#ec4899" title="Hồng Đậm"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#000000" style="background:#000000;border-color:#64748b" title="Đen"></button>
+                    <button type="button" class="swatch-btn" data-wcolor="#ffffff" style="background:#ffffff" title="Trắng"></button>
+                  </div>
+                  <div class="field-row" style="margin-top:6px">
+                    <label>Phóng to từ đang chọn</label>
+                    <span id="valWordHiScale">100%</span>
+                  </div>
+                  <input id="wordHiScaleRange" type="range" min="0.7" max="2.0" step="0.05" value="1">
+                  <div class="row-buttons" style="margin-top:5px;gap:4px">
+                    <button type="button" class="btn-secondary word-hi-scale-btn" data-wscale="1">100%</button>
+                    <button type="button" class="btn-secondary word-hi-scale-btn" data-wscale="1.2">120%</button>
+                    <button type="button" class="btn-secondary word-hi-scale-btn" data-wscale="1.4">140%</button>
+                    <button type="button" class="btn-secondary word-hi-scale-btn" data-wscale="1.6">160%</button>
+                    <button type="button" id="btnResetSelectedWordHi" class="btn-secondary" title="Bỏ màu & cỡ riêng của các từ đang chọn">Mặc định từ này</button>
+                  </div>
+                  <label class="checkbox-row" style="margin-top:6px;font-size:11px;color:#fde68a" title="Tự động dùng chung danh sách title_highlights (hoặc subtitle_highlights từ JSON) để tô màu & phóng to các từ khóa khớp ngay trên phụ đề Auto Captions">
+                    <input id="tplSubHighlightSync" type="checkbox" checked> ✨ Đồng bộ Highlight từ khóa lên Phụ đề chạy (Auto Captions)
+                  </label>
+                </div>
+                </div>
               </div>
 
               <div class="field-group">
@@ -572,6 +628,13 @@
                   <span id="mpCutSourceBadge" class="mp-source-badge" title="Hỗ trợ JSON &amp; text chuẩn mili giây (0.001s), không tự bịa mốc">🎯 JSON / Mili giây (0.001s)</span>
                 </div>
               </div>
+              <div class="mp-sync-bar" id="mpSyncModeBar">
+                <label class="checkbox-row mp-sync-toggle" title="Bật: chỉnh khung, Title, Sub, Video ở 1 Part sẽ tự đồng bộ sang tất cả các Part. Tắt: chỉnh riêng từng Part (mỗi Part giữ bố cục riêng khi xem &amp; xuất).">
+                  <input id="mpPartEditSyncToggle" type="checkbox" checked>
+                  <span id="mpPartEditSyncLabel">🔗 Đồng bộ tất cả Part</span>
+                </label>
+                <button type="button" id="btnMpSyncCurrentToAll" class="part-link-btn hidden" title="Lấy toàn bộ chỉnh sửa của Part đang xem áp sang tất cả các Part còn lại">📋 Áp sang hết</button>
+              </div>
               <div id="multiPartAiList" class="multipart-list"></div>
               <div class="row-buttons">
                 <button type="button" id="btnRunAllAiParts" class="btn-primary">⚡ Cắt tất cả Part &amp; Preview</button>
@@ -639,7 +702,7 @@
               </div>
               <button id="btnAutoSub" class="btn-primary"><span class="btn-ai-label">⚡ Tạo Sub Karaoke (faster-whisper)</span><span class="spinner hidden"></span></button>
               <div class="field-group"><label>Ngôn ngữ</label><select id="subLanguage" class="dark-select"><option value="en" selected>English (small.en)</option><option value="vi">Tiếng Việt (small)</option><option value="auto">Tự nhận diện</option></select></div>
-              <div class="field-group"><label>Kiểu phụ đề Viral &amp; CapCut (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="viral_red" selected>🔥 Viral Trắng Đỏ (4:3 Karaoke)</option><option value="vt_electric_cyan">⚡ THẾ GIỚI — Neon Xanh Dương Điện</option><option value="vt_crimson_pill">🔴 ĐÍCH THỰC — Đỏ Rực Khung Pill</option><option value="vt_hot_pink_mint">💖 TÌM KIẾM — Hồng Neon &amp; Bạc Hà</option><option value="vt_gold_luxury">👑 THIẾT BỊ — Vàng Kim Sang Trọng</option><option value="vt_magenta_velvet">💜 ĐIỀM VIÊN — Tím Hồng Neon Mượt</option><option value="vt_ice_crimson">🧊 SINH THÁI — Băng Xanh &amp; Đỏ Rực</option><option value="vt_emerald_nature">🌿 THIÊN NHIÊN — Xanh Lục Ánh Kim</option><option value="vt_lime_aqua">🚀 DỰ ÁN — Nghiêng Chanh Aqua</option><option value="capcut_karaoke">🎤 Karaoke Từng Từ</option><option value="capcut_yellow">💛 TikTok Vàng</option><option value="capcut_box">⬛ CapCut Box</option><option value="minimal">✨ Minimal Trắng</option><option value="neon">💡 Neon Cyan</option><option value="capcut_bold">🔠 Bold Viền Đen</option><option value="cc_red_glow">🔴 THE — Đỏ nghiêng viền trắng Glow</option><option value="cc_white_stroke">⚪ quick — Trắng đậm viền đen</option><option value="cc_cyan_hi">🔵 Cao hẹp Trắng + Nổi Xanh Cyan</option><option value="cc_yellow_hi">🟡 THE QUICK — Nổi Vàng + Trắng</option><option value="cc_green_hi">🟢 THE QUICK — Nổi Xanh lá + Trắng</option><option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option><option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option><option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option></select></div>
+              <div class="field-group"><label>Kiểu phụ đề Viral &amp; CapCut (ASS / Preview)</label><select id="subDefaultStyle" class="dark-select"><option value="tiktok_classic_white">💬 TikTok Classic — Nền trắng bo ôm chữ đen</option><option value="viral_red" selected>🔥 Viral Trắng Đỏ (4:3 Karaoke)</option><option value="vt_electric_cyan">⚡ THẾ GIỚI — Neon Xanh Dương Điện</option><option value="vt_crimson_pill">🔴 ĐÍCH THỰC — Đỏ Rực Khung Pill</option><option value="vt_hot_pink_mint">💖 TÌM KIẾM — Hồng Neon &amp; Bạc Hà</option><option value="vt_gold_luxury">👑 THIẾT BỊ — Vàng Kim Sang Trọng</option><option value="vt_magenta_velvet">💜 ĐIỀM VIÊN — Tím Hồng Neon Mượt</option><option value="vt_ice_crimson">🧊 SINH THÁI — Băng Xanh &amp; Đỏ Rực</option><option value="vt_emerald_nature">🌿 THIÊN NHIÊN — Xanh Lục Ánh Kim</option><option value="vt_lime_aqua">🚀 DỰ ÁN — Nghiêng Chanh Aqua</option><option value="capcut_karaoke">🎤 Karaoke Từng Từ</option><option value="capcut_yellow">💛 TikTok Vàng</option><option value="capcut_box">⬛ CapCut Box</option><option value="minimal">✨ Minimal Trắng</option><option value="neon">💡 Neon Cyan</option><option value="capcut_bold">🔠 Bold Viền Đen</option><option value="cc_red_glow">🔴 THE — Đỏ nghiêng viền trắng Glow</option><option value="cc_white_stroke">⚪ quick — Trắng đậm viền đen</option><option value="cc_cyan_hi">🔵 Cao hẹp Trắng + Nổi Xanh Cyan</option><option value="cc_yellow_hi">🟡 THE QUICK — Nổi Vàng + Trắng</option><option value="cc_green_hi">🟢 THE QUICK — Nổi Xanh lá + Trắng</option><option value="cc_gold_bold">✨ The — Vàng kem đậm đổ bóng</option><option value="cc_lemon_stroke">⚡ quick — Vàng chanh viền đen dày</option><option value="cc_mint_italic">💚 QUICK — Xanh ngọc nghiêng viền đen</option></select></div>
               <div id="subStylePills" class="cc-style-grid"></div>
               <div class="field-group sub-pos-box">
                 <div class="field-row"><label>📍 Vị trí &amp; Cỡ phụ đề (tự do toàn khung)</label><span id="subPosValue">X 50% • Y 90%</span></div>
@@ -740,6 +803,8 @@
             <span class="pp-title">🎬 Preview Part:</span>
             <div id="partPreviewPills" class="pp-pills"></div>
             <div class="pp-top-actions">
+              <button type="button" id="btnTogglePartEditSync" class="pp-sync-btn sync-on" title="Đang bật Đồng bộ tất cả Part: chỉnh khung, Title, Sub, Video áp chung cho mọi Part. Bấm để chuyển sang Chỉnh riêng từng Part.">🔗 Đồng bộ tất cả</button>
+              <button type="button" id="btnSyncThisPartToAll" class="bgm-icon-btn hidden" title="Lấy toàn bộ chỉnh sửa của Part đang chọn áp đồng bộ sang tất cả các Part còn lại">📋 Áp hết</button>
               <button type="button" id="btnPpPlayPart" class="bgm-icon-btn" title="Phát xem trước Part đang chọn">▶ Phát</button>
               <button type="button" id="btnPpSnapWords" class="bgm-icon-btn" title="Tự căn khít đầu/cuối & điểm nối theo ranh giới từ nói (Whisper) để không bị cắt cụt chữ">✂️ Khít chữ</button>
               <button type="button" id="btnPpToggleEdit" class="bgm-icon-btn" title="Mở/Ẩn ô sửa nhanh mốc giây & tiêu đề">✏ Sửa</button>

@@ -2274,6 +2274,93 @@ input[type="range"] {
   padding: 2px 8px;
   border-radius: 6px;
 }
+.cc-pv-tiktok-classic {
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  background: #ffffff;
+  color: #000000;
+  padding: 2px 9px;
+  border-radius: 6px;
+}
+
+/* Per-word Title Highlight Studio (Color + Scale) */
+.word-hi-studio {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 10px;
+  padding: 8px 10px !important;
+}
+.word-hi-section {
+  margin-top: 5px;
+}
+.word-hi-row-lbl {
+  display: block;
+  font-size: 10.5px;
+  color: #94a3b8;
+  margin-bottom: 3px;
+}
+.word-hi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 24px;
+}
+.word-hi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: border-color 0.12s, transform 0.12s, background 0.12s;
+}
+.word-hi-chip:hover {
+  border-color: #7dd3fc;
+}
+.word-hi-chip.selected {
+  border-color: #38bdf8;
+  background: #0c4a6e;
+  box-shadow: 0 0 0 1.5px #38bdf8;
+}
+.word-hi-chip.styled {
+  border-color: rgba(250, 204, 21, 0.65);
+}
+.word-hi-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,0.45);
+  flex-shrink: 0;
+}
+.word-hi-chip-sc {
+  font-size: 9.5px;
+  color: #fde68a;
+  font-weight: 600;
+}
+.word-hi-controls {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+}
+.btn-mini-ghost {
+  background: transparent;
+  border: 1px solid #475569;
+  color: #cbd5e1;
+  border-radius: 5px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.btn-mini-ghost:hover {
+  border-color: #f87171;
+  color: #fca5a5;
+}
 .cc-pv-white-box {
   font-family: "Russo One", "Montserrat", "Arial Black", sans-serif;
   background: #ffffff;
@@ -2953,6 +3040,94 @@ input[type="range"] {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+.pp-sync-btn {
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.14s;
+  border: 1px solid transparent;
+}
+.pp-sync-btn.sync-on {
+  background: rgba(0, 229, 255, 0.16);
+  border-color: rgba(0, 229, 255, 0.52);
+  color: #67e8f9;
+}
+.pp-sync-btn.sync-on:hover {
+  background: rgba(0, 229, 255, 0.25);
+  color: #ffffff;
+}
+.pp-sync-btn.sync-off {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.62);
+  color: #fcd34d;
+}
+.pp-sync-btn.sync-off:hover {
+  background: rgba(245, 158, 11, 0.28);
+  color: #ffffff;
+}
+.pp-pill.has-custom-edits {
+  border-color: rgba(245, 158, 11, 0.58);
+}
+.pp-pill.active.has-custom-edits {
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.55);
+}
+.mp-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  background: rgba(0, 229, 255, 0.07);
+  border: 1px solid rgba(0, 229, 255, 0.22);
+}
+.mp-sync-bar.per-part-mode {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+.mp-sync-toggle {
+  margin: 0 !important;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+.mp-sync-bar.per-part-mode .mp-sync-toggle {
+  color: #fcd34d;
+}
+.word-hi-master-toggle {
+  margin: 0 !important;
+  font-weight: 700;
+  gap: 6px;
+  cursor: pointer;
+}
+.word-hi-state-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+}
+.word-hi-state-pill.on {
+  background: rgba(52, 199, 89, 0.22);
+  color: #4ade80;
+  border: 1px solid rgba(52, 199, 89, 0.5);
+}
+.word-hi-state-pill.off {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+.word-hi-body.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  filter: grayscale(0.45);
 }
 .pp-editor {
   display: flex;

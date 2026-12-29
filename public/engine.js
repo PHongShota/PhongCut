@@ -1583,67 +1583,215 @@ export class VideoEngine {
     return size;
   }
 
-  // Parse inline *highlighted* segments in Title Top / Title Bottom
-  parseHighlightedSegments(rawText) {
+  // Apply JSON title_highlights / subtitle_highlights rules onto unhighlighted segments:
+  // - Case-insensitive matching, preserving EXACT original text casing
+  // - Strict longest-phrase-first so multi-word phrases win over single words
+  // - Word-boundary safe for alphanumeric edges ("AI" never matches inside "SAID"),
+  //   while currency/symbol-prefixed tokens like "$8,000" or "$1M" still match cleanly.
+  applyKeywordHighlightsToSegments(segments, highlights = null, settings = null) {
+    if (!Array.isArray(highlights) || highlights.length === 0) return segments;
+    if (settings && settings.enabled === false) return segments;
+
+    const defColor = (settings && /^#[0-9a-fA-F]{3,8}$/.test(String(settings.default_color || '')))
+      ? String(settings.default_color)
+      : '#FFE600';
+    const defScale = clamp(Number(settings?.default_scale) || 1.22, 0.7, 2.2);
+
+    const rules = highlights
+      .map((item) => {
+        if (!item) return null;
+        const text = String(typeof item === 'string' ? item : (item.text ?? item.word ?? item.keyword ?? '')).trim();
+        if (!text) return null;
+        const color = (typeof item === 'object' && /^#[0-9a-fA-F]{3,8}$/.test(String(item.color || '').trim()))
+          ? String(item.color).trim()
+          : defColor;
+        const scale = (typeof item === 'object' && Number.isFinite(Number(item.scale)))
+          ? clamp(Number(item.scale), 0.7, 2.2)
+          : defScale;
+        return { text, lower: text.toLowerCase(), color, scale };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.text.length - a.text.length);
+
+    if (!rules.length) return segments;
+
+    const isWordChar = (ch) => Boolean(ch) && /[\p{L}\p{N}]/u.test(ch);
+    const out = [];
+
+    for (const seg of segments) {
+      if (!seg.text || seg.hi || seg.color || Math.abs((seg.scale || 1) - 1) > 0.01) {
+        out.push(seg);
+        continue;
+      }
+      const raw = seg.text;
+      const lower = raw.toLowerCase();
+      const occupied = new Uint8Array(raw.length);
+      const matches = [];
+
+      for (const rule of rules) {
+        const needle = rule.lower;
+        const nLen = needle.length;
+        if (!nLen || nLen > raw.length) continue;
+        const checkLeftBoundary = isWordChar(needle[0]);
+        const checkRightBoundary = isWordChar(needle[nLen - 1]);
+        let searchFrom = 0;
+        while (searchFrom <= lower.length - nLen) {
+          const pos = lower.indexOf(needle, searchFrom);
+          if (pos === -1) break;
+          const end = pos + nLen;
+          searchFrom = pos + 1;
+
+          if (checkLeftBoundary && pos > 0 && isWordChar(raw[pos - 1])) continue;
+          if (checkRightBoundary && end < raw.length && isWordChar(raw[end])) continue;
+
+          let busy = false;
+          for (let k = pos; k < end; k++) {
+            if (occupied[k]) {
+              busy = true;
+              break;
+            }
+          }
+          if (busy) continue;
+          for (let k = pos; k < end; k++) occupied[k] = 1;
+          matches.push({ start: pos, end, color: rule.color, scale: rule.scale });
+          searchFrom = end;
+        }
+      }
+
+      if (!matches.length) {
+        out.push(seg);
+        continue;
+      }
+      matches.sort((a, b) => a.start - b.start);
+      let cursor = 0;
+      for (const m of matches) {
+        if (m.start > cursor) {
+          out.push({ text: raw.slice(cursor, m.start), hi: false, color: null, scale: 1 });
+        }
+        out.push({
+          text: raw.slice(m.start, m.end),
+          hi: true,
+          color: m.color,
+          scale: m.scale,
+          fromKeywordRule: true
+        });
+        cursor = m.end;
+      }
+      if (cursor < raw.length) {
+        out.push({ text: raw.slice(cursor), hi: false, color: null, scale: 1 });
+      }
+    }
+    return out;
+  }
+
+  // Parse inline highlighted segments in Title Top / Title Bottom:
+  // Supports:
+  //   1) Rich per-word tags: [#ff0000@1.35:BROKE] | [#ff0000:BROKE] | [@1.35:BROKE]
+  //   2) Classic inline highlight: *BROKE*
+  //   3) Structured JSON title_highlights rules (longest-phrase-first, case-insensitive, original case preserved)
+  parseHighlightedSegments(rawText, highlights = null, settings = null) {
     const str = String(rawText || '');
     const parts = [];
-    const re = /\*([^*]+)\*/g;
+    const re = /\[(?:#([0-9a-fA-F]{3,8}))?(?:@([0-9]+(?:\.[0-9]+)?))?:([^\]]+)\]|(?:\*([^*]+)\*)/g;
     let last = 0;
     let m;
     while ((m = re.exec(str)) !== null) {
-      if (m.index > last) parts.push({ text: str.slice(last, m.index), hi: false });
-      parts.push({ text: m[1], hi: true });
+      if (m.index > last) {
+        parts.push({ text: str.slice(last, m.index), hi: false, color: null, scale: 1 });
+      }
+      if (m[3] !== undefined) {
+        const hex = m[1] ? `#${m[1]}` : null;
+        const sc = m[2] ? clamp(Number(m[2]) || 1, 0.55, 2.2) : 1;
+        parts.push({
+          text: m[3],
+          hi: Boolean(hex || Math.abs(sc - 1) > 0.01),
+          color: hex,
+          scale: sc
+        });
+      } else if (m[4] !== undefined) {
+        parts.push({ text: m[4], hi: true, color: null, scale: 1 });
+      }
       last = m.index + m[0].length;
     }
-    if (last < str.length) parts.push({ text: str.slice(last), hi: false });
-    return parts.length ? parts : [{ text: str, hi: false }];
+    if (last < str.length) {
+      parts.push({ text: str.slice(last), hi: false, color: null, scale: 1 });
+    }
+    const baseParts = parts.length ? parts : [{ text: str, hi: false, color: null, scale: 1 }];
+    if (settings && settings.enabled === false) {
+      const plain = baseParts.map((p) => p.text).join('');
+      return [{ text: plain, hi: false, color: null, scale: 1 }];
+    }
+    return this.applyKeywordHighlightsToSegments(baseParts, highlights, settings);
   }
 
-  // Word-wrap a title line (preserving inline *highlighted* segments) when enlarged past maxWidth
-  wrapHighlightedTitleLines(ctx, rawText, maxWidth) {
-    const plain = String(rawText || '').replace(/\*/g, '').trim();
+  stripHighlightMarkup(rawText) {
+    return this.parseHighlightedSegments(rawText).map((s) => s.text).join('');
+  }
+
+  measureHighlightedLineWidth(ctx, rawText, baseSize = 0, makeFontFn = null, highlights = null, settings = null) {
+    const segments = this.parseHighlightedSegments(rawText, highlights, settings);
+    const hasStyled = Boolean(makeFontFn && baseSize > 0 && segments.some((s) => s.hi || s.color || Math.abs((s.scale || 1) - 1) > 0.01));
+    if (!hasStyled) {
+      return ctx.measureText(segments.map((s) => s.text).join('')).width;
+    }
+    const prevFont = ctx.font;
+    let totalW = 0;
+    for (const seg of segments) {
+      const sc = clamp(Number(seg.scale) || 1, 0.55, 2.2);
+      const isHi = Boolean(seg.hi || seg.color || Math.abs(sc - 1) > 0.01);
+      ctx.font = makeFontFn(Math.max(10, Math.round(baseSize * sc)), isHi);
+      totalW += ctx.measureText(seg.text).width;
+    }
+    ctx.font = prevFont;
+    return totalW;
+  }
+
+  getLineMaxHighlightScale(rawText, highlights = null, settings = null) {
+    let mx = 1;
+    for (const seg of this.parseHighlightedSegments(rawText, highlights, settings)) {
+      const sc = clamp(Number(seg.scale) || 1, 0.55, 2.2);
+      if (sc > mx) mx = sc;
+    }
+    return mx;
+  }
+
+  // Word-wrap a title line (preserving per-word [#hex@scale:word], *word*, and JSON title_highlights & scaled widths!)
+  wrapHighlightedTitleLines(ctx, rawText, maxWidth, baseSize = 0, makeFontFn = null, highlights = null, settings = null) {
+    const plain = this.stripHighlightMarkup(rawText).trim();
     if (!plain) return [];
-    if (ctx.measureText(plain).width <= maxWidth * 1.01) {
+    if (this.measureHighlightedLineWidth(ctx, rawText, baseSize, makeFontFn, highlights, settings) <= maxWidth * 1.01) {
       return [rawText];
     }
-    const segments = this.parseHighlightedSegments(rawText);
+    const segments = this.parseHighlightedSegments(rawText, highlights, settings);
     const tokens = [];
     for (const seg of segments) {
       const words = seg.text.split(/\s+/).filter(Boolean);
       for (const w of words) {
-        tokens.push({ text: w, hi: seg.hi });
+        tokens.push({ text: w, hi: seg.hi, color: seg.color || null, scale: seg.scale || 1 });
       }
     }
     if (tokens.length <= 1) return [rawText];
 
-    const joinTokens = (list) => {
-      let out = '';
-      let inHi = false;
-      for (let i = 0; i < list.length; i++) {
-        const tk = list[i];
-        if (i > 0) {
-          if (inHi && !tk.hi) {
-            out += '*';
-            inHi = false;
-          }
-          out += ' ';
-        }
-        if (tk.hi && !inHi) {
-          out += '*';
-          inHi = true;
-        }
-        out += tk.text;
+    const serializeToken = (tk) => {
+      const hasColor = Boolean(tk.color);
+      const hasScale = Math.abs((tk.scale || 1) - 1) > 0.01;
+      if (hasColor || hasScale) {
+        const cPart = hasColor ? tk.color : '';
+        const sPart = hasScale ? `@${Number(tk.scale).toFixed(2).replace(/\.?0+$/, '')}` : '';
+        return `[${cPart}${sPart}:${tk.text}]`;
       }
-      if (inHi) out += '*';
-      return out;
+      if (tk.hi) return `*${tk.text}*`;
+      return tk.text;
     };
+
+    const joinTokens = (list) => list.map(serializeToken).join(' ');
 
     const lines = [];
     let current = [];
     for (const tk of tokens) {
       const candidate = [...current, tk];
-      const plainCand = candidate.map((x) => x.text).join(' ');
-      if (current.length > 0 && ctx.measureText(plainCand).width > maxWidth) {
+      const candStr = joinTokens(candidate);
+      if (current.length > 0 && this.measureHighlightedLineWidth(ctx, candStr, baseSize, makeFontFn, highlights, settings) > maxWidth) {
         lines.push(joinTokens(current));
         current = [tk];
       } else {
@@ -1654,28 +1802,121 @@ export class VideoEngine {
     return lines.length ? lines : [rawText];
   }
 
+  // Draw iconic TikTok Classic connected per-line white rounded pill boxes (with smooth inner fillets between lines!)
+  drawTikTokConnectedPillBox(ctx, lineRects, bgColor = '#ffffff') {
+    if (!Array.isArray(lineRects) || lineRects.length === 0) return;
+    ctx.save();
+    ctx.fillStyle = bgColor;
+    ctx.shadowBlur = 0;
+
+    // 1. Draw each line's tight rounded pill box
+    for (const r of lineRects) {
+      const rad = Math.min(r.r, r.w * 0.45, r.h * 0.45);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(r.x, r.y, r.w, r.h, rad);
+      else ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.fill();
+    }
+
+    // 2. Seamlessly bridge consecutive lines & add TikTok concave inner fillets where a wider line meets a narrower line
+    for (let i = 0; i < lineRects.length - 1; i++) {
+      const top = lineRects[i];
+      const bot = lineRects[i + 1];
+      const overlapX1 = Math.max(top.x, bot.x);
+      const overlapX2 = Math.min(top.x + top.w, bot.x + bot.w);
+      if (overlapX2 <= overlapX1 + 2) continue;
+
+      const joinY = (top.y + top.h + bot.y) / 2;
+      const bridgeR = Math.min(top.r, bot.r);
+      const bandTop = Math.max(top.y + top.h * 0.35, joinY - bridgeR * 1.05);
+      const bandBot = Math.min(bot.y + bot.h * 0.65, joinY + bridgeR * 1.05);
+      // Fill straight seam between overlapping horizontal span
+      ctx.fillRect(overlapX1, bandTop, overlapX2 - overlapX1, bandBot - bandTop);
+
+      // Left & right concave fillets when one line is noticeably wider than the adjacent line
+      const drawFillet = (narrowEdgeX, widerEdgeX, isLeftEdge, narrowIsBottom) => {
+        const diff = Math.abs(narrowEdgeX - widerEdgeX);
+        if (diff < 6) return;
+        const fr = Math.min(bridgeR * 0.82, diff * 0.48, (top.h + bot.h) * 0.22);
+        if (fr < 2) return;
+        const dirX = isLeftEdge ? -1 : 1; // points outward toward wider edge
+        const dirY = narrowIsBottom ? 1 : -1; // points vertically along the narrower line
+        const seamY = narrowIsBottom ? (top.y + top.h) : bot.y;
+        ctx.beginPath();
+        ctx.moveTo(narrowEdgeX, seamY);
+        ctx.lineTo(narrowEdgeX + dirX * fr, seamY);
+        ctx.quadraticCurveTo(narrowEdgeX, seamY, narrowEdgeX, seamY + dirY * fr);
+        ctx.closePath();
+        ctx.fill();
+      };
+
+      // Left side
+      if (bot.x > top.x + 4) drawFillet(bot.x, top.x, true, true);
+      else if (top.x > bot.x + 4) drawFillet(top.x, bot.x, true, false);
+      // Right side
+      const topR = top.x + top.w;
+      const botR = bot.x + bot.w;
+      if (botR < topR - 4) drawFillet(botR, topR, false, true);
+      else if (topR < botR - 4) drawFillet(topR, botR, false, false);
+    }
+
+    ctx.restore();
+  }
+
   getTitleFontCss(tpl) {
     const id = tpl?.titleFont || 'Anton';
     const found = TITLE_FONTS.find((f) => f.id === id);
     return found ? found.css : '"Anton", Impact, "Arial Black", sans-serif';
   }
 
-  drawHighlightedTitleLine(ctx, rawText, cx, cy, baseColor, hiColor, strokeColor = '', strokeWidth = 0, hardShadow = null) {
-    const segments = this.parseHighlightedSegments(rawText);
-    const hasInlineHi = segments.some((s) => s.hi);
+  drawHighlightedTitleLine(
+    ctx,
+    rawText,
+    cx,
+    cy,
+    baseColor,
+    hiColor,
+    strokeColor = '',
+    strokeWidth = 0,
+    hardShadow = null,
+    makeFontFn = null,
+    baseSize = 0,
+    highlights = null,
+    hiSettings = null
+  ) {
+    const segments = this.parseHighlightedSegments(rawText, highlights, hiSettings);
+    const hasInlineHi = segments.some((s) => s.hi || s.color || Math.abs((s.scale || 1) - 1) > 0.01);
+    const cfgStrokeCol = (hiSettings && /^#[0-9a-fA-F]{3,8}$/.test(String(hiSettings.stroke_color || '')))
+      ? String(hiSettings.stroke_color)
+      : '#000000';
+    const cfgStrokeBase = hiSettings && Number.isFinite(Number(hiSettings.stroke_width))
+      ? Math.max(0, Number(hiSettings.stroke_width))
+      : 3;
 
-    const drawPass = (text, x, y, fill, doStroke, isLeft) => {
+    const drawPass = (text, x, y, fill, doStroke, segScale = 1, isHiSeg = false) => {
+      let effStrokeCol = strokeColor;
+      let effStrokeW = strokeWidth > 0 ? Math.max(1, Math.round(strokeWidth * segScale)) : 0;
+      if (isHiSeg && cfgStrokeBase > 0) {
+        // Ensure highlighted words keep a crisp outline even on styles with thin/no base stroke
+        const resScale = baseSize > 0 ? Math.max(1, baseSize / 42) : 1;
+        const hiSw = Math.max(2, Math.round(cfgStrokeBase * resScale * segScale));
+        if (!effStrokeCol || effStrokeW < hiSw) {
+          effStrokeCol = effStrokeCol || cfgStrokeCol;
+          effStrokeW = Math.max(effStrokeW, hiSw);
+        }
+      }
       if (hardShadow) {
         ctx.save();
         ctx.shadowBlur = 0;
         ctx.fillStyle = hardShadow.color;
-        ctx.fillText(text, x + hardShadow.dx, y + hardShadow.dy);
+        ctx.fillText(text, x + hardShadow.dx * segScale, y + hardShadow.dy * segScale);
         ctx.restore();
       }
-      if (doStroke && strokeColor && strokeWidth > 0) {
+      if (doStroke && effStrokeCol && effStrokeW > 0) {
         ctx.lineJoin = 'round';
-        ctx.lineWidth = strokeWidth;
-        ctx.strokeStyle = strokeColor;
+        ctx.miterLimit = 2;
+        ctx.lineWidth = effStrokeW;
+        ctx.strokeStyle = effStrokeCol;
         ctx.strokeText(text, x, y);
       }
       ctx.fillStyle = fill;
@@ -1683,17 +1924,40 @@ export class VideoEngine {
     };
 
     if (!hasInlineHi) {
-      drawPass(rawText, cx, cy, baseColor, true, false);
+      drawPass(segments.map((s) => s.text).join(''), cx, cy, baseColor, true, 1, false);
       return;
     }
-    const widths = segments.map((s) => ctx.measureText(s.text).width);
+
+    const prevFont = ctx.font;
+    const widths = segments.map((s) => {
+      const sc = clamp(Number(s.scale) || 1, 0.55, 2.2);
+      const isHi = Boolean(s.hi || s.color || Math.abs(sc - 1) > 0.01);
+      if (makeFontFn && baseSize > 0 && (isHi || Math.abs(sc - 1) > 0.01)) {
+        ctx.font = makeFontFn(Math.max(10, Math.round(baseSize * sc)), isHi);
+      } else {
+        ctx.font = prevFont;
+      }
+      return ctx.measureText(s.text).width;
+    });
+    ctx.font = prevFont;
+
     const totalW = widths.reduce((a, b) => a + b, 0);
     let cursorX = cx - totalW / 2;
     ctx.save();
     ctx.textAlign = 'left';
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
-      drawPass(seg.text, cursorX, cy, seg.hi ? hiColor : baseColor, true, true);
+      const sc = clamp(Number(seg.scale) || 1, 0.55, 2.2);
+      const isHi = Boolean(seg.hi || seg.color || Math.abs(sc - 1) > 0.01);
+      if (makeFontFn && baseSize > 0 && (isHi || Math.abs(sc - 1) > 0.01)) {
+        ctx.font = makeFontFn(Math.max(10, Math.round(baseSize * sc)), isHi);
+      } else {
+        ctx.font = prevFont;
+      }
+      const fillCol = seg.color || (seg.hi ? hiColor : baseColor);
+      // Subtle upward baseline lift so enlarged words never dip toward line 2
+      const yLift = sc > 1.01 && baseSize > 0 ? -Math.round((sc - 1) * baseSize * 0.06) : 0;
+      drawPass(seg.text, cursorX, cy + yLift, fillCol, true, sc, isHi);
       cursorX += widths[i];
     }
     ctx.restore();
@@ -1816,18 +2080,24 @@ export class VideoEngine {
 
     // TOP HEADER (above the 4:3 box)
     const topSpace = viewport.y;
-    const line1 = String(tpl.titleTop || '').trim().toUpperCase();
-    const line2 = String(tpl.titleBottom || '').trim().toUpperCase();
-    const line1Plain = line1.replace(/\*/g, '');
-    const line2Plain = line2.replace(/\*/g, '');
+    const tStyle = tpl.titleStyle || 'viral_red_outline';
+    const isTikTokClassic = tStyle === 'tiktok_classic_white';
+    const rawL1 = String(tpl.titleTop || '').trim();
+    const rawL2 = String(tpl.titleBottom || '').trim();
+    const preserveTitleCase = isTikTokClassic || (Array.isArray(tpl.titleHighlights) && tpl.titleHighlights.length > 0);
+    const line1 = preserveTitleCase ? rawL1 : rawL1.toUpperCase();
+    const line2 = preserveTitleCase ? rawL2 : rawL2.toUpperCase();
+    const line1Plain = this.stripHighlightMarkup(line1);
+    const line2Plain = this.stripHighlightMarkup(line2);
 
     if (line1Plain || line2Plain) {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      const titleFontCss = this.getTitleFontCss(tpl);
-      const tStyle = tpl.titleStyle || 'viral_red_outline';
+      const titleFontCss = isTikTokClassic
+        ? (tpl.titleFont && tpl.titleFont !== 'Anton' ? this.getTitleFontCss(tpl) : '"Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif')
+        : this.getTitleFontCss(tpl);
       const isBoxCardTitle = tStyle === 'black_box_white' || tStyle === 'white_box_black';
       const isYellow3D = tStyle === 'yellow_red_3d';
       const isTallWhite = tStyle === 'tall_white_outline';
@@ -1851,33 +2121,61 @@ export class VideoEngine {
         isCcGoldBold ||
         isCcLemonStroke ||
         isCcMintItalic;
-      const defaultBase1 = Math.round(width * (isBoxCardTitle ? 0.066 : (isTallWhite || isCcCyanHi ? 0.105 : 0.098)));
-      const defaultBase2 = Math.round(width * (isBoxCardTitle ? 0.066 : (isYellow3D ? 0.088 : (isTallWhite || isCcCyanHi) ? 0.105 : 0.102)));
-      const makeTitleFont = (sz) => `${isItalicTitle ? 'italic ' : ''}900 ${sz}px ${titleFontCss}`;
+      const defaultBase1 = Math.round(width * (isTikTokClassic ? 0.062 : (isBoxCardTitle ? 0.066 : (isTallWhite || isCcCyanHi ? 0.105 : 0.098))));
+      const defaultBase2 = Math.round(width * (isTikTokClassic ? 0.062 : (isBoxCardTitle ? 0.066 : (isYellow3D ? 0.088 : (isTallWhite || isCcCyanHi) ? 0.105 : 0.102))));
+      const titleFontWeight = isTikTokClassic ? '600' : '900';
+      const makeTitleFont = (sz, isHiWord = false) =>
+        `${isItalicTitle ? 'italic ' : ''}${isHiWord ? '900' : titleFontWeight} ${sz}px ${titleFontCss}`;
+      const titleHiCfg = {
+        enabled: tpl.titleHighlightSettings?.enabled !== false,
+        default_scale: clamp(Number(tpl.titleHighlightSettings?.default_scale) || 1.22, 0.7, 2.2),
+        default_color: tpl.titleHighlightSettings?.default_color || '#FFE600',
+        stroke_width: Number.isFinite(Number(tpl.titleHighlightSettings?.stroke_width))
+          ? Math.max(0, Number(tpl.titleHighlightSettings.stroke_width))
+          : 3,
+        stroke_color: tpl.titleHighlightSettings?.stroke_color || '#000000'
+      };
+      const titleHiRules = (titleHiCfg.enabled && Array.isArray(tpl.titleHighlights) && tpl.titleHighlights.length > 0)
+        ? tpl.titleHighlights
+        : null;
+      const effHiColor = titleHiCfg.default_color || hiColor;
 
       // Position nicely right above the 4:3 video box (matching reference proportions)
-      const bottomHeaderY = isBoxCardTitle
+      const bottomHeaderY = (isBoxCardTitle || isTikTokClassic)
         ? Math.max(Math.round(topSpace * 0.72), topSpace - Math.round(width * 0.095))
         : Math.max(topSpace - Math.round(width * 0.085), Math.round(topSpace * 0.72));
 
       const renderStyledTitleLine = (rawLine, x, y, sz, isBottomLine) => {
+        if (isTikTokClassic) {
+          const textFill = (topColor && topColor.toLowerCase() !== '#ffffff') ? topColor : '#000000';
+          ctx.shadowBlur = 0;
+          ctx.shadowColor = 'transparent';
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, textFill, effHiColor || '#f02229', '', 0, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
+          return;
+        }
         if (isBoxCardTitle) {
           const textFill = tStyle === 'white_box_black'
             ? (topColor && topColor.toLowerCase() !== '#ffffff' ? topColor : '#09090b')
             : (topColor || '#ffffff');
           ctx.shadowBlur = 0;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, textFill, hiColor !== '#f02229' ? hiColor : textFill, '', 0);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, textFill, effHiColor || '#f02229', '', 0, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isVtStyle) {
-          this.drawViralNeonText(ctx, tStyle, rawLine.replace(/\*/g, ''), x, y, sz, { isBottomLine, isActive: true });
+          const hasRichWord = this.parseHighlightedSegments(rawLine, titleHiRules, titleHiCfg).some((s) => s.hi || s.color || Math.abs((s.scale || 1) - 1) > 0.01);
+          if (hasRichWord) {
+            const sw = Math.max(5, Math.round(sz * 0.14));
+            this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffffff', effHiColor || '#ffe600', titleHiCfg.stroke_color || '#000000', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
+          } else {
+            this.drawViralNeonText(ctx, tStyle, this.stripHighlightMarkup(rawLine), x, y, sz, { isBottomLine, isActive: true });
+          }
           return;
         }
         if (isYellow3D) {
           const d = Math.max(3, Math.round(sz * 0.075));
           ctx.shadowBlur = 0;
           const fill = isBottomLine ? (accent === '#f02229' ? '#ffd400' : accent) : (topColor === '#ffffff' ? '#ffd400' : topColor);
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, hiColor, '', 0, { dx: d, dy: d, color: '#dc2626' });
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, effHiColor, '', 0, { dx: d, dy: d, color: '#dc2626' }, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcRedGlow) {
@@ -1888,13 +2186,7 @@ export class VideoEngine {
           ctx.shadowOffsetX = 0;
           ctx.shadowOffsetY = 0;
           const fill = isBottomLine ? '#ff1e1e' : (topColor === '#ffffff' ? '#ff1e1e' : topColor);
-          // Draw glowing white sticker stroke first, then crisp red fill inside
-          ctx.lineJoin = 'round';
-          ctx.lineWidth = sw;
-          ctx.strokeStyle = '#ffffff';
-          ctx.strokeText(rawLine.replace(/\*/g, ''), x, y);
-          ctx.shadowBlur = 0;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#ffe600', '', 0);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#ffe600', '#ffffff', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           ctx.restore();
           return;
         }
@@ -1904,7 +2196,7 @@ export class VideoEngine {
           ctx.shadowColor = 'rgba(0,0,0,0.9)';
           ctx.shadowBlur = 4;
           ctx.shadowOffsetY = d;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#2ee89a', '#ffffff', '#000000', sw, { dx: 0, dy: d, color: '#000000' });
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#2ee89a', '#ffffff', '#000000', sw, { dx: 0, dy: d, color: '#000000' }, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcGoldBold) {
@@ -1913,7 +2205,7 @@ export class VideoEngine {
           ctx.shadowColor = 'rgba(0,0,0,0.85)';
           ctx.shadowBlur = 6;
           ctx.shadowOffsetY = d;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffe45e', '#ffffff', '#000000', sw, { dx: 0, dy: d, color: 'rgba(0,0,0,0.92)' });
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffe45e', '#ffffff', '#000000', sw, { dx: 0, dy: d, color: 'rgba(0,0,0,0.92)' }, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcLemonStroke) {
@@ -1921,7 +2213,7 @@ export class VideoEngine {
           ctx.shadowColor = 'rgba(0,0,0,0.85)';
           ctx.shadowBlur = 6;
           ctx.shadowOffsetY = 3;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#f2ff00', '#ffffff', '#000000', sw);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#f2ff00', '#ffffff', '#000000', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcCyanHi) {
@@ -1929,7 +2221,7 @@ export class VideoEngine {
           ctx.shadowColor = 'rgba(0,0,0,0.85)';
           ctx.shadowBlur = 5;
           const fill = isBottomLine ? '#00c8ff' : '#ffffff';
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#00c8ff', '#000000', sw);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#00c8ff', '#000000', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcYellowHi) {
@@ -1938,7 +2230,7 @@ export class VideoEngine {
           ctx.shadowBlur = 6;
           ctx.shadowOffsetY = 3;
           const fill = isBottomLine ? '#ffffff' : '#ffe600';
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#ffe600', '#000000', sw);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#ffe600', '#000000', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcGreenHi) {
@@ -1947,7 +2239,7 @@ export class VideoEngine {
           ctx.shadowBlur = 6;
           ctx.shadowOffsetY = 3;
           const fill = isBottomLine ? '#ffffff' : '#4ade80';
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#4ade80', '#000000', sw);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill, '#4ade80', '#000000', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
         if (isCcWhiteStroke) {
@@ -1955,7 +2247,7 @@ export class VideoEngine {
           ctx.shadowColor = 'rgba(0,0,0,0.85)';
           ctx.shadowBlur = 8;
           ctx.shadowOffsetY = 4;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffffff', hiColor, '#000000', sw);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, '#ffffff', effHiColor, '#000000', sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
           return;
         }
 
@@ -1965,54 +2257,81 @@ export class VideoEngine {
           ctx.shadowBlur = isTallWhite ? 4 : 10;
           const topStroke = isBlackStroke ? '#000000' : '';
           const topStrokeW = topStroke ? Math.max(5, Math.round(sz * (isTallWhite ? 0.11 : 0.14))) : 0;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, topColor, hiColor, topStroke, topStrokeW);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, topColor, effHiColor, topStroke, topStrokeW, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
         } else {
           const sw = Math.max(5, Math.round(sz * (isTallWhite ? 0.11 : 0.14)));
           const strokeCol = isBlackStroke ? '#000000' : (tpl.titleBottomStroke || '#ffffff');
           ctx.shadowColor = 'rgba(0,0,0,0.55)';
           ctx.shadowBlur = isTallWhite ? 4 : 8;
           const fill2 = isTallWhite && accent === '#f02229' ? '#ffffff' : accent;
-          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill2, hiColor, strokeCol, sw);
+          this.drawHighlightedTitleLine(ctx, rawLine, x, y, fill2, effHiColor, strokeCol, sw, null, makeTitleFont, sz, titleHiRules, titleHiCfg);
         }
       };
 
-      const cardMaxTextW = isBoxCardTitle ? width * 0.87 : maxTextW;
-      const lineStepRatio = isBoxCardTitle ? 1.16 : 1.06;
+      const hasAnyKeywordHi = Boolean(
+        titleHiCfg.enabled && (
+          titleHiRules ||
+          this.getLineMaxHighlightScale(line1, null, titleHiCfg) > 1.01 ||
+          this.getLineMaxHighlightScale(line2, null, titleHiCfg) > 1.01
+        )
+      );
+      // Use comfortable auto-fit width at 100%, and allow user-scaled titles to expand up to 94% of the frame width
+      // BEFORE wrapping onto a second line (prevents premature line-breaks while horizontal space is still available!).
+      const fitBaseMaxW = (isBoxCardTitle || isTikTokClassic) ? width * 0.86 : (hasAnyKeywordHi ? width * 0.88 : maxTextW);
+      const wrapMaxW = (isBoxCardTitle || isTikTokClassic) ? width * 0.90 : width * 0.94;
+      const lineStepRatio = isTikTokClassic ? 1.34 : (isBoxCardTitle ? 1.16 : 1.06);
       let l1Layout = null;
       let l2Layout = null;
 
+      const buildTitleLineLayout = (rawLine, plainLine, defaultBase, lineScaleMul) => {
+        const userScale = scaleMul * lineScaleMul;
+        const fitted = this.fitFontSize(ctx, plainLine, fitBaseMaxW, defaultBase, makeTitleFont);
+        let s = Math.max(12, Math.round(fitted * userScale));
+        let wrapped = [];
+        let w = 0;
+
+        ctx.font = makeTitleFont(s);
+        const oneLineW = this.measureHighlightedLineWidth(ctx, rawLine, s, makeTitleFont, titleHiRules, titleHiCfg);
+
+        if (oneLineW <= wrapMaxW * 1.005) {
+          // Fits cleanly on 1 line within the full safe frame width — never break early!
+          wrapped = [rawLine];
+          w = oneLineW;
+        } else if (userScale <= 1.02) {
+          // At default 100% scale, gently shrink slightly if a scaled highlight keyword pushed past wrapMaxW
+          // instead of awkwardly kicking 1 orphan word onto a 2nd line.
+          s = Math.max(14, Math.floor(s * (wrapMaxW / oneLineW)));
+          ctx.font = makeTitleFont(s);
+          wrapped = [rawLine];
+          w = this.measureHighlightedLineWidth(ctx, rawLine, s, makeTitleFont, titleHiRules, titleHiCfg);
+        } else {
+          // User explicitly zoomed past 94% frame width -> wrap cleanly across full wrapMaxW (94%)
+          for (let attempt = 0; attempt < 8; attempt++) {
+            ctx.font = makeTitleFont(s);
+            wrapped = this.wrapHighlightedTitleLines(ctx, rawLine, wrapMaxW, s, makeTitleFont, titleHiRules, titleHiCfg);
+            w = wrapped.reduce((mx, ln) => Math.max(mx, this.measureHighlightedLineWidth(ctx, ln, s, makeTitleFont, titleHiRules, titleHiCfg)), 0);
+            if (w <= wrapMaxW * 1.01 || s <= 14) break;
+            s = Math.max(14, Math.floor(s * Math.min(0.95, wrapMaxW / w)));
+          }
+        }
+        const maxSc = wrapped.reduce((mx, ln) => Math.max(mx, this.getLineMaxHighlightScale(ln, titleHiRules, titleHiCfg)), 1);
+        const lineStep = Math.round(s * lineStepRatio * (1 + (maxSc - 1) * 0.65));
+        const blockH = Math.max(Math.round(s * maxSc), (wrapped.length - 1) * lineStep + Math.round(s * maxSc));
+        return { s, lines: wrapped, w, lineStep, blockH };
+      };
+
       // Tính trước kích thước & số dòng sau khi nhân tỷ lệ người dùng chọn (fit ở 100%, sau đó mới phóng to/thu nhỏ thật!)
-      let preL1 = null;
-      let preL2 = null;
-
-      if (line1Plain) {
-        const fitted1 = this.fitFontSize(ctx, line1Plain, cardMaxTextW, defaultBase1, makeTitleFont);
-        const s1 = Math.max(12, Math.round(fitted1 * scaleMul * topScaleMul));
-        ctx.font = makeTitleFont(s1);
-        const wrapped1 = this.wrapHighlightedTitleLines(ctx, line1, cardMaxTextW);
-        const w1 = wrapped1.reduce((mx, ln) => Math.max(mx, ctx.measureText(ln.replace(/\*/g, '')).width), 0);
-        const lineStep1 = Math.round(s1 * lineStepRatio);
-        const blockH1 = Math.max(s1, (wrapped1.length - 1) * lineStep1 + s1);
-        preL1 = { s: s1, lines: wrapped1, w: w1, lineStep: lineStep1, blockH: blockH1 };
-      }
-
-      if (line2Plain) {
-        const fitted2 = this.fitFontSize(ctx, line2Plain, cardMaxTextW, defaultBase2, makeTitleFont);
-        const s2 = Math.max(12, Math.round(fitted2 * scaleMul * botScaleMul));
-        ctx.font = makeTitleFont(s2);
-        const wrapped2 = this.wrapHighlightedTitleLines(ctx, line2, cardMaxTextW);
-        const w2 = wrapped2.reduce((mx, ln) => Math.max(mx, ctx.measureText(ln.replace(/\*/g, '')).width), 0);
-        const lineStep2 = Math.round(s2 * lineStepRatio);
-        const blockH2 = Math.max(s2, (wrapped2.length - 1) * lineStep2 + s2);
-        preL2 = { s: s2, lines: wrapped2, w: w2, lineStep: lineStep2, blockH: blockH2 };
-      }
+      let preL1 = line1Plain ? buildTitleLineLayout(line1, line1Plain, defaultBase1, topScaleMul) : null;
+      let preL2 = line2Plain ? buildTitleLineLayout(line2, line2Plain, defaultBase2, botScaleMul) : null;
 
       const defaultGap = Math.round(
-        Math.max(preL1?.s || 0, preL2?.s || 0) * (isBoxCardTitle ? 0.22 : 0.08)
+        Math.max(preL1?.s || 0, preL2?.s || 0) * (isTikTokClassic ? 0.34 : (isBoxCardTitle ? 0.22 : 0.08))
       );
-      const topHeaderY = preL1 && preL2
+      const rawTopHeaderY = preL1 && preL2
         ? bottomHeaderY - Math.round(preL2.blockH / 2 + preL1.blockH / 2 + defaultGap)
         : bottomHeaderY - Math.round((preL1?.s || preL2?.s || 40) * 0.25);
+      const minSafeTopY = preL1 ? Math.round(preL1.blockH / 2 + height * 0.015) : Math.round(height * 0.04);
+      const topHeaderY = Math.max(minSafeTopY, rawTopHeaderY);
 
       if (preL1) {
         const defY1 = preL2 ? topHeaderY : bottomHeaderY - Math.round(preL1.s * 0.25);
@@ -2031,6 +2350,45 @@ export class VideoEngine {
         const x2 = hasBotX ? clamp(Number(tpl.titleBottomX), 0, 1) * width : width / 2;
         const y2 = hasBotY ? clamp(Number(tpl.titleBottomY), 0, 1) * height : bottomHeaderY;
         l2Layout = { x: x2, y: y2, ...preL2 };
+      }
+
+      // Draw TikTok Classic per-line connected white rounded pill boxes!
+      if (isTikTokClassic && (l1Layout || l2Layout)) {
+        const pillBg = (tpl.titleBoxColor && /^#[0-9a-fA-F]{3,8}$/.test(String(tpl.titleBoxColor).trim()))
+          ? String(tpl.titleBoxColor).trim()
+          : '#ffffff';
+        const collectPillRects = (layout) => {
+          ctx.save();
+          ctx.font = makeTitleFont(layout.s);
+          const padX = Math.max(14, Math.round(layout.s * 0.42));
+          const pillH = Math.round(layout.lineStep);
+          const rad = Math.max(8, Math.round(layout.s * 0.28));
+          const rects = [];
+          const n = layout.lines.length;
+          for (let i = 0; i < n; i++) {
+            const ly = layout.y + (i - (n - 1) / 2) * layout.lineStep;
+            const lw = this.measureHighlightedLineWidth(ctx, layout.lines[i], layout.s, makeTitleFont, titleHiRules, titleHiCfg);
+            const lineMaxSc = this.getLineMaxHighlightScale(layout.lines[i], titleHiRules, titleHiCfg);
+            const thisPillH = Math.max(pillH, Math.round(layout.s * lineMaxSc * 1.34));
+            const pw = Math.min(width * 0.94, lw + padX * 2);
+            rects.push({ x: layout.x - pw / 2, y: ly - thisPillH / 2, w: pw, h: thisPillH, r: rad });
+          }
+          ctx.restore();
+          return rects;
+        };
+
+        const rects1 = l1Layout ? collectPillRects(l1Layout) : [];
+        const rects2 = l2Layout ? collectPillRects(l2Layout) : [];
+        const canMerge = rects1.length > 0 && rects2.length > 0 &&
+          Math.abs(rects2[0].y - (rects1[rects1.length - 1].y + rects1[rects1.length - 1].h)) <= Math.max(l1Layout.s, l2Layout.s) * 0.55 &&
+          Math.abs(l2Layout.x - l1Layout.x) <= width * 0.16;
+
+        if (canMerge) {
+          this.drawTikTokConnectedPillBox(ctx, [...rects1, ...rects2], pillBg);
+        } else {
+          if (rects1.length > 0) this.drawTikTokConnectedPillBox(ctx, rects1, pillBg);
+          if (rects2.length > 0) this.drawTikTokConnectedPillBox(ctx, rects2, pillBg);
+        }
       }
 
       // Draw unified rounded background card behind boxed titles (e.g. black_box_white / white_box_black) BEFORE rendering text!
@@ -2797,6 +3155,9 @@ export class VideoEngine {
         if (style === 'cc_yellow_italic') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
         if (style === 'cc_mint_italic' || style === 'vt_lime_aqua') return `italic 900 ${Math.round(sz * 1.06)}px "Montserrat", "Arial Black", Impact, sans-serif`;
         if (isVtStyle) return `900 ${Math.round(sz * 1.04)}px "Montserrat", "Arial Black", "Segoe UI", sans-serif`;
+        if (style === 'tiktok_classic_white') {
+          return `600 ${Math.round(sz * 0.96)}px "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif`;
+        }
         if (style === 'cc_setting_cap' || style === 'cc_setting_upper') {
           return `900 ${Math.round(sz * 1.04)}px "Poppins", "Montserrat", "Arial Black", sans-serif`;
         }
@@ -2981,6 +3342,58 @@ export class VideoEngine {
         return Math.min(wordCount - 1, Math.floor(progress * wordCount));
       };
 
+      // Resolve active keyword highlight rules for Auto Captions (subtitle_highlights or shared title_highlights)
+      const subTpl = store.project.template || {};
+      const subHiCfg = {
+        enabled: subTpl.titleHighlightSettings?.enabled !== false,
+        default_scale: clamp(Number(subTpl.titleHighlightSettings?.default_scale) || 1.22, 0.7, 2.2),
+        default_color: subTpl.titleHighlightSettings?.default_color || '#FFE600',
+        stroke_width: Number.isFinite(Number(subTpl.titleHighlightSettings?.stroke_width))
+          ? Math.max(0, Number(subTpl.titleHighlightSettings.stroke_width))
+          : 3,
+        stroke_color: subTpl.titleHighlightSettings?.stroke_color || '#000000'
+      };
+      const rawSubHiList = (Array.isArray(subTpl.subtitleHighlights) && subTpl.subtitleHighlights.length > 0)
+        ? subTpl.subtitleHighlights
+        : (subTpl.subtitleHighlightSync !== false && Array.isArray(subTpl.titleHighlights) && subTpl.titleHighlights.length > 0
+            ? subTpl.titleHighlights
+            : null);
+      // Expand with punctuation-stripped twins (e.g. "$8,000" -> "8000") since Auto Captions strip punctuation
+      const subHiRules = (() => {
+        if (!subHiCfg.enabled || !rawSubHiList || !rawSubHiList.length) return null;
+        const expanded = [];
+        const seen = new Set();
+        for (const item of rawSubHiList) {
+          if (!item) continue;
+          const rawTxt = String(typeof item === 'string' ? item : (item.text ?? item.word ?? item.keyword ?? '')).trim();
+          if (!rawTxt) continue;
+          const pushItem = (txt) => {
+            const key = txt.toLowerCase();
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            expanded.push(typeof item === 'object' ? { ...item, text: txt } : { text: txt });
+          };
+          pushItem(rawTxt);
+          const noDigitComma = rawTxt.replace(/(?<=\d),(?=\d)/g, '').replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim();
+          if (noDigitComma && noDigitComma.toLowerCase() !== rawTxt.toLowerCase()) pushItem(noDigitComma);
+          const cleanTxt = rawTxt.replace(/[^\p{L}\p{N}\s']/gu, '').replace(/\s+/g, ' ').trim();
+          if (cleanTxt && cleanTxt.toLowerCase() !== rawTxt.toLowerCase()) pushItem(cleanTxt);
+        }
+        return expanded.length ? expanded : null;
+      })();
+      const baseSubFontStr = ctx.font;
+      const makeSubHiFont = (sz) => baseSubFontStr.replace(/\b\d+(?:\.\d+)?px\b/, `${Math.max(10, Math.round(sz))}px`);
+      const matchSubWordRule = (word) => {
+        if (!subHiRules) return null;
+        const segs = this.applyKeywordHighlightsToSegments([{ text: String(word || ''), hi: false, color: null, scale: 1 }], subHiRules, subHiCfg);
+        const hi = segs.find((s) => s.hi);
+        return hi ? { color: hi.color || subHiCfg.default_color, scale: clamp(Number(hi.scale) || subHiCfg.default_scale, 0.7, 2.2) } : null;
+      };
+      const lineHasSubKeyword = (line) => {
+        if (!subHiRules) return false;
+        return this.applyKeywordHighlightsToSegments([{ text: String(line || ''), hi: false, color: null, scale: 1 }], subHiRules, subHiCfg).some((s) => s.hi);
+      };
+
       if (isVtStyle) {
         // 8 Viral Neon / Glow Typography Presets (both 1-word punch AND multi-word active highlight!)
         const allWords = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
@@ -3004,8 +3417,12 @@ export class VideoEngine {
               const w = widths[wi];
               const cx = cursorX + w / 2;
               const isAct = globalIdx === activeIdx;
+              const kwRule = matchSubWordRule(word);
               ctx.save();
-              if (isAct) {
+              if (kwRule) {
+                const sw = Math.max(6, Math.round(fontSize * 0.16));
+                this.drawHighlightedTitleLine(ctx, word, cx, ly, '#ffffff', kwRule.color, subHiCfg.stroke_color || '#000000', sw, null, makeSubHiFont, fontSize, [kwRule && { text: word, color: kwRule.color, scale: isAct ? Math.max(kwRule.scale, 1.07) : kwRule.scale }], subHiCfg);
+              } else if (isAct) {
                 ctx.translate(cx, ly);
                 ctx.scale(1.07, 1.07);
                 this.drawViralNeonText(ctx, style, word, 0, 0, fontSize, { isActive: true, isBottomLine: false });
@@ -3020,7 +3437,12 @@ export class VideoEngine {
         } else {
           lines.forEach((line, idx) => {
             const ly = startY + idx * lineHeight;
-            this.drawViralNeonText(ctx, style, line, 0, ly, fontSize, { isActive: true, isBottomLine: idx > 0 });
+            if (lineHasSubKeyword(line)) {
+              const sw = Math.max(6, Math.round(fontSize * 0.16));
+              this.drawHighlightedTitleLine(ctx, line, 0, ly, '#ffffff', subHiCfg.default_color, subHiCfg.stroke_color || '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+            } else {
+              this.drawViralNeonText(ctx, style, line, 0, ly, fontSize, { isActive: true, isBottomLine: idx > 0 });
+            }
           });
         }
       } else if (style === 'viral_red' || style === 'cc_cyan_hi' || style === 'cc_yellow_hi' || style === 'cc_green_hi') {
@@ -3048,7 +3470,17 @@ export class VideoEngine {
         lines.forEach((line, lineIdx) => {
           const ly = startY + lineIdx * lineHeight;
           const words = line.split(/\s+/).filter(Boolean);
-          const widths = words.map((w) => ctx.measureText(w).width);
+          const kwRules = words.map((w) => matchSubWordRule(w));
+          const widths = words.map((w, wi) => {
+            const kw = kwRules[wi];
+            if (kw && Math.abs(kw.scale - 1) > 0.01) {
+              ctx.font = makeSubHiFont(Math.round(fontSize * kw.scale));
+              const mw = ctx.measureText(w).width;
+              ctx.font = baseSubFontStr;
+              return mw;
+            }
+            return ctx.measureText(w).width;
+          });
           const totalW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, words.length - 1);
           let cursorX = -totalW / 2;
 
@@ -3056,32 +3488,52 @@ export class VideoEngine {
             const w = widths[wi];
             const cx = cursorX + w / 2;
             const isHi = allWords.length > 1 ? globalIdx === activeIdx : true;
-            ctx.strokeText(word, cx, ly);
-            ctx.fillStyle = isHi ? activeColor : '#ffffff';
-            ctx.fillText(word, cx, ly);
+            const kw = kwRules[wi];
+            if (kw) {
+              const sc = kw.scale;
+              ctx.save();
+              ctx.font = makeSubHiFont(Math.round(fontSize * sc));
+              ctx.lineWidth = Math.max(6, Math.round(fontSize * sc * (style === 'cc_cyan_hi' ? 0.15 : 0.18)));
+              ctx.strokeStyle = subHiCfg.stroke_color || '#000000';
+              const yLift = sc > 1.01 ? -Math.round((sc - 1) * fontSize * 0.06) : 0;
+              ctx.strokeText(word, cx, ly + yLift);
+              ctx.fillStyle = kw.color;
+              ctx.fillText(word, cx, ly + yLift);
+              ctx.restore();
+            } else {
+              ctx.strokeText(word, cx, ly);
+              ctx.fillStyle = isHi ? activeColor : '#ffffff';
+              ctx.fillText(word, cx, ly);
+            }
             cursorX += w + spaceW;
             globalIdx += 1;
           });
         });
       } else if (style === 'cc_red_glow') {
         // Tile 1 ("THE"): Italic bold red with thick white sticker border + soft red outer glow!
-        ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.22));
+        const sw = Math.max(7, Math.round(fontSize * 0.22));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#ffffff';
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.save();
-          ctx.shadowColor = '#ff2b2b';
-          ctx.shadowBlur = Math.max(16, Math.round(fontSize * 0.42));
-          ctx.strokeText(line, 0, ly);
-          ctx.shadowBlur = 0;
-          ctx.fillStyle = '#ff1e1e';
-          ctx.fillText(line, 0, ly);
-          ctx.restore();
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, '#ff1e1e', subHiCfg.default_color, '#ffffff', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.save();
+            ctx.shadowColor = '#ff2b2b';
+            ctx.shadowBlur = Math.max(16, Math.round(fontSize * 0.42));
+            ctx.strokeText(line, 0, ly);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ff1e1e';
+            ctx.fillText(line, 0, ly);
+            ctx.restore();
+          }
         });
       } else if (style === 'cc_white_stroke') {
         // Tile 2 ("quick"): Clean bold white with heavy black outline + crisp dark drop shadow
-        ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.20));
+        const sw = Math.max(7, Math.round(fontSize * 0.20));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
         ctx.shadowColor = 'rgba(0,0,0,0.85)';
@@ -3090,12 +3542,17 @@ export class VideoEngine {
         ctx.fillStyle = '#ffffff';
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.strokeText(line, 0, ly);
-          ctx.fillText(line, 0, ly);
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, '#ffffff', subHiCfg.default_color, '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.strokeText(line, 0, ly);
+            ctx.fillText(line, 0, ly);
+          }
         });
       } else if (style === 'cc_setting_cap' || style === 'cc_setting_upper') {
         // Form A ("Setting" - hoa chữ đầu) & Form B ("SETTING" - in hoa hết), bỏ hết dấu câu: vàng đậm viền đen dày mịn
-        ctx.lineWidth = Math.max(8, Math.round(fontSize * 0.24));
+        const sw = Math.max(8, Math.round(fontSize * 0.24));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.miterLimit = 2;
         ctx.strokeStyle = '#000000';
@@ -3105,16 +3562,21 @@ export class VideoEngine {
         ctx.fillStyle = '#ffe45e';
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.strokeText(line, 0, ly);
-          ctx.shadowBlur = 0;
-          ctx.shadowOffsetY = 0;
-          ctx.fillText(line, 0, ly);
-          ctx.shadowBlur = 7;
-          ctx.shadowOffsetY = 3;
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, '#ffe45e', subHiCfg.default_color, '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.strokeText(line, 0, ly);
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+            ctx.fillText(line, 0, ly);
+            ctx.shadowBlur = 7;
+            ctx.shadowOffsetY = 3;
+          }
         });
       } else if (style === 'cc_gold_bold') {
         // Tile 6 ("The"): Warm creamy gold bold text with crisp black outline & solid drop shadow
-        ctx.lineWidth = Math.max(5, Math.round(fontSize * 0.14));
+        const sw = Math.max(5, Math.round(fontSize * 0.14));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
         ctx.shadowColor = 'rgba(0,0,0,0.92)';
@@ -3123,26 +3585,37 @@ export class VideoEngine {
         ctx.fillStyle = '#ffe45e';
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.strokeText(line, 0, ly);
-          ctx.fillText(line, 0, ly);
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, '#ffe45e', subHiCfg.default_color, '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.strokeText(line, 0, ly);
+            ctx.fillText(line, 0, ly);
+          }
         });
       } else if (style === 'cc_lemon_stroke' || style === 'cc_yellow_italic') {
         // Tile 7 ("quick") & Italic Yellow ("BEING"): Bright yellow with thick crisp black outline
-        ctx.lineWidth = Math.max(7, Math.round(fontSize * 0.22));
+        const sw = Math.max(7, Math.round(fontSize * 0.22));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
         ctx.shadowColor = 'rgba(0,0,0,0.85)';
         ctx.shadowBlur = 6;
         ctx.shadowOffsetY = 3;
-        ctx.fillStyle = style === 'cc_yellow_italic' ? '#ffe600' : '#f2ff00';
+        const baseYellow = style === 'cc_yellow_italic' ? '#ffe600' : '#f2ff00';
+        ctx.fillStyle = baseYellow;
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.strokeText(line, 0, ly);
-          ctx.fillText(line, 0, ly);
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, baseYellow, subHiCfg.default_color, '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.strokeText(line, 0, ly);
+            ctx.fillText(line, 0, ly);
+          }
         });
       } else if (style === 'cc_mint_italic') {
         // Tile 8 ("QUICK"): Bold italic mint/emerald green with extra thick black outline + hard shadow
-        ctx.lineWidth = Math.max(8, Math.round(fontSize * 0.23));
+        const sw = Math.max(8, Math.round(fontSize * 0.23));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
         ctx.shadowColor = 'rgba(0,0,0,0.95)';
@@ -3151,11 +3624,40 @@ export class VideoEngine {
         ctx.fillStyle = '#2ee89a';
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.strokeText(line, 0, ly);
-          ctx.fillText(line, 0, ly);
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, '#2ee89a', subHiCfg.default_color, '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.strokeText(line, 0, ly);
+            ctx.fillText(line, 0, ly);
+          }
+        });
+      } else if (style === 'tiktok_classic_white') {
+        // Iconic TikTok Classic: tight per-line rounded white connected pill boxes + crisp black Inter SemiBold text
+        const padX = Math.max(12, Math.round(fontSize * 0.42));
+        const pillH = Math.round(lineHeight * 1.12);
+        const rad = Math.max(8, Math.round(fontSize * 0.28));
+        const pillRects = lines.map((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          const lw = subHiRules
+            ? this.measureHighlightedLineWidth(ctx, line, fontSize, makeSubHiFont, subHiRules, subHiCfg)
+            : ctx.measureText(line).width;
+          const pw = Math.min(width * 0.94, lw + padX * 2);
+          return { x: -pw / 2, y: ly - pillH / 2, w: pw, h: pillH, r: rad };
+        });
+        this.drawTikTokConnectedPillBox(ctx, pillRects, '#ffffff');
+        ctx.shadowBlur = 0;
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = '#000000';
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, '#000000', subHiCfg.default_color, '', 0, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.fillText(line, 0, ly);
+          }
         });
       } else if (style === 'capcut_box' || style === 'subtitle') {
-        const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+        const maxW = Math.max(...lines.map((l) => (subHiRules ? this.measureHighlightedLineWidth(ctx, l, fontSize, makeSubHiFont, subHiRules, subHiCfg) : ctx.measureText(l).width)));
         const padX = Math.round(fontSize * 0.55);
         const padY = Math.round(fontSize * 0.30);
         const bgH = (lines.length - 1) * lineHeight + fontSize + padY * 2;
@@ -3169,8 +3671,16 @@ export class VideoEngine {
           12
         );
         ctx.fill();
-        ctx.fillStyle = tc.color || '#ffffff';
-        lines.forEach((line, idx) => ctx.fillText(line, 0, startY + idx * lineHeight));
+        const baseFill = tc.color || '#ffffff';
+        ctx.fillStyle = baseFill;
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, baseFill, subHiCfg.default_color, subHiCfg.stroke_color || '#000000', 0, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.fillText(line, 0, ly);
+          }
+        });
       } else if (style === 'capcut_karaoke') {
         const allWords = lines.flatMap((l) => l.split(/\s+/).filter(Boolean));
         const activeWordIdx = computeActiveWordIdx(allWords.length);
@@ -3192,15 +3702,23 @@ export class VideoEngine {
             const w = widths[wi];
             const cx = cursorX + w / 2;
             const isActive = globalWordIdx === activeWordIdx;
+            const kw = matchSubWordRule(word);
 
             if (isActive) {
-              const karHi = store.project.template?.highlightColor || '#00e5ff';
+              const karHi = kw ? kw.color : (store.project.template?.highlightColor || '#00e5ff');
               ctx.save();
               ctx.fillStyle = karHi;
               ctx.beginPath();
               ctx.roundRect(cursorX - 8, ly - fontSize * 0.56, w + 16, fontSize * 1.12, 10);
               ctx.fill();
               ctx.fillStyle = '#07111a';
+              ctx.fillText(word, cx, ly);
+              ctx.restore();
+            } else if (kw) {
+              ctx.save();
+              ctx.font = makeSubHiFont(Math.round(fontSize * kw.scale));
+              ctx.strokeText(word, cx, ly);
+              ctx.fillStyle = kw.color;
               ctx.fillText(word, cx, ly);
               ctx.restore();
             } else {
@@ -3215,25 +3733,47 @@ export class VideoEngine {
       } else if (style === 'neon') {
         ctx.shadowColor = '#00e5ff';
         ctx.shadowBlur = 24;
-        ctx.fillStyle = tc.color || '#ffffff';
-        lines.forEach((line, idx) => ctx.fillText(line, 0, startY + idx * lineHeight));
+        const baseFill = tc.color || '#ffffff';
+        ctx.fillStyle = baseFill;
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, baseFill, subHiCfg.default_color, '', 0, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.fillText(line, 0, ly);
+          }
+        });
       } else if (style === 'minimal') {
         ctx.shadowColor = 'rgba(0,0,0,0.75)';
         ctx.shadowBlur = 10;
-        ctx.fillStyle = tc.color || '#ffffff';
-        lines.forEach((line, idx) => ctx.fillText(line, 0, startY + idx * lineHeight));
+        const baseFill = tc.color || '#ffffff';
+        ctx.fillStyle = baseFill;
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * lineHeight;
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, baseFill, subHiCfg.default_color, '', 0, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.fillText(line, 0, ly);
+          }
+        });
       } else {
-        ctx.lineWidth = Math.max(6, Math.round(fontSize * 0.15));
+        const sw = Math.max(6, Math.round(fontSize * 0.15));
+        ctx.lineWidth = sw;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = '#000000';
         ctx.shadowColor = 'rgba(0,0,0,0.65)';
         ctx.shadowBlur = 8;
         ctx.shadowOffsetY = 4;
-        ctx.fillStyle = style === 'capcut_yellow' ? (tc.color || '#ffe600') : (tc.color || '#ffffff');
+        const baseFill = style === 'capcut_yellow' ? (tc.color || '#ffe600') : (tc.color || '#ffffff');
+        ctx.fillStyle = baseFill;
         lines.forEach((line, idx) => {
           const ly = startY + idx * lineHeight;
-          ctx.strokeText(line, 0, ly);
-          ctx.fillText(line, 0, ly);
+          if (lineHasSubKeyword(line)) {
+            this.drawHighlightedTitleLine(ctx, line, 0, ly, baseFill, subHiCfg.default_color, '#000000', sw, null, makeSubHiFont, fontSize, subHiRules, subHiCfg);
+          } else {
+            ctx.strokeText(line, 0, ly);
+            ctx.fillText(line, 0, ly);
+          }
         });
       }
       ctx.restore();
